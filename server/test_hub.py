@@ -116,10 +116,13 @@ class Contract(unittest.TestCase):
         path='widget/highlights?mode=group&group_id='+gid
         self.ingest(xml())
         self.ingest(xml(),sid=3)
+        cards=self.call(path).json['items']
+        self.assertEqual([r['source'] for r in cards],[2])
+        self.assertTrue(all(not {'body','url','excerpt','image'}.intersection(r) for r in cards))
+        self.call('sources/2','PATCH',dict(enabled=False))
         self.assertFalse(self.call(path).json['items'])
-        with store.db(True) as c:
-            c.execute('INSERT INTO inbox_allowed SELECT id FROM items WHERE source=2')
-        self.assertEqual([r['source'] for r in self.call(path).json['items']],[2])
+        self.call('sources/2','PATCH',dict(enabled=True))
+        self.assertEqual(self.call(path).json['items'],cards)
         self.call('source-groups/rename','POST',dict(before='资料',after='新闻'))
         self.assertEqual(self.call(path).json['group_name'],'新闻')
         version=self.call('sources').json['group_version']

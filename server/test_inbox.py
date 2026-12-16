@@ -100,19 +100,21 @@ class Inbox(unittest.TestCase):
         self.assertTrue(current['read'] and current['starred'])
         self.assertIn('改版',current['body'])
         self.assertEqual(len(current['reports']),3)
-        self.assertFalse(self.call('widget/highlights').json['items'])
-        self.assertFalse(self.call('cache/check','POST',dict(ids=[key])).json['states'][key]['widget'])
+        self.assertEqual(len(self.call('widget/highlights').json['items']),2)
+        self.assertTrue(self.call('cache/check','POST',dict(ids=[key])).json['states'][key]['widget'])
         self.post(sample('teleagent','github'),'teleagent')
         for mode in ('latest','picks'):
             cards=self.call('widget/highlights?mode='+mode).json['items']
-            self.assertEqual(len(cards),1)
-            self.assertNotEqual(cards[0]['source'],entry['source'])
+            self.assertEqual(len(cards),4)
+            self.assertEqual(sum(row['source']==entry['source'] for row in cards),2)
         sid=entry['source']
         with patch('feeds.download') as read:
             hub.run(True,sid)
             read.assert_not_called()
         self.assertEqual(self.call('refresh','POST',dict(source=sid)).json.get('agent_inbox'),True)
         self.call('sources/'+str(sid),'PATCH',dict(enabled=False))
+        self.assertFalse(self.call('cache/check','POST',dict(ids=[key])).json['states'][key]['widget'])
+        self.assertTrue(all(r['source']!=sid for r in self.call('widget/highlights').json['items']))
         self.assertEqual(self.post(dict(self.example,batch_id='new')).status_code,409)
 
     def test_lost_receipt(self):
@@ -189,14 +191,17 @@ class Inbox(unittest.TestCase):
             self.assertEqual(agent_sender.flush(db,'hermes',secret,lambda *_:(403,b'{}')),{'review':1})
             self.assertEqual(agent_sender.flush(db,'hermes',secret,lambda *_:self.fail()),{'review':1})
 
-    def test_widget_permission_removed_by_revision(self):
+    def test_personal_widget_ignores_legacy_sender_flags(self):
         data=sample('teleagent','github')
         self.post(data,'teleagent')
-        self.assertEqual(len(self.call('widget/highlights').json['items']),1)
+        before=self.call('widget/highlights').json['items']
+        self.assertEqual(len(before),2)
         data['items'][0].update(revision=2,widget=False)
         data['batch_id']='daily-002'
         self.assertEqual(self.post(data,'teleagent').status_code,201)
-        self.assertEqual(self.call('widget/highlights').json['items'],[])
+        after=self.call('widget/highlights').json['items']
+        self.assertEqual({i['id'] for i in before},{i['id'] for i in after})
+        self.assertEqual(sorted(i['revision'] for i in after),[1,2])
 
     def test_guide(self):
         client=lan_guide.app.test_client()

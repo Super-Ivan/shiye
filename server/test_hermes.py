@@ -39,7 +39,7 @@ class Hermes(unittest.TestCase):
             self.assertEqual(send(task='region').status_code,403)
             self.assertEqual(send().status_code,201)
             self.assertEqual(send().status_code,200)
-            self.assertFalse(self.call('widget/highlights').json['items'])
+            self.assertEqual(len(self.call('widget/highlights').json['items']),2)
             self.assertEqual(self.post(test_inbox.sample('teleagent','github'),'teleagent').status_code,403)
 
     def test_refuse_bad_profile(self):
