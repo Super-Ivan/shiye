@@ -1,0 +1,71 @@
+package cn.shiye.reader;
+
+import org.json.*;
+import java.util.*;
+
+/** 栏目布局仅属于当前配对。分组使用 Hub 编号，显示名不是查询条件。 */
+final class ReadingSections {
+    static final String PREF="readingSections";
+    final List<String> visible=new ArrayList<>();
+    final Map<String,String> titles=new LinkedHashMap<>(),aliases=new HashMap<>();
+
+    ReadingSections(Hub hub){
+        for(int i=0;i<Main.FILTERS.length;i++)titles.put(Main.FILTERS[i],Main.NAMES[i]);
+        JSONObject config=hub.cached(PREF);
+        JSONObject names=hub.prefs.contains("groupNames")?hub.cached("groupNames"):config.optJSONObject("names");
+        if(names!=null){
+            List<String> keys=new ArrayList<>();
+            names.keys().forEachRemaining(keys::add);
+            keys.sort(Comparator.comparing(names::optString));
+            for(String key:keys)if(key.matches("g-[0-9a-f]{32}")&&!names.optString(key).isEmpty())
+                titles.put(key,names.optString(key));
+        }
+        JSONArray order=config.optJSONArray("order");
+        JSONObject custom=config.optJSONObject("aliases");
+        for(String key:titles.keySet())if(custom!=null&&!custom.optString(key).isEmpty())aliases.put(key,custom.optString(key));
+        if(order!=null)for(int i=0;i<order.length();i++){
+            String key=order.optString(i);
+            if(titles.containsKey(key)&&!visible.contains(key))visible.add(key);
+        }
+        if(visible.isEmpty())visible.addAll(Arrays.asList(Main.FILTERS));
+    }
+    String label(String key){return aliases.getOrDefault(key,titles.get(key));}
+    String name(int index){return label(visible.get(index));}
+    void save(Hub h){
+        JSONObject names=new JSONObject(),prefs=new JSONObject();
+        try{
+            for(String key:visible)if(group(key))names.put(key,titles.get(key));
+            prefs.put("names",names).put("order",new JSONArray(visible)).put("aliases",new JSONObject(aliases));
+        }catch(JSONException e){throw new IllegalStateException(e);}
+        h.prefs.edit().putString(PREF,prefs.toString()).apply();
+    }
+    static boolean group(String key){return key.startsWith("g-");}
+    static String route(String key){
+        return group(key)?"items?filter=all&section="+key:"items?filter="+key;
+    }
+
+    // 旧 Hub 的阅读列表按名称查询。先从当前目录解析编号，再核对所有返回行的来源。
+    static JSONObject readGroup(Hub hub,String key,String suffix) throws Exception {
+        JSONObject data=hub.get("sources");
+        JSONObject ids=data.optJSONObject("group_ids");
+        if(ids==null)throw new Hub.Problem(400,"请更新 Hub 后再使用分组栏目");
+        String label=null;
+        for(Iterator<String> it=ids.keys();it.hasNext();){
+            String name=it.next();
+            if(key.equals("g-"+ids.optString(name))){label=name;break;}
+        }
+        if(label==null||label.isEmpty())throw new Hub.Problem(410,"分组已删除或合并");
+        Set<Integer> members=new HashSet<>();
+        JSONArray sources=data.getJSONArray("sources");
+        for(int i=0;i<sources.length();i++){
+            JSONObject row=sources.getJSONObject(i);
+            if(label.equals(row.optString("label"))&&row.optBoolean("enabled")&&!row.optBoolean("archived"))
+                members.add(row.getInt("id"));
+        }
+        JSONObject result=hub.get("items?filter=all&group="+android.net.Uri.encode(label)+suffix);
+        JSONArray rows=result.getJSONArray("items");
+        for(int i=0;i<rows.length();i++)if(!members.contains(rows.getJSONObject(i).getInt("source")))
+            throw new Hub.Problem(412,"分组已变化，请刷新");
+        return result.put("sectionName",label);
+    }
+}

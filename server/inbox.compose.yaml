@@ -1,0 +1,50 @@
+# 此审查配置没有端口映射和外部网络。默认仍用独立的候选数据目录。
+name: shiye-inbox-review
+x-base: &base
+  image: local/hub:inbox-review2
+  pull_policy: never
+  restart: unless-stopped
+  read_only: true
+  network_mode: none
+  tmpfs: ["/tmp:rw,nosuid,noexec,nodev,size=16m"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  mem_limit: 144m
+  pids_limit: 32
+  logging:
+    options: {max-size: "1m", max-file: "2"}
+services:
+  writer:
+    <<: *base
+    user: "1000:1001"
+    environment:
+      INBOX_STORAGE: fixture
+    volumes:
+      - ./lab-data:/data
+      - ./admin.mask:/data/admin:ro
+      - ./policy:/policy:ro
+      - ./ipc:/handoff
+    command: ["gunicorn","--no-control-socket","--workers","1","--threads","2","--umask","007","--forwarded-allow-ips=","--bind","unix:/handoff/inbox.sock","inbox:writer()"]
+    healthcheck:
+      test: ["CMD","python","-c","import socket;s=socket.socket(socket.AF_UNIX);s.settimeout(3);s.connect('/handoff/inbox.sock');s.close()"]
+      start_period: 12s
+      start_interval: 2s
+      interval: 45s
+  edge:
+    <<: *base
+    user: "65534:1001"
+    depends_on:
+      writer:
+        condition: service_healthy
+    volumes:
+      - ./ipc:/handoff:ro
+    environment:
+      INBOX_PEER: "127.0.0.1"
+      INBOX_HOST: agent.example.com
+    command: ["gunicorn","--no-control-socket","--workers","1","--threads","2","--forwarded-allow-ips=","--bind","127.0.0.1:19546","delivery_edge:edge()"]
+    healthcheck:
+      test: ["CMD","python","-c","import http.client;c=http.client.HTTPConnection('127.0.0.1',19546,timeout=3);c.request('GET','/');assert c.getresponse().status==403"]
+      start_period: 12s
+      start_interval: 2s
+      interval: 45s
+

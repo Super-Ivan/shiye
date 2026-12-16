@@ -1,0 +1,51 @@
+# 隔离候选。没有端口映射，两个只读进程共享容器内的回环地址。
+name: shiye-reader-review
+x-base: &base
+  pull_policy: never
+  restart: unless-stopped
+  read_only: true
+  tmpfs: ["/tmp:rw,nosuid,noexec,nodev,size=16m"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  mem_limit: 160m
+  pids_limit: 32
+  logging:
+    options: {max-size: "1m", max-file: "2"}
+services:
+  reader:
+    <<: *base
+    user: "1000:1001"
+    image: local/hub:reader-review2
+    network_mode: none
+    volumes:
+      - ./public-data:/public-data:ro
+      - ./snapshots:/snapshots:ro
+    environment:
+      READER_HOST: hub.example.com
+      READER_PEER: 127.0.0.1
+      PLAYER_PORT: "18642"
+      READER_SNAPSHOTS: /snapshots
+    command: ["gunicorn","--no-control-socket","--workers","1","--threads","3","--forwarded-allow-ips=","--bind","127.0.0.1:18445","reader_site:site()"]
+    healthcheck:
+      test: ["CMD","python","-c","import http.client;c=http.client.HTTPConnection('127.0.0.1',18445,timeout=3);c.request('GET','/reader/',headers={'Host':'hub.example.com'});assert c.getresponse().status==200"]
+      start_period: 15s
+      start_interval: 2s
+      interval: 45s
+  listen:
+    <<: *base
+    user: "1000:1001"
+    image: radio-p4-runtime:v1
+    network_mode: service:reader
+    depends_on:
+      reader:
+        condition: service_healthy
+    volumes:
+      - ./listen:/listen:ro
+      - ./listen-grant:/grant:ro
+    command: ["/listen/server.mjs","https://hub.example.com","18642","/grant/access.sha256"]
+    healthcheck:
+      test: ["CMD","node","-e","require('http').get({host:'127.0.0.1',port:18642,path:'/radio/',headers:{Host:'hub.example.com'}},r=>process.exit(r.statusCode===200?0:1))"]
+      start_period: 15s
+      start_interval: 2s
+      interval: 45s
+

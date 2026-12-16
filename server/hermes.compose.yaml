@@ -1,0 +1,49 @@
+name: shiye-hermes
+x-common: &common
+  image: local/hub:hermes-lan1
+  pull_policy: never
+  restart: unless-stopped
+  read_only: true
+  tmpfs: ["/tmp:rw,nosuid,noexec,nodev,size=16m"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  mem_limit: 144m
+  pids_limit: 32
+  logging:
+    options: {max-size: "1m", max-file: "2"}
+services:
+  writer:
+    <<: *common
+    user: "1000:1001"
+    network_mode: none
+    environment:
+      INBOX_STORAGE: ${MODE:-fixture}
+      HERMES_ONLY: "1"
+    volumes:
+      - ${HUB_DB_DIR:-./fixture}:/data
+      - ./admin.mask:/data/admin:ro
+      - ${HERMES_POLICY:-./trial-policy}:/policy:ro
+      - ./ipc:/handoff
+    command: ["gunicorn","--no-control-socket","--workers","1","--threads","2","--umask","007","--forwarded-allow-ips=","--bind","unix:/handoff/inbox.sock","inbox:writer()"]
+    healthcheck:
+      test: ["CMD","python","-c","import socket;s=socket.socket(socket.AF_UNIX);s.settimeout(3);s.connect('/handoff/inbox.sock');s.close()"]
+      interval: 30s
+      start_period: 15s
+      start_interval: 2s
+  edge:
+    <<: *common
+    depends_on:
+      writer:
+        condition: service_healthy
+    user: "65534:1001"
+    volumes:
+      - ./ipc:/handoff:ro
+      - ./tls:/tls:ro
+    ports: ["192.168.0.42:19546:19546"]
+    command: ["gunicorn","--no-control-socket","--workers","1","--threads","3","--forwarded-allow-ips=","--bind","0.0.0.0:19546","--certfile","/tls/lan.crt","--keyfile","/tls/lan.key","delivery_edge:hermes()"]
+    healthcheck:
+      test: ["CMD","python","-c","import ssl,http.client;c=http.client.HTTPSConnection('127.0.0.1',19546,timeout=4,context=ssl.create_default_context(cafile='/tls/lan.crt'));c.request('GET','/');assert c.getresponse().status==403"]
+      interval: 30s
+      start_period: 15s
+      start_interval: 2s
+

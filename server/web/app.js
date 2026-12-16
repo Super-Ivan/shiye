@@ -1,0 +1,619 @@
+"use strict";
+const $=s=>document.querySelector(s), modal=$("dialog");
+let token="", cursor="", version=0, sources=[], timeout;
+let mode="all",submittedQuery="",detailRequest=0;
+function selectMode(value){
+  mode=value;
+  for(const button of $("#readingFilters").children)button.setAttribute("aria-pressed",String(button.dataset.mode===mode));
+}
+function reset(){
+  stopPairing();
+  showSourceIssue(null);
+  clearTimeout(timeout);
+  $("#security").open=false;$("#changePassword").reset();$("#securityNote").textContent="";
+  $("#retention").textContent="";
+  selectMode("all");submittedQuery="";detailRequest++;
+  $("#subscriptions").open=false;$("#sourceRows").replaceChildren();
+  showSourceForm(false);sourceMessage("");sourceBusy(false);sourceRequest++;
+  $("#devices").open=false;$("#devicesList").replaceChildren();
+  $("#downloads").open=false;$("#files").replaceChildren();
+  $("#connection").open=false;$("#fingerprint").textContent="";
+  $("#notes").open=false;clearNotes(true);
+  token="";version++;modal.close();$("#articles").replaceChildren();$("#source").replaceChildren();
+  sources=[];$("#query").value="";$("#status").textContent="";$("#desk").hidden=$("#exit").hidden=true;$("#login").hidden=false;
+}
+let restoring;
+function rememberSession(data){
+  token=data.session;
+  $("#retention").textContent=data.remember?"已记住此设备，90 天内使用可自动续期。":"临时登录，本次最长 4 小时。";
+  clearTimeout(timeout);
+  timeout=setTimeout(()=>restore().catch(()=>reset()),Math.min(1200000,Math.max(1000,data.ttl*1000-60000)));
+}
+async function restore(){
+  if(restoring)return restoring;
+  const active=token;
+  restoring=(async()=>{
+    const response=await fetch("/admin/remember",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}",redirect:"error"});
+    if(!response.ok)throw Error("无法验证登录状态");
+    const data=await response.json();
+    if(active!==token)return false;
+    if(!data.session){if(active)reset();return false}
+    rememberSession(data);
+    return true;
+  })().finally(()=>{restoring=null});
+  return restoring;
+}
+async function api(path,data,retry=true){
+  const active=token,headers={"Content-Type":"application/json"};
+  if(token)headers.Authorization="Admin "+token;
+  const r=await fetch(path,{method:data?"POST":"GET",headers,body:JSON.stringify(data),redirect:"error"});
+  if(token!==active)return Promise.reject(Error("会话已更换"));
+  if(r.status===401&&token&&retry&&await restore())return api(path,data,false);
+  if(r.status===401){const active=!!token;reset();throw Error(active?"登录已过期，请重新登录":"管理密码不正确")}
+  if(!r.ok&&path.startsWith("/admin/")){
+    const reason=await r.json().catch(()=>({}));
+    const message={wrong_current:"当前口令不正确",new_password:"新口令至少 6 个字符，不能与原口令相同或包含首尾空格",
+      duplicate:"此来源已存在，请在列表中查看或恢复。",limit:"已达 100 个来源的上限。",
+      invalid_input:"请检查来源类型、名称和地址或账号格式。",feed_unavailable:"暂时无法读取该来源，请检查地址或稍后重试。",
+      backoff:"该来源正在等待重试，最早可在 "+sourceTime(reason.due)+" 更新。",
+      slow_down:"已有更新任务或距上次手动更新不足 30 秒，请稍后重试。"};
+    if(message[reason.error])throw Error(message[reason.error]);
+  }
+  if(r.status===429)throw Error("尝试过于频繁，请一分钟后再试");
+  if(!r.ok)throw Error("读取失败，请稍后再试");
+  return r.json();
+}
+function run(fn){return async e=>{
+  e.preventDefault();$("#error").textContent="";
+  try{await fn()}catch(err){$("#error").textContent=err.message;$("#error").scrollIntoView()}
+}}
+function display(meta,title,body,url){
+  $("#relatedReports").replaceChildren();
+  stopPairing();
+  $("#readingActions").hidden=true;
+  $("#withdraw").hidden=true;
+  $("#meta").textContent=meta;$("h2").textContent=title;$("article").textContent=body;
+  const original=$("dialog a");
+  original.hidden=!url?.startsWith("https://");if(!original.hidden)original.href=url;
+  modal.showModal();modal.scrollTop=0;
+}
+modal.onclose=()=>{
+  if(modal.open)return;
+  $("#relatedReports").replaceChildren();
+  stopPairing();
+  detailRequest++;
+  $("#readingActions").hidden=true;
+  $("#markRead").onclick=$("#star").onclick=$("#withdraw").onclick=null;
+  $("h2").textContent=$("article").textContent=$("#meta").textContent=$("#saveStatus").textContent="";
+  $("dialog a").removeAttribute("href");
+};
+$("#close").onclick=()=>modal.close();
+async function enterDesk(){
+  $("#login").hidden=true;$("#desk").hidden=$("#exit").hidden=false;
+  await reloadSources();
+}
+$("#login").onsubmit=run(async()=>{
+  const password=$("#password").value;$("#password").value="";
+  const login=$("#login button");login.disabled=true;
+  try{
+    rememberSession(await api("/admin/remember/login",{password,remember:$("#remember").checked}));
+    await enterDesk();
+  }finally{login.disabled=false}
+});
+$("#changePassword").onsubmit=run(async()=>{
+  const current=$("#currentPassword").value,password=$("#newPassword").value,confirmation=$("#confirmPassword").value;
+  const note=$("#securityNote");
+  if(Array.from(password).length<6||Array.from(password).length>256||password.trim()!==password){note.textContent="请输入 6 至 256 个字符，首尾不要留空格。";return}
+  if(password!==confirmation){note.textContent="两次输入的新口令不一致。";return}
+  const button=$("#changePassword button");button.disabled=true;
+  try{
+    await api("/admin/remember/password",{current,password,confirmation});
+    reset();$("#error").textContent="口令已修改，请用新口令登录。";
+  }catch(e){if(token)note.textContent=e.message;else throw e}
+  finally{button.disabled=false;$("#changePassword").reset()}
+});
+$("#revokeBrowsers").onclick=run(async()=>{
+  if(!confirm("退出所有浏览器，包括当前浏览器？已配对的拾页 App 会保留。"))return;
+  await api("/admin/remember/revoke",{});
+  reset();$("#error").textContent="所有浏览器已退出。";
+});
+function populateSources(rows,selected){
+  renderSources(rows);
+  sources=rows.filter(s=>s.enabled);
+  $("#source").replaceChildren();
+  $("#source").add(new Option("全部来源",""));
+  for(const s of sources)$("#source").add(new Option(s.name+" · "+s.count+(s.failures?(s.count?" (缓存)":" (更新失败)"):""),s.id));
+  $("#source").value=sources.some(s=>String(s.id)===String(selected))?String(selected):"";
+}
+async function reloadSources(selected=""){
+  const active=token,request=++sourceRequest,result=await api("/api/v1/sources");
+  if(token!==active||request!==sourceRequest)return;
+  populateSources(result.sources,selected);
+  await load();
+  return result.sources;
+}
+$("#exit").onclick=run(async()=>{
+  try{await api("/admin/remember/logout",{});reset()}
+  catch(e){reset();throw Error("退出未确认，请联网后重试或清除此站点数据。")}
+});
+async function devices(){
+  const active=token,list=$("#devicesList");
+  list.textContent="正在读取…";
+  const result=await api("/admin/devices");
+  if(!active||token!==active)return;
+  list.textContent=result.devices.length?"":"尚无已配对设备";
+  for(const d of result.devices){
+    const box=document.createElement("section"),title=document.createElement("b"),desc=document.createElement("p");
+    title.textContent=d.name||"未命名设备";
+    desc.textContent="编号 "+d.id+" · 配对于 "+new Date(d.created*1000).toLocaleString("zh-CN");
+    box.append(title,desc);
+    for(const label of ["改名","撤销授权"]){
+      const button=document.createElement("button");
+      button.textContent=label;
+      button.onclick=run(async()=>{
+        let change;
+        if(label==="改名"){
+          const name=prompt("输入设备备注，最多 32 字",d.name)?.trim();
+          if(!name)return;
+          if([...name].length>32)throw Error("设备备注最多 32 字");
+          change={name};
+        }else{
+          if(!confirm("撤销 "+title.textContent+"（"+d.id+"）的授权？此设备需要重新配对。"))return;
+          change={revoke:true};
+        }
+        await api("/admin/devices/"+d.id,change);
+        await devices();
+      });
+      box.append(button);
+    }
+    list.append(box);
+  }
+}
+$("#devices").ontoggle=run(async()=>{if($("#devices").open)await devices()});
+$("#reloadDevices").onclick=run(devices);
+$("#exportServer").onclick=run(async()=>{
+  const active=token,config=await api("/admin/connection");
+  if(!active||active!==token)return;
+  if(location.protocol!=="https:")throw Error("请从 HTTPS 入口下载");
+  config.origin=location.origin;
+  $("#fingerprint").textContent=config.origin+" · SHA-256 "+config.sha256;
+  const link=document.createElement("a");
+  const url=URL.createObjectURL(new Blob([JSON.stringify(config)],{type:"application/json"}));
+  link.href=url;link.download="Shiye-server.json";link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),60000);
+});
+$("#downloads").ontoggle=run(async()=>{
+  if(!$("#downloads").open)return;
+  const active=token,list=$("#files");
+  list.textContent="正在读取…";
+  const result=await api("/admin/releases");
+  if(token!==active)return;
+  list.textContent=result.files.length?"":"当前没有安装包";
+  for(const file of result.files){
+    const box=document.createElement("section"),title=document.createElement("b"),
+      desc=document.createElement("p"),button=document.createElement("button");
+    title.textContent=file.label;
+    desc.textContent=file.name+" · SHA-256 "+file.sha256;
+    const label="下载 · "+(file.size<1048576?Math.ceil(file.size/1024)+" KB":(file.size/1048576).toFixed(1)+" MB");
+    button.textContent=label;
+    button.onclick=run(async()=>{
+      button.disabled=true;button.textContent="正在下载…";
+      try{
+        const r=await fetch("/admin/releases/"+encodeURIComponent(file.name),{
+          headers:{Authorization:"Admin "+active},redirect:"error"});
+        if(r.status===401){reset();throw Error("登录已过期，请重新登录")}
+        if(!r.ok)throw Error("请刷新安装包列表");
+        const blob=await r.blob();
+        if(token!==active)return;
+        if(blob.size!==file.size)throw Error("文件大小不符，请刷新后重试");
+        if(window.crypto?.subtle){
+          const sum=await crypto.subtle.digest("SHA-256",await blob.arrayBuffer());
+          const hex=Array.from(new Uint8Array(sum),b=>b.toString(16).padStart(2,"0")).join("");
+          if(hex!==file.sha256)throw Error("校验失败，请刷新后重试");
+        }
+        if(token!==active)return;
+        const a=document.createElement("a"),url=URL.createObjectURL(blob);
+        a.href=url;a.download=file.name;a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);
+      }finally{button.disabled=false;button.textContent=label}
+    });
+    box.append(title,desc,button);list.append(box);
+  }
+});
+let pairing=null;
+function stopPairing(){
+  if(pairing){clearInterval(pairing.timer);$("h2").textContent=""}
+  pairing=null;
+  modal.classList.remove("pairing");
+  $("#pairInfo").hidden=true;
+  $("#pairNotice").textContent=$("#pairTime").textContent="";
+}
+function finishPairing(message){
+  stopPairing();
+  $("h2").textContent="配对码已失效";
+  $("article").textContent=message;
+}
+function tickPairing(){
+  const p=pairing;
+  if(!p||!modal.open)return;
+  const seconds=Math.ceil((p.deadline-Date.now())/1000);
+  if(seconds<=0){finishPairing("已到有效期。如需连接，请关闭后重新发码。");return}
+  $("#pairTime").textContent="剩余 "+Math.floor(seconds/60)+" 分 "+String(seconds%60).padStart(2,"0")+" 秒";
+  if(!document.hidden&&!p.pending&&Date.now()>=p.next)refreshPairing("status");
+}
+async function refreshPairing(action){
+  const p=pairing;
+  if(!p||!modal.open)return;
+  const cancel=action==="cancel",request=++p.request;
+  p.pending=true;
+  if(cancel)$("#cancelCode").disabled=true;
+  const started=Date.now();
+  try{
+    const r=await api("/admin/code/"+action,{ticket:p.ticket});
+    if(pairing!==p||request!==p.request||!modal.open)return;
+    if(!r.remaining){
+      finishPairing(r.cancelled?"已取消本次配对码。已连接的设备不受影响。":
+        "此码已使用、已替换或已失效。请在「管理已配对设备」核对手机。如需重试，请重新发码。");
+      return;
+    }
+    p.deadline=Math.min(p.deadline,started+r.remaining*1000);
+    $("#pairNotice").textContent="";
+  }catch{
+    if(pairing===p&&request===p.request)$("#pairNotice").textContent=cancel?
+      "未能确认取消结果，请检查连接后重试。":"暂时无法核对配对码状态，正在重试。";
+  }finally{
+    if(pairing===p&&request===p.request){
+      p.pending=false;p.next=Date.now()+5000;
+      $("#cancelCode").disabled=false;
+      tickPairing();
+    }
+  }
+}
+$("#cancelCode").onclick=()=>refreshPairing("cancel");
+document.addEventListener("visibilitychange",()=>{
+  if(pairing&&!document.hidden){pairing.next=0;tickPairing()}
+});
+$("#pair").onclick=run(async()=>{
+  if(!confirm("生成新码会使上一个未使用的配对码失效。已有设备不受影响。继续吗？"))return;
+  const session=token,started=Date.now();
+  $("#pair").disabled=true;
+  try{
+    const r=await api("/admin/code",{});
+    if(token!==session)return;
+    display("手机配对",r.code,"在拾页填写服务器地址 "+location.origin+"，再输入上方 8 位数字。仅限一次，请勿转发。关闭窗口不会取消配对码。");
+    modal.classList.add("pairing");
+    $("#pairInfo").hidden=false;
+    $("#cancelCode").disabled=false;
+    pairing={ticket:r.ticket,deadline:started+600000,next:0,request:0,timer:setInterval(tickPairing,1000)};
+    tickPairing();
+  }finally{$("#pair").disabled=false}
+});
+function rowState(row,meta,item){
+  row.dataset.read=String(item.read);
+  row.querySelector("small").textContent=(item.starred?"★ 已收藏 · ":"")+(item.read?"已读":"未读")+" · "+meta;
+  row.hidden=(mode==="starred"&&!item.starred)||(mode==="unread"&&item.read);
+}
+function readingActions(row,meta,item,id,request){
+  const read=$("#markRead"),star=$("#star"),msg=$("#saveStatus");
+  function draw(){
+    rowState(row,meta,item);
+    read.textContent=item.read?"标为未读":"标为已读";
+    star.textContent=item.starred?"取消收藏":"加入收藏";
+    star.setAttribute("aria-pressed",String(item.starred));
+    read.disabled=star.disabled=false;
+  }
+  draw();msg.textContent="";$("#readingActions").hidden=false;
+  async function change(key){
+    read.disabled=star.disabled=true;msg.textContent="正在保存…";
+    try{
+      const result=await api("/admin/items/"+item.id+"/state",{[key]:!item[key]});
+      if(id!==version)return;
+      Object.assign(item,result);
+      rowState(row,meta,item);
+      if(!$("#articles button:not([hidden])"))$("#status").textContent=cursor?"本页已无匹配内容，可继续加载":"没有找到内容";
+      else if(!row.hidden)$("#status").textContent=listStatus;
+      if(request!==detailRequest||!modal.open)return;
+      draw();msg.textContent="已保存到拾页";
+    }catch(err){
+      if(request!==detailRequest||!modal.open)return;
+      msg.textContent="未确认保存，请关闭后重新打开核对。";
+    }
+  }
+  read.onclick=()=>change("read");star.onclick=()=>change("starred");
+}
+function platformLink(box,s){
+  if(!s.platform_url?.startsWith("https://"))return;
+  const link=document.createElement("a");
+  link.href=s.platform_url;link.target="_blank";link.rel="noopener noreferrer";
+  link.textContent="查看原平台 ↗";box.append(link);
+}
+function retryLabel(s){
+  return s.due>Date.now()/1000?"最早 "+sourceTime(s.due)+" 重试":"等待自动重试";
+}
+function showSourceIssue(s){
+  const box=$("#sourceIssue");
+  box.replaceChildren();
+  box.hidden=!s?.failures||s.manual_import;
+  if(box.hidden)return;
+  const title=document.createElement("b"),note=document.createElement("p");
+  title.textContent=s.name+" · 连续 "+s.failures+" 次更新失败";
+  note.textContent=(s.last_success?"上次成功 "+sourceTime(s.last_success):"尚未更新成功")+"。"+retryLabel(s)+"。";
+  box.append(title,note);
+  platformLink(box,s);
+}
+let listStatus="";
+async function load(more=false){
+  if(!more){version++;detailRequest++;cursor="";submittedQuery=$("#query").value.trim();$("#articles").replaceChildren();showSourceIssue(null);$("#status").textContent=""}
+  const id=version, source=$("#source").value, s=sources.find(x=>String(x.id)===source);
+  $("#more").hidden=true;
+  const params=new URLSearchParams({source,q:submittedQuery,cursor,filter:mode});
+  let page;
+  try{page=await api("/api/v1/items?"+params)}
+  catch(err){if(id===version)$("#more").hidden=!cursor;throw err}
+  if(id!==version)return;
+  const status=page.source_status||s;
+  showSourceIssue(status);
+  listStatus=status?.failures?"当前显示缓存":s?s.name:mode==="starred"?"收藏包含已暂停来源的文章":sources.length+" 个订阅源 · "+sources.filter(x=>x.failures).length+" 个更新失败";
+  $("#status").textContent=page.items.length||$("#articles button:not([hidden])")?listStatus:"没有找到内容";
+  for(const item of page.items){
+    const row=document.createElement("button"), meta=item.source_name+"   ·   "+new Date(item.published*1000).toLocaleString("zh-CN");
+    for(const [tag,value] of [["small",meta],["h3",item.title],["p",item.excerpt]]){
+      const el=document.createElement(tag);el.textContent=value;row.append(el);
+    }
+    rowState(row,meta,item);
+    row.onclick=run(async()=>{
+      const request=++detailRequest;
+      const article=await api("/api/v1/items/"+item.id);
+      if(id!==version||request!==detailRequest||modal.open)return;
+      display(meta,article.title,article.body,article.url);
+        for(const report of article.reports||[]){
+          const block=document.createElement("details"),summary=document.createElement("summary"),body=document.createElement("div");
+          summary.textContent="所属日报 · "+report.title;
+          block.append(summary,body);$("#relatedReports").append(block);
+          block.ontoggle=async()=>{
+            if(!block.open||block.dataset.busy)return;
+            block.dataset.busy="1";body.textContent="读取日报…";
+            try{
+              const full=await api("/api/v1/reports/"+report.id);
+              if(!modal.open||request!==detailRequest)return;
+              const note=document.createElement("p");
+              note.textContent=full.markdown;body.replaceChildren(note);
+              for(const entry of full.items){
+                const link=document.createElement("details"),heading=document.createElement("summary"),text=document.createElement("p");
+                heading.textContent=entry.title+(entry.revision!==entry.batch_revision?"（已更新）":"");
+                link.append(heading,text);body.append(link);
+                link.ontoggle=async()=>{
+                  if(!link.open||request!==detailRequest)return;
+                  try{
+                    const current=await api("/api/v1/items/"+entry.id);
+                    if(request===detailRequest&&modal.open)text.textContent=current.body;
+                  }catch{text.textContent="暂时无法读取，请重新展开。"}
+                };
+              }
+            }catch{body.textContent="暂时无法读取，请重新展开。";delete block.dataset.busy}
+          };
+        }
+      readingActions(row,meta,article,id,request);
+      if(sources.some(s=>s.id===article.source&&s.url.startsWith("local:manual:"))){
+        const withdraw=$("#withdraw");
+        withdraw.hidden=false;
+        withdraw.onclick=run(async()=>{
+          if(!confirm("从拾页撤下《"+article.title+"》？所有设备将无法再从服务器读取此文。不会删除原文件、离线副本或备份。"))return;
+          modal.close();
+          await api("/admin/notes/"+article.id+"/withdraw",{confirm:true,revision:article.revision});
+          clearNotes(true);
+          await reloadSources($("#source").value);
+        });
+      }
+    });
+    $("#articles").append(row);
+  }
+  cursor=page.next;$("#more").hidden=!cursor;
+  // 定时任务可能在页面打开后恢复。只补读 Hub 的来源信息，不再抓取外站。
+  if(s&&status.enabled&&!working&&["last_success","failures","due","error"].some(k=>status[k]!==s[k])){
+    const request=sourceRequest,latest=await api("/api/v1/sources");
+    if(id===version&&request===sourceRequest&&!working&&latest.sources.some(x=>x.id===s.id&&x.enabled))
+      populateSources(latest.sources,source);
+  }
+}
+$("#search").onsubmit=$("#source").onchange=run(()=>load());
+for(const button of $("#readingFilters").children)button.onclick=run(()=>{
+  selectMode(button.dataset.mode);return load();
+});
+$("#more").onclick=run(()=>load(true));
+
+let noteProof="",noteVersion=0,batch=null;
+function impact(){
+  if(!batch)return "";
+  const replace=$("#replaceNotes").checked;
+  const left=replace?0:batch.omitted;
+  const text=batch.summary+"。"+(replace?"撤下 ":"另保留 ")+batch.omitted+
+    " 篇，导入后此来源共 "+(batch.size+left)+" 篇可读。";
+  $("#impact").textContent=text;
+  $("#confirmNotes").textContent=replace?"确认导入并撤下 "+batch.omitted+" 篇":"确认导入";
+  return text;
+}
+$("#replaceNotes").onchange=impact;
+function clearNotes(dropFile=false){
+  noteProof="";noteVersion++;
+  batch=null;$("#impact").textContent="";
+  $("#omitted").hidden=true;$("#omitted").open=false;
+  $("#omitted summary").textContent=$("#omitted p").textContent="";
+  if(dropFile)$("#noteFile").value="";
+  $("#previewNotes").disabled=!$("#noteFile").files.length;
+  $("#replaceBox").hidden=$("#confirmNotes").hidden=true;
+  $("#replaceNotes").checked=false;
+  $("#noteList").replaceChildren();$("#noteMessage").textContent="";
+}
+$("#noteFile").onchange=()=>clearNotes();
+$("#notes").ontoggle=()=>{if(!$("#notes").open)clearNotes(true)};
+async function uploadNotes(apply){
+  const file=$("#noteFile").files[0],msg=$("#noteMessage");
+  if(!file)return;
+  if(file.size>2000000){msg.textContent="文件过大，请分批导出，每批不超过 2,000,000 字节。";return}
+  const replace=$("#replaceNotes").checked;
+  if(apply&&(!noteProof||!batch||!confirm(impact()+"\n"+(replace?"撤下后离线副本和备份可能继续保留。\n":"")+"确认让全部配对设备阅读导入的内容？")))return;
+  const headers={"Content-Type":"application/xml",Authorization:"Admin "+token};
+  if(apply){headers["X-Preview"]=noteProof;headers["X-Import-Mode"]=replace?"replace":"merge"}
+  clearNotes();
+  const current=noteVersion;
+  $("#previewNotes").disabled=true;
+  msg.textContent=apply?"正在导入…":"正在核对版本和正文…";
+  try{
+    const res=await fetch("/admin/notes/"+(apply?"apply":"preview"),{
+      method:"POST",headers,body:file,redirect:"error"});
+    const result=await res.json();
+    if(current!==noteVersion)return;
+    if(res.status===401){reset();return}
+    if(!res.ok){
+      msg.textContent=({disabled:"此来源已暂停，请在「管理订阅源」中恢复。",limit:"来源数量已达上限。",
+        stale_revision:"文件含旧版或同版本不同内容，请重新导出。",preview_changed:"预览已过期或内容已变化，请重新预览。"
+      })[result.error]||"无法读取文件。请使用 FeedBridge 的手动 RSS 快照，最多 50 篇。";
+      return;
+    }
+    if(apply){
+      clearNotes(true);
+      msg.textContent="已写入 "+result.changed+" 篇，撤下 "+result.hidden+" 篇。";
+      selectMode("all");
+      $("#query").value="";
+      await reloadSources(result.id);
+      return;
+    }
+    noteProof=result.proof;
+    const counts=new Map();
+    for(const item of result.changes)counts.set(item.action,(counts.get(item.action)||0)+1);
+    batch={size:result.changes.length,omitted:result.omitted.length,
+      summary:[...counts].map(([action,n])=>action+" "+n+" 篇").join("，")};
+    msg.textContent=result.name+" · 本批 "+result.changes.length+" 篇。展开标题核对正文，10 分钟内确认。";
+    for(const item of result.changes){
+      const box=document.createElement("details"),title=document.createElement("summary"),body=document.createElement("p");
+      title.textContent=item.action+" · 第 "+item.revision+" 版 · "+item.title;
+      body.textContent=item.body;box.append(title,body);$("#noteList").append(box);
+    }
+    if(result.omitted.length){
+      $("#omitted summary").textContent="查看本批未选中的 "+batch.omitted+" 篇旧笔记";
+      $("#omitted p").textContent=result.omitted.join("\n");
+      $("#omitted").hidden=$("#replaceBox").hidden=false;
+    }
+    impact();
+    $("#confirmNotes").hidden=false;
+  }catch(e){
+    if(current===noteVersion)msg.textContent="未能确认结果，请重新加载来源并核对后再试。";
+  }finally{
+    if(current===noteVersion)$("#previewNotes").disabled=false;
+  }
+}
+$("#previewNotes").onclick=()=>uploadNotes(false);
+$("#confirmNotes").onclick=()=>uploadNotes(true);
+
+let sourceRequest=0,working=false;
+function sourceTime(at){
+  return at?new Date(at*1000).toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}):"尚无记录";
+}
+function sourceMessage(text,failed=false){
+  $("#sourceMessage").setAttribute("role",failed?"alert":"status");
+  $("#sourceMessage").textContent=text;
+}
+function sourceBusy(value){
+  working=value;
+  for(const field of $("#subscriptions").querySelectorAll("button,input,select"))field.disabled=value;
+}
+function sourceTask(fn){
+  return async event=>{
+    event.preventDefault();
+    if(working||!token)return;
+    const active=token;
+    sourceBusy(true);sourceMessage("");
+    try{await fn(active)}
+    catch(err){if(token===active){sourceMessage(err.message,true);$("#sourceMessage").scrollIntoView({block:"nearest"})}}
+    finally{if(token===active)sourceBusy(false)}
+  };
+}
+function renderSources(rows){
+  const list=$("#sourceRows");
+  list.replaceChildren();
+  for(const s of rows){
+    const box=document.createElement("section"),info=document.createElement("div"),tools=document.createElement("div");
+    box.dataset.id=s.id;
+    tools.className="sourceTools";
+    const title=document.createElement("b"),desc=document.createElement("p");
+    title.textContent=s.name+" · "+s.count+" 篇";
+    const state=!s.enabled?"已暂停":s.category==="agent"?"任务投递":s.manual_import?"手动导入":s.failures?"更新失败":"已订阅";
+    desc.textContent=state+" · "+(s.last_success?"上次成功 "+sourceTime(s.last_success):"尚未更新");
+    info.append(title,desc);
+    if(s.failures&&s.enabled&&!s.manual_import){
+      const issue=document.createElement("p");
+      issue.className="issue";
+      issue.textContent="连续失败 "+s.failures+" 次（"+s.error+"），"+retryLabel(s)+(s.count?"。已保留缓存。":"。暂无缓存。");
+      info.append(issue);
+      platformLink(info,s);
+    }
+    function action(label,fn){
+      const button=document.createElement("button");
+      button.textContent=label;button.disabled=working;button.onclick=sourceTask(fn);
+      button.setAttribute("aria-label",label+" "+s.name);tools.append(button);
+    }
+    if(s.enabled&&!s.manual_import&&s.category!=="agent")action("更新",async active=>{
+      sourceMessage("正在更新 "+s.name+"…");
+      let result=await api("/admin/refresh",{source:s.id});
+      for(let i=0;i<20&&result.running;i++){
+        await new Promise(resolve=>setTimeout(resolve,1000));
+        if(active!==token)return;
+        result=await api("/admin/sync");
+      }
+      if(active!==token)return;
+      const rows=await reloadSources($("#source").value);
+      if(active!==token||!rows)return;
+      const current=rows.find(row=>row.id===s.id);
+      if(result.running||!current)sourceMessage("后台仍在更新，请稍后刷新状态。");
+      else if(current.failures)sourceMessage(s.name+" 更新失败，最早 "+sourceTime(current.due)+" 重试。",true);
+      else sourceMessage(s.name+" 已更新，共 "+current.count+" 篇。");
+      $("#sourceMessage").scrollIntoView({block:"nearest"});
+    });
+    action(s.enabled?"暂停":"恢复",async active=>{
+      if(s.enabled&&!confirm("暂停「"+s.name+"」？所有配对设备都会生效，保留原有内容和收藏。"))return;
+      await api("/admin/sources/"+s.id,{enabled:!s.enabled});
+      if(active!==token)return;
+      await reloadSources($("#source").value);
+      if(active===token)sourceMessage((s.enabled?"已暂停 ":"已恢复 ")+s.name);
+    });
+    box.append(info,tools);list.append(box);
+  }
+}
+function sourceKind(){
+  const kind=$("#kind").value,address=$("#sourceAddress");
+  const hint={rss:"公开订阅地址",youtube:"频道 ID（UC 开头）",bili_video:"用户 UID",bili_dynamic:"用户 UID",weibo:"用户 UID",telegram:"公开频道用户名",x:"公开用户名"};
+  $("#addressLabel").textContent=hint[kind];
+  address.type=kind==="rss"?"url":"text";address.value="";
+  address.placeholder=kind==="rss"?"https://…":hint[kind];
+}
+function showSourceForm(show){
+  $("#addSource").hidden=!show;$("#showAdd").setAttribute("aria-expanded",String(show));
+  $("#showAdd").textContent=show?"取消添加":"添加订阅";
+  if(!show){$("#addSource").reset();sourceKind()}
+}
+$("#kind").onchange=sourceKind;
+$("#showAdd").onclick=()=>{showSourceForm($("#addSource").hidden);sourceMessage("")};
+$("#checkSources").onclick=sourceTask(async active=>{
+  await reloadSources($("#source").value);
+  if(token===active)sourceMessage("已读取 NAS 上的最新状态。");
+});
+$("#addSource").onsubmit=sourceTask(async active=>{
+  const name=$("#sourceName").value.trim(),url=$("#sourceAddress").value.trim(),kind=$("#kind").value;
+  if(!name||!url)throw Error("请填写名称和来源。");
+  sourceMessage("正在验证 "+name+"…");
+  const result=await api("/admin/sources",{kind,name,url});
+  if(token!==active)return;
+  showSourceForm(false);$("#query").value="";selectMode("all");
+  await reloadSources(result.id);
+  if(active===token)sourceMessage("已添加 "+name+"，下方已切换到该来源。");
+});
+
+document.addEventListener("visibilitychange",()=>{
+  if(!document.hidden&&token)restore().catch(()=>reset());
+});
+(async()=>{
+  const button=$("#login button");button.disabled=true;
+  try{if(await restore())await enterDesk()}
+  catch(e){$("#error").textContent=e.message}
+  finally{button.disabled=false}
+})();

@@ -1,0 +1,16 @@
+pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+dependencyResolutionManagement {
+    repositories {
+        // Lint 的大型编译器依赖单独使用 Google Maven 的直达地址。
+        exclusiveContent {
+            forRepository {
+                maven { url = uri("https://dl.google.com/android/maven2/") }
+            }
+            filter { includeGroup("com.android.tools.external.com-intellij") }
+        }
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "Shiye"
+include ':app'

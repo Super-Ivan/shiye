@@ -1,0 +1,36 @@
+# 拾页 · 自托管阅读器
+
+在电脑上整理订阅，用 Android 手机接着读，在桌面组件里瞥一眼最新几条。网页和设备共享已读与收藏，阅读位置、字号和栏目别名留在手机上。
+
+**Android 8+**　·　**0.9.0**　·　**Python / Flask / SQLite**
+
+| 场景 | 动手入口 |
+| --- | --- |
+| 把散落的订阅集中起来 | [Hub](server/) 接收 RSS、Atom、本地快照和受控路由，支持网页管理、批量导入和分组 |
+| 通勤时读长文 | [Android](android/app/src/main/) 支持左右切栏、缓存、正文排版和续读 |
+| 不打开应用看更新 | 桌面组件可以选择分组，点标题直达文章 |
+| 接入私人笔记 | [FeedBridge](https://github.com/Super-Ivan/feedbridge) 先筛选内容，再交给 Hub 或 [Radio](https://github.com/Super-Ivan/obsidian-radio) |
+
+## 本地验证
+
+Python 3.11，建议在虚拟环境执行。测试使用临时库与样例数据。
+
+```sh
+python -m pip install -r server/requirements.txt
+python -B -m unittest discover -s server
+```
+
+Android 构建使用 JDK 17、Android SDK 34、Gradle 8.7，配置好 `ANDROID_HOME` 后执行：
+
+```sh
+cd android
+gradle :app:assembleDebug
+```
+
+## 连接自己的 Hub
+
+1. 阅读 [Compose 配置](compose.yaml)，准备 `tls/hub.crt` 与 `tls/hub.key`，证书需覆盖访问地址。创建 `data`、`browser`、`backups`、`releases` 目录，前三者需允许容器用户 `1000:1001` 写入。
+2. 在仓库根目录执行 `docker compose up -d --build hub`，再用 `docker compose exec hub python manage.py reset-admin` 设置管理员口令。默认仅绑定本机。接入手机前核对 `HUB_BIND`、`HUB_NETWORK` 和防火墙。
+3. 在可信浏览器打开自己的 HTTPS 地址，默认端口 `18443`。登录后下载连接配置，独立核对证书指纹，在手机导入后配对。
+
+仓库不分发家庭证书、签名文件和用户数据。示例内网地址仅用于说明。扩展的任务收件、只读站点和导航入口需要单独配置。

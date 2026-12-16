@@ -1,0 +1,20 @@
+<resources>
+    <string name="choose_feed">选择组件内容</string>
+    <string name="cancel_choice">取消</string>
+    <string name="shelf_name">拾页 · 随手读</string>
+    <string name="x_tab_book">阅读</string>
+    <string name="x_tab_save">收藏</string>
+    <string name="x_tab_rss">订阅源</string>
+    <string name="x_tab_explore">X 推荐</string>
+    <string name="device_id">设备编号 %1$s</string>
+    <string name="open_reader">打开拾页</string>
+    <string name="picks">精选 ▾</string>
+    <string name="app_name">拾页</string>
+    <string name="refresh_symbol">↻</string>
+    <string name="refresh">刷新</string>
+    <string name="preview_1">从桌面打开一篇文章</string>
+    <string name="retry">%1$s，点此重试</string>
+    <string name="some_failed">%1$d 个更新失败  ›</string>
+    <string name="subscribed">已订阅 %1$d 个来源</string>
+    <string name="space_retry">无法解析个人空间。点此重试，或改用主页长链接、手动填写 UID。</string>
+</resources>

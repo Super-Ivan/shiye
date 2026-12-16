@@ -1,0 +1,58 @@
+import secrets
+from snapshots import snapshot
+import sys
+from pathlib import Path
+from store import now, db, init
+from feeds import digest
+import store
+
+def make_code(*,with_id=False):
+    code=f'{secrets.randbelow(100000000):08d}'
+    issuance=secrets.randbits(63)
+    with db(True) as c:
+        c.execute('DELETE FROM pairing')
+        c.execute('INSERT INTO pairing(rowid,key,expires,tries) VALUES(?,?,?,5)',(issuance,digest(code),now()+600))
+    return (code,issuance) if with_id else code
+
+if __name__ == '__main__':
+    init()
+    task=sys.argv[1]
+    if task=='pair':
+        print(make_code())
+    elif task=='reset-admin':
+        import browser_auth
+        import getpass
+        if not sys.stdin.isatty():
+            sys.exit('请在 Hub 容器交互终端重置。')
+        value=getpass.getpass('新管理口令（至少 6 个字符） ')
+        if value!=getpass.getpass('请再次输入 '):
+            sys.exit('两次输入不一致。')
+        try:
+            browser_auth.replace(value)
+        except ValueError:
+            sys.exit('请输入 6 至 256 个字符，首尾不要留空格。')
+        browser_auth.save({})
+        with db(True) as c:
+            c.execute('DELETE FROM pairing')
+        print('已重置管理口令，已配对设备保留。')
+    elif task=='show-initial':
+        import browser_auth
+        record=browser_auth.credential()
+        if record.startswith(browser_auth.PREFIX):
+            print('已设置个人口令，无法显示。可在 Hub 容器交互终端执行 python manage.py reset-admin。')
+        else:
+            print(record)
+    elif task=='init-admin':
+        import os
+        with os.fdopen(os.open(store.DATA/'admin',os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),'w') as f:
+            f.write(secrets.token_urlsafe(24)+'\n')
+    elif task=='revoke-all':
+        with db(True) as c:
+            c.execute('DELETE FROM devices')
+            c.execute('DELETE FROM pairing')
+    elif task=='backup':
+        path=Path('/backups') / f'hub-{now()}.sqlite'
+        print(snapshot(path))
+    else:
+        raise SystemExit('pair | init-admin | reset-admin | show-initial | revoke-all | backup')
+

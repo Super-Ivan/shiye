@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#f6f7f3"><title>拾页 · 随身阅读</title>
+<link rel="stylesheet" href="/reader/style.css"><script defer src="/reader/app.js"></script></head>
+<body><header><b>拾页</b><a href="/radio/">个人电台 ↗</a><button id="refresh" hidden>刷新</button><button id="exit" hidden>退出</button></header>
+<main><section id="entry"><small>随身阅读</small><h1>读一会儿</h1>
+<p>这里只展示你允许远程阅读的来源。请使用独立的阅读口令。</p>
+<label>阅读口令<input id="key" type="password" autocomplete="off" maxlength="43"></label>
+<button id="open">进入阅读</button></section>
+<p id="status" role="status"></p>
+<section id="feed" hidden><input id="search" type="search" aria-label="筛选" placeholder="搜索这批简讯的标题或来源">
+<div id="rows"></div></section>
+<article hidden><button id="back">← 全部简讯</button><p id="source"></p><h1></h1><div id="copy"></div>
+<a id="origin" hidden target="_blank" rel="noopener noreferrer">打开原文 ↗</a></article></main></body></html>

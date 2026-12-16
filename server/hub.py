@@ -1,0 +1,843 @@
+import logging
+import os
+import ipaddress
+import secrets
+import sqlite3
+import threading
+import hashlib
+import hmac
+import json
+import ssl
+import base64
+import re
+from pathlib import Path
+from functools import lru_cache
+from concurrent.futures import ThreadPoolExecutor
+
+from flask import Flask, g, request, send_from_directory
+from werkzeug.exceptions import HTTPException
+
+import feeds
+import manual as notes
+import snapshots
+import browser_auth as browser
+import store
+from manage import make_code
+from store import db, init, ingest, now, query, expose, FIELDS, JOIN
+
+app = Flask(__name__,static_folder=None)
+admins={}
+browser_seed=secrets.token_bytes(32)
+attempts={}
+lan=ipaddress.ip_network(os.getenv('HUB_NETWORK','192.168.0.0/24'))
+app.config['MAX_CONTENT_LENGTH'] = 8192
+init()
+lock = threading.Lock()
+status = dict(running=False, finished=0)
+manual = 0
+releases=Path('/releases')
+public_cert=Path('/tls/hub.crt')
+packages={
+    r'Shiye-Lab-[0-9]+\.[0-9]+\.[0-9]+\.apk':'拾页体验版 · X 浏览与订阅管理（独立安装）',
+    r'Shiye-[0-9]+\.[0-9]+\.[0-9]+\.apk':'拾页 · Android 8+',
+    r'FeedBridge-[0-9]+\.[0-9]+\.[0-9]+-window-x86\.fpk':'FeedBridge · 飞牛窗口版 x86 未签名调试包',
+    r'FeedBridge-[0-9]+\.[0-9]+\.[0-9]+-x86\.fpk':'FeedBridge · 飞牛 x86 未签名调试包',
+    r'FeedBridge-Docker-[0-9]+\.[0-9]+\.[0-9]+-amd64\.zip':'FeedBridge · Docker amd64 离线包',
+}
+
+
+@lru_cache(maxsize=12)
+def checksum(path,mtime,size):
+    digest=hashlib.sha256()
+    with path.open('rb') as f:
+        for block in iter(lambda:f.read(1024*1024),b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def package_label(name):
+    label=next((v for k,v in packages.items() if re.fullmatch(k,name)),None)
+    if label:
+        path=releases/name
+        if not path.is_symlink() and path.is_file() and path.stat().st_nlink==1:
+            return label
+
+
+@app.get('/admin/releases')
+def downloads():
+    entries=[]
+    if releases.is_dir():
+        for path in sorted(releases.iterdir(),reverse=True):
+            label=package_label(path.name)
+            if label:
+                stat=path.stat()
+                entries.append(dict(name=path.name,label=label,size=stat.st_size,
+                    sha256=checksum(path,stat.st_mtime_ns,stat.st_size)))
+    return {'files':entries}
+
+
+@app.get('/admin/releases/<name>')
+def download(name):
+    if not package_label(name):
+        return {'error':'missing'},404
+    return send_from_directory(releases,name,as_attachment=True,mimetype='application/octet-stream')
+
+
+def refresh(source):
+    try:
+        rows = feeds.parse(feeds.download(source['url']), source['url'])
+        with db(True) as c:
+            if c.execute('SELECT 1 FROM sources WHERE id=? AND url=? AND enabled',(source['id'],source['url'])).fetchone():
+                ingest(c, source, rows)
+    except Exception as exc:
+        code = str(exc)
+        if code not in ('not_public','empty_feed','too_large','not_feed','invalid_snapshot','invalid_url') and not (
+                code.startswith('http_') and code[5:].isdigit()):
+            code = type(exc).__name__
+        logging.warning('source=%d failure=%s',source['id'],code)
+        with db(True) as c:
+            c.execute('UPDATE sources SET error=?,failures=failures+1,due=? WHERE id=? AND url=? AND enabled',
+                      (code,now()+min(14400,120*2**min(7,source['failures'])),source['id'],source['url']))
+
+
+def run(force,sid=None):
+    try:
+        with db() as c:
+            sources = c.execute("""SELECT * FROM sources WHERE enabled AND category!='agent' AND url NOT LIKE ? AND (? IS NULL OR id=?)
+                AND (due<=? OR (? AND failures=0))""",(notes.PREFIX+'%',sid,sid,now(),force)).fetchall()
+        if sources:
+            with ThreadPoolExecutor(3) as pool:
+                list(pool.map(refresh,sources))
+    finally:
+        with lock:
+            status.update(running=False,finished=now())
+
+
+def start(force=False,sid=None):
+    global manual
+    with lock:
+        if status['running']:
+            return False
+        if force and now()-manual<30:
+            return False
+        if force:
+            manual=now()
+        status['running']=True
+        threading.Thread(target=run,args=(force,sid),daemon=True).start()
+        return True
+
+
+def schedule():
+    try:
+        start()
+        try:
+            snapshots.daily()
+        except Exception as exc:
+            logging.error('daily backup failed: %s',type(exc).__name__)
+    finally:
+        timer=threading.Timer(60,schedule)
+        timer.daemon=True
+        timer.start()
+
+
+@app.errorhandler(Exception)
+def failure(exc):
+    if isinstance(exc, HTTPException):
+        return {'error':'request_error'},exc.code
+    if isinstance(exc,(ValueError,OverflowError,TypeError)):
+        return {'error':'invalid_input'},400
+    logging.error('request failed: %s',type(exc).__name__)
+    return {'error':'unavailable'},503
+
+
+def payload():
+    data = request.get_json(silent=True)
+    if not isinstance(data,dict):
+        raise ValueError()
+    return data
+
+
+@app.before_request
+def auth():
+    if any(k.lower() in ('forwarded','x-real-ip','cf-connecting-ip') or k.lower().startswith('x-forwarded-')
+           for k in request.headers.keys()):
+        return {'error':'proxy_not_configured'},403
+    if os.getenv('HUB_SCHEDULE') == '1' and request.endpoint != 'health':
+        if ipaddress.ip_address(request.remote_addr) not in lan:
+            return {'error':'lan_only'},403
+    if request.endpoint in ('health','pair','portal','login','resume'):
+        return
+    value = request.headers.get('Authorization','')
+    admin_only=request.path.startswith('/admin/')
+    if (admin_only or request.endpoint in ('sources','index','detail','report')) and value.startswith('Admin '):
+        g.admin=feeds.digest(value[6:])
+        with lock:
+            if valid_admin(g.admin):
+                return
+    if admin_only:
+        return {'error':'admin_required'},401
+    if value.startswith('Bearer '):
+        g.key = feeds.digest(value[7:])
+        with db() as c:
+            if c.execute('SELECT 1 FROM devices WHERE key=?',(g.key,)).fetchone():
+                return
+    return {'error':'unauthorized'},401
+
+
+@app.after_request
+def private(response):
+    response.headers['Cache-Control']='no-store'
+    response.headers['Content-Security-Policy']="default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
+    response.headers['Referrer-Policy']='no-referrer'
+    response.headers['X-Content-Type-Options']='nosniff'
+    return response
+
+
+@app.get('/')
+@app.get('/app.js')
+@app.get('/app.css')
+def portal():
+    return send_from_directory('web',request.path[1:] or 'index.html')
+
+
+def valid_admin(key):
+    entry=admins.get(key)
+    if not entry:
+        return False
+    expires,epoch,grant=entry
+    return expires>now() and epoch==feeds.digest(browser.credential()) and (not grant or grant in browser.active(now()))
+
+
+def limited():
+    ip=request.remote_addr
+    recent=[t for t in attempts.get(ip,[]) if t>now()-60]
+    if len(recent)>=8:
+        return True
+    attempts[ip]=recent+[now()]
+    return False
+
+
+def same_site():
+    return (request.is_secure and request.mimetype=='application/json'
+            and request.headers.get('Origin')=='https://'+request.host
+            and request.headers.get('Sec-Fetch-Site','same-origin')=='same-origin')
+
+
+def forget_cookie(response):
+    response.delete_cookie(browser.COOKIE,path=browser.PATH,secure=True,httponly=True,samesite='Strict')
+    return response
+
+
+def issue_session(cookie=None,grant=None):
+    current=now()
+    if cookie:
+        key=hmac.new(browser_seed,cookie.encode(),hashlib.sha256).hexdigest()
+        ttl=min(browser.SESSION,grant['expires']-current)
+    else:
+        key=secrets.token_urlsafe(32)
+        ttl=1800
+    for item,entry in list(admins.items()):
+        if entry[0]<=current:
+            del admins[item]
+    if len(admins)>=64 and feeds.digest(key) not in admins:
+        del admins[next(iter(admins))]
+    admins[feeds.digest(key)]=(current+ttl,feeds.digest(browser.credential()),browser.identify(cookie))
+    response=app.json.response(session=key,ttl=ttl,remember=bool(grant and grant['remember']))
+    if cookie:
+        response.set_cookie(browser.COOKIE,cookie,path=browser.PATH,secure=True,httponly=True,
+                            samesite='Strict',max_age=browser.LIFETIME if grant['remember'] else None)
+    return response
+
+
+@app.post('/admin/login')
+@app.post('/admin/remember/login')
+def login():
+    data=payload()
+    interactive=request.path.startswith(browser.PATH+'/')
+    if interactive and (not same_site() or type(data.get('remember')) is not bool):
+        return {'error':'denied'},403
+    with lock:
+        if limited():
+            return {'error':'slow_down'},429
+        if not browser.check(data.get('password'),browser.credential()):
+            return {'error':'unauthorized'},401
+        attempts.pop(request.remote_addr,None)
+        if not interactive:
+            return issue_session()
+        cookie,grant=browser.issue(now(),data['remember'],request.cookies.get(browser.COOKIE))
+        return issue_session(cookie,grant)
+
+
+@app.post('/admin/remember')
+def resume():
+    if not same_site():
+        return {'error':'denied'},403
+    cookie=request.cookies.get(browser.COOKIE)
+    key=browser.identify(cookie)
+    with lock:
+        grants=browser.active(now()) if key else {}
+        if key not in grants:
+            return {'session':None}
+        grant=grants[key]
+        if grant['remember'] and grant['expires']-now()<browser.LIFETIME-86400:
+            grant['expires']=now()+browser.LIFETIME
+            browser.save(grants)
+        return issue_session(cookie,grant)
+
+
+@app.post('/admin/remember/password')
+def change_password():
+    if not same_site():
+        return {'error':'denied'},403
+    data=payload()
+    with lock:
+        if not valid_admin(g.admin):
+            return {'error':'unauthorized'},401
+        if limited():
+            return {'error':'slow_down'},429
+        current=browser.credential()
+        if not browser.check(data.get('current'),current):
+            return {'error':'wrong_current'},403
+        secret=data.get('password')
+        if secret!=data.get('confirmation') or secret==data.get('current'):
+            return {'error':'new_password'},400
+        try:
+            browser.replace(secret)
+        except (ValueError,UnicodeError):
+            return {'error':'new_password'},400
+        attempts.pop(request.remote_addr,None)
+        admins.clear()
+        browser.save({})
+    with db(True) as c:
+        c.execute('DELETE FROM pairing')
+    return forget_cookie(app.json.response(ok=True))
+
+
+def code_ticket(issuance):
+    # 仅在发码会话内有效。轮询时不再传输明文短码。
+    return hmac.new(g.admin.encode(),str(issuance).encode(),hashlib.sha256).hexdigest()
+
+
+@app.post('/admin/code')
+def issue():
+    code,issuance=make_code(with_id=True)
+    return {'code':code,'ticket':code_ticket(issuance)}
+
+
+@app.post('/admin/code/<action>')
+def check_code(action):
+    ticket=payload().get('ticket')
+    if action not in ('status','cancel') or not isinstance(ticket,str) or not re.fullmatch('[0-9a-f]{64}',ticket):
+        raise ValueError()
+    # 取消与换码、设备兑换共用写事务，旧弹窗不能撤掉另一个码。
+    with db(action=='cancel') as c:
+        row=c.execute('SELECT rowid,expires,tries FROM pairing').fetchone()
+        remaining=max(0,row['expires']-now()) if row else 0
+        if not remaining or not row['tries'] or not secrets.compare_digest(ticket,code_ticket(row['rowid'])):
+            return {'remaining':0,'cancelled':False}
+        if action=='cancel':
+            c.execute('DELETE FROM pairing WHERE rowid=?',(row['rowid'],))
+            return {'remaining':0,'cancelled':True}
+        return {'remaining':remaining,'cancelled':False}
+
+
+@app.post('/admin/notes/<action>')
+def import_notes(action):
+    if action not in ('preview','apply') or request.mimetype!='application/xml':
+        raise ValueError()
+    request.max_content_length=notes.LIMIT
+    raw=request.get_data(cache=False)
+    target,rows=notes.decode(raw)
+    proof=None
+    mode=request.headers.get('X-Import-Mode','')
+    if action=='apply':
+        proof=request.headers.get('X-Preview','')
+        if not proof or mode not in ('merge','replace'):
+            raise ValueError()
+    with db(action=='apply') as c:
+        return notes.process(c,g.admin,raw,target,rows,proof,mode=='replace')
+
+
+@app.post('/admin/notes/<key>/withdraw')
+def withdraw_note(key):
+    data=payload()
+    revision=data.get('revision')
+    if type(revision) is not int or data.get('confirm') is not True:
+        raise ValueError()
+    with db(True) as c:
+        changed=c.execute("""UPDATE items SET active=0 WHERE id=? AND revision=? AND active=1
+            AND source IN (SELECT id FROM sources WHERE url LIKE ?)""",
+            (key,revision,notes.PREFIX+'%')).rowcount
+        if not changed:
+            return {'error':'not_current'},409
+    return {'ok':True}
+
+
+@app.get('/admin/connection')
+def connection():
+    # 只取第一张公开证书，绝不把整个 TLS 文件或私钥返回给浏览器。
+    pem=public_cert.read_text(encoding='ascii')
+    match=re.search(r'-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----',pem)
+    if not match:
+        return {'error':'invalid_certificate'},503
+    der=ssl.PEM_cert_to_DER_cert(match.group())
+    return {'format':'shiye-1','certificate':base64.b64encode(der).decode('ascii'),
+            'sha256':hashlib.sha256(der).hexdigest()}
+
+
+@app.post('/admin/logout')
+@app.post('/admin/remember/logout')
+def logout():
+    if request.path!= '/admin/logout' and not same_site():
+        return {'error':'denied'},403
+    with lock:
+        entry=admins.pop(g.admin,None)
+        if entry and entry[2]:
+            grants=browser.active(now())
+            grants.pop(entry[2],None)
+            browser.save(grants)
+    return forget_cookie(app.json.response(ok=True))
+
+
+@app.post('/admin/remember/revoke')
+def revoke_browsers():
+    if not same_site():
+        return {'error':'denied'},403
+    with lock:
+        if not valid_admin(g.admin):
+            return {'error':'unauthorized'},401
+        browser.save({})
+        admins.clear()
+    return forget_cookie(app.json.response(ok=True))
+
+
+def device_id(key):
+    return feeds.digest('device:'+key)[:16]
+
+
+@app.get('/admin/devices')
+def devices():
+    with db() as c:
+        rows=c.execute("""SELECT d.key,d.created,coalesce(n.name,'') name FROM devices d
+            LEFT JOIN device_names n ON n.key=d.key ORDER BY d.created DESC,d.key""")
+        return {'devices':[dict(id=device_id(r['key']),created=r['created'],name=r['name']) for r in rows]}
+
+
+@app.post('/admin/devices/<identifier>')
+def edit_device(identifier):
+    data=payload()
+    with db(True) as c:
+        keys=[r['key'] for r in c.execute('SELECT key FROM devices') if device_id(r['key'])==identifier]
+        if len(keys)!=1:
+            return {'error':'missing'},404
+        if set(data)=={'revoke'} and data['revoke'] is True:
+            c.execute('DELETE FROM devices WHERE key=?',(keys[0],))
+        elif set(data)=={'name'} and isinstance(data['name'],str) and 0<len(data['name'].strip())<=32:
+            c.execute('INSERT OR REPLACE INTO device_names VALUES(?,?)',(keys[0],data['name'].strip()))
+        else:
+            raise ValueError()
+    return {'ok':True}
+
+
+@app.get('/api/v1/session')
+def session_info():
+    return {'id':device_id(g.key)}
+
+
+@app.get('/health')
+def health():
+    with db() as c:
+        c.execute('SELECT id FROM sources LIMIT 1')
+    return {'ok':True,'version':1}
+
+
+@app.post('/api/v1/pair')
+def pair():
+    code = payload().get('code')
+    if not isinstance(code,str) or len(code)!=8:
+        raise ValueError()
+    with db(True) as c:
+        row=c.execute('SELECT * FROM pairing WHERE expires>?',(now(),)).fetchone()
+        if not row or row['tries']<=0:
+            return {'error':'expired'},401
+        if not secrets.compare_digest(row['key'],feeds.digest(code)):
+            c.execute('UPDATE pairing SET tries=tries-1')
+            return {'error':'wrong_code'},401
+        token=secrets.token_urlsafe(32)
+        c.execute('DELETE FROM pairing')
+        c.execute('INSERT INTO devices VALUES(?,?)',(feeds.digest(token),now()))
+        return {'token':token}
+
+
+@app.delete('/api/v1/session')
+def revoke():
+    with db(True) as c:
+        c.execute('DELETE FROM devices WHERE key=?',(g.key,))
+    return {'ok':True}
+
+
+def describe(row):
+    result=expose(row)
+    result['platform_url']=feeds.platform_url(row['url'])
+    result['manual_import']=row['url'].startswith(notes.PREFIX)
+    if 'method' in result:
+        url=result['url']
+        method=result.pop('method')
+        kind,value='fixed',''
+        if result['category']=='subscription':
+            if url.startswith('https://'):
+                kind,value='rss',url
+            for key,(prefix,pattern) in feeds.CHANNELS.items():
+                if method!='rss' and url.startswith(prefix) and re.fullmatch(pattern,url[len(prefix):]):
+                    kind,value=key,url[len(prefix):]
+                    break
+        result.update(kind=kind,value=value,archived=bool(result['archived']))
+    return result
+
+
+def group_snapshot(c):
+    groups=[r[0] for r in c.execute("""SELECT label FROM source_groups
+               UNION SELECT label FROM source_options WHERE label<>'' ORDER BY label""")]
+    members=[tuple(r) for r in c.execute("""SELECT s.id,coalesce(o.label,''),coalesce(o.version,0),
+        coalesce(o.archived,0) FROM sources s LEFT JOIN source_options o ON s.id=o.id ORDER BY s.id""")]
+    return groups,members,feeds.digest(json.dumps([groups,members],separators=(',',':')))
+
+
+def register_labels(c,*labels):
+    c.executemany('INSERT OR IGNORE INTO source_groups VALUES(?)',[(name,) for name in labels if name])
+
+
+@app.get('/api/v1/sources')
+def sources():
+    with db() as c:
+        rows=c.execute("""SELECT s.id,s.name,s.url,s.category,s.enabled,s.last_success,s.error,s.failures,s.due,
+            coalesce(o.label,'') label,coalesce(o.version,0) version,coalesce(o.archived,0) archived,
+            coalesce(o.method,'') method,count(i.seq) count FROM sources s
+            LEFT JOIN source_options o ON o.id=s.id LEFT JOIN items i ON s.id=i.source AND i.active
+            GROUP BY s.id ORDER BY s.id""")
+        groups,_,version=group_snapshot(c)
+        keys=dict(c.execute('SELECT label,gid FROM source_group_ids'))
+        return {'sources':[describe(r) for r in rows],'groups':groups,'group_version':version,
+                'group_ids':{name:keys[name] for name in groups if name in keys}}
+
+
+def field(value,limit,optional=False):
+    if not isinstance(value,str) or len(value.strip())>limit or (not optional and not value.strip()) or re.search(r'[\x00-\x1f\x7f]',value):
+        raise ValueError()
+    return value.strip()
+
+
+@app.post('/admin/sources')
+@app.post('/api/v1/sources')
+def add():
+    data=payload()
+    if not all(isinstance(data.get(k),str) for k in ('name','url')):
+        raise ValueError()
+    name=field(data['name'],60)
+    label=field(data.get('label',''),30,True)
+    kind=data.get('kind','rss')
+    url=feeds.subscription(kind,data['url'].strip())
+    with db() as c:
+        match='url=? COLLATE NOCASE' if kind in ('telegram','x') else 'url=?'
+        if c.execute('SELECT 1 FROM sources WHERE '+match,(url,)).fetchone():
+            return {'error':'duplicate'},409
+        if c.execute('SELECT count(*) FROM sources').fetchone()[0]>=100:
+            return {'error':'limit'},409
+    try:
+        rows=feeds.parse(feeds.download(url),url)
+    except Exception:
+        return {'error':'feed_unavailable'},422
+    with db(True) as c:
+        if c.execute('SELECT 1 FROM sources WHERE '+match,(url,)).fetchone():
+            return {'error':'duplicate'},409
+        groups,_,_=group_snapshot(c)
+        if label and label not in groups and len(groups)>=100:
+            return {'error':'group_limit'},409
+        if c.execute('SELECT count(*) FROM sources').fetchone()[0]>=100:
+            return {'error':'limit'},409
+        try:
+            sid=c.execute("INSERT INTO sources(name,url,category) VALUES(?,?,'subscription')",(name,url)).lastrowid
+        except sqlite3.IntegrityError:
+            return {'error':'duplicate'},409
+        c.execute('INSERT INTO source_options(id,label,method) VALUES(?,?,?)',(sid,label,kind))
+        register_labels(c,label)
+        ingest(c,dict(id=sid,url=url,category='subscription'),rows)
+        c.execute('UPDATE sources SET due=? WHERE id=?',(now()+1800,sid))
+        return {'id':sid},201
+
+
+@app.post('/api/v1/source-groups/rename')
+def rename_group():
+    data=payload()
+    before=field(data.get('before'),30)
+    after=field(data.get('after'),30,True)
+    with db(True) as c:
+        groups,_,_=group_snapshot(c)
+        if before not in groups:
+            return {'error':'stale'},412
+        register_labels(c,*groups)
+        if after and after not in groups:
+            c.execute('UPDATE source_group_ids SET label=? WHERE label=?',(after,before))
+        count=c.execute('UPDATE source_options SET label=?,version=version+1 WHERE label=?',(after,before)).rowcount
+        if before!=after:
+            c.execute('DELETE FROM source_groups WHERE label=?',(before,))
+        register_labels(c,after)
+    return {'count':count}
+
+
+@app.post('/api/v1/source-groups/edit')
+def edit_group():
+    data=payload()
+    action=data.get('action')
+    if action not in ('create','save','delete','merge'):
+        raise ValueError()
+    before=field(data.get('before',''),30,action=='create')
+    after=field(data.get('after',''),30,action=='delete')
+    if (action=='create' and before) or (action=='delete' and after):
+        raise ValueError()
+    with db(True) as c:
+        groups,members,version=group_snapshot(c)
+        if data.get('version')!=version or (before and before not in groups):
+            return {'error':'stale'},412
+        if action=='merge':
+            if after not in groups or before==after or 'members' in data:
+                raise ValueError()
+        elif after and after!=before and after in groups:
+            return {'error':'duplicate_group'},409
+        if action=='create' and len(groups)>=100:
+            return {'error':'group_limit'},409
+        selected=set()
+        if action in ('create','save'):
+            ids=data.get('members')
+            if not isinstance(ids,list) or len(ids)>100 or any(type(i)!=int for i in ids):
+                raise ValueError()
+            selected=set(ids)
+            if len(selected)!=len(ids) or not selected<={sid for sid,_,_,archived in members if not archived}:
+                raise ValueError()
+        elif 'members' in data:
+            raise ValueError()
+        register_labels(c,*groups)
+        # 仅改名沿用桌面订阅。合并或删除时旧组件需重选，避免扩大可见范围。
+        if action=='save' and before!=after:
+            c.execute('UPDATE source_group_ids SET label=? WHERE label=?',(after,before))
+        register_labels(c,after)
+        if before and before!=after:
+            c.execute('DELETE FROM source_groups WHERE label=?',(before,))
+        changed=0
+        for sid,old,_,archived in members:
+            if sid in selected:
+                new=after
+            elif before and old==before:
+                new=after if archived or action=='merge' else ''
+            else:
+                continue
+            if old==new:
+                continue
+            c.execute("""INSERT INTO source_options(id,label,version) VALUES(?,?,1)
+                ON CONFLICT(id) DO UPDATE SET label=excluded.label,version=version+1""",(sid,new))
+            changed+=1
+        return {'changed':changed,'name':after}
+
+
+@app.post('/api/v1/sources/<int:sid>/edit')
+def edit_source(sid):
+    data=payload()
+    name=field(data.get('name'),60)
+    label=field(data.get('label'),30,True)
+    version=data.get('version')
+    if type(version)!=int:
+        raise ValueError()
+    with db() as c:
+        row=c.execute('SELECT * FROM sources WHERE id=?',(sid,)).fetchone()
+        if not row:
+            return {'error':'missing'},404
+        old=row['url']
+        kind,url='',old
+        if row['category']=='subscription':
+            kind=field(data.get('kind'),30)
+            url=feeds.subscription(kind,field(data.get('url'),2048))
+            if kind in ('telegram','x') and url.lower()==old.lower():
+                url=old
+        elif 'url' in data or 'kind' in data:
+            raise ValueError()
+        match='url=? COLLATE NOCASE' if kind in ('telegram','x') else 'url=?'
+        if c.execute('SELECT 1 FROM sources WHERE id<>? AND '+match,(sid,url)).fetchone():
+            return {'error':'duplicate'},409
+        if c.execute('SELECT coalesce((SELECT version FROM source_options WHERE id=?),0)',(sid,)).fetchone()[0]!=version:
+            return {'error':'stale'},412
+    if url!=old:
+        try:
+            rows=feeds.parse(feeds.download(url),url)
+            if not rows:
+                raise ValueError()
+        except Exception:
+            return {'error':'feed_unavailable'},422
+    with db(True) as c:
+        if c.execute('SELECT 1 FROM sources WHERE id<>? AND '+match,(sid,url)).fetchone():
+            return {'error':'duplicate'},409
+        groups,_,_=group_snapshot(c)
+        if label and label not in groups and len(groups)>=100:
+            return {'error':'group_limit'},409
+        register_labels(c,*groups)
+        c.execute('INSERT OR IGNORE INTO source_options(id) VALUES(?)',(sid,))
+        if not c.execute("""UPDATE source_options SET label=?,method=?,version=version+1,
+            original=CASE WHEN original='' AND ?<>? THEN ? ELSE original END
+            WHERE id=? AND version=?""",(label,kind,old,url,old,sid,version)).rowcount:
+            return {'error':'stale'},412
+        register_labels(c,label)
+        c.execute('UPDATE sources SET name=?,url=? WHERE id=?',(name,url,sid))
+        if url!=old:
+            ingest(c,dict(id=sid,url=url,category='subscription'),rows)
+    return {'id':sid,'version':version+1}
+
+
+@app.post('/admin/sources/<int:sid>')
+@app.patch('/api/v1/sources/<int:sid>')
+def toggle(sid):
+    data=payload()
+    enabled=data.get('enabled')
+    archive=data.get('archived',False)
+    if not isinstance(enabled,bool) or not isinstance(archive,bool) or (enabled and archive):
+        raise ValueError()
+    with db(True) as c:
+        if not c.execute('UPDATE sources SET enabled=?,due=CASE WHEN failures>0 THEN due ELSE 0 END WHERE id=?',(enabled,sid)).rowcount:
+            return {'error':'missing'},404
+        if enabled or archive:
+            c.execute('''INSERT INTO source_options(id,archived) VALUES(?,?)
+                ON CONFLICT(id) DO UPDATE SET archived=excluded.archived,version=version+1''',(sid,archive))
+    return {'enabled':enabled}
+
+
+@app.post('/admin/refresh')
+@app.post('/api/v1/refresh')
+def update():
+    sid=payload().get('source') if request.get_data() else None
+    if request.path=='/admin/refresh' and sid is None:
+        raise ValueError()
+    if sid is not None:
+        if type(sid) is not int or sid<=0:
+            raise ValueError()
+        with db() as c:
+            row=c.execute('SELECT * FROM sources WHERE id=? AND enabled',(sid,)).fetchone()
+            if not row:
+                return {'error':'missing'},404
+            if row['category']=='agent':
+                return {'running':False,'agent_inbox':True}
+            if row['url'].startswith(notes.PREFIX):
+                return {'running':False,'manual_import':True}
+            if row['failures'] and row['due']>now():
+                return {'error':'backoff','due':row['due']},429
+    return ({'running':True},202) if start(True,sid) else ({'error':'slow_down'},429)
+
+
+@app.get('/admin/sync')
+@app.get('/api/v1/sync')
+def sync():
+    with lock:
+        return dict(status)
+
+
+@app.get('/api/v1/items')
+def index():
+    with db() as c:
+        page=query(c,request.args)
+        if request.args.get('source'):
+            row=c.execute('SELECT * FROM sources WHERE id=?',(int(request.args['source']),)).fetchone()
+            if row:
+                page['source_status']=describe(row)
+                page['source_status'].pop('url')
+        return page
+
+
+@app.get('/api/v1/items/<key>')
+def detail(key):
+    with db() as c:
+        row=c.execute('SELECT '+FIELDS+',i.body'+JOIN+' AND i.id=?',(key,)).fetchone()
+        if not row:
+            return {'error':'missing'},404
+        data=expose(row)
+        if row['category']=='agent':
+            data['reports']=[dict(r) for r in c.execute("""SELECT r.id,r.title,r.published,m.revision
+                FROM inbox_reports r JOIN inbox_members m ON r.id=m.report WHERE m.item=?
+                ORDER BY r.published DESC,r.id LIMIT 20""",(key,))]
+        return data
+
+
+@app.get('/api/v1/reports/<key>')
+def report(key):
+    with db() as c:
+        row=c.execute('SELECT id,title,source,published,markdown FROM inbox_reports WHERE id=?',(key,)).fetchone()
+        if not row:
+            return {'error':'missing'},404
+        items=c.execute("""SELECT i.id,i.title,i.revision,m.revision batch_revision FROM inbox_members m
+            JOIN items i ON i.id=m.item WHERE m.report=? AND i.active ORDER BY m.rowid""",(key,))
+        return dict(row,items=[dict(item) for item in items])
+
+
+@app.post('/api/v1/cache/check')
+def check_cache():
+    ids=payload().get('ids')
+    if not isinstance(ids,list) or not 1<=len(ids)<=200 or not all(
+            isinstance(k,str) and re.fullmatch('[a-f0-9]{32}',k) for k in ids):
+        raise ValueError()
+    # 只返回请求过的元数据。null 表示已不可读，网络错误不能推断为撤下。
+    states=dict.fromkeys(ids)
+    with db() as c:
+        marks=','.join('?' for _ in states)
+        rows=c.execute("""SELECT i.id,i.revision,coalesce(t.read,0) read,
+            coalesce(t.starred,0) starred, ("""+store.WIDGET+") widget "+JOIN+" AND i.id IN ("+marks+')',tuple(states))
+        for row in rows:
+            states[row['id']]=dict(revision=row['revision'],read=bool(row['read']),
+                                    starred=bool(row['starred']),widget=bool(row['widget']))
+    return {'states':states}
+
+
+@app.post('/admin/items/<key>/state')
+@app.patch('/api/v1/items/<key>/state')
+def state(key):
+    data=payload()
+    if not data or set(data)-{'read','starred'} or not all(isinstance(v,bool) for v in data.values()):
+        raise ValueError()
+    with db(True) as c:
+        if not c.execute('SELECT 1 FROM items WHERE active AND id=?',(key,)).fetchone():
+            return {'error':'missing'},404
+        c.execute('INSERT OR IGNORE INTO state(id) VALUES(?)',(key,))
+        c.execute('UPDATE state SET read=coalesce(?,read),starred=coalesce(?,starred) WHERE id=?',
+                  (data.get('read'),data.get('starred'),key))
+        return expose(c.execute('SELECT * FROM state WHERE id=?',(key,)).fetchone())
+
+
+@app.get('/api/v1/widget/highlights')
+def widget():
+    mode=request.args.get('mode','picks')
+    limit=min(30,max(1,int(request.args.get('limit',5))))
+    gid=request.args.get('group_id')
+    if mode not in ('latest','picks','group') or (mode=='group')!=(gid is not None):
+        raise ValueError()
+    if gid is not None and (not re.fullmatch('[0-9a-f]{32}',gid) or len(request.args.getlist('group_id'))!=1):
+        raise ValueError()
+    order = 'rank,published DESC,seq DESC' if mode=='picks' else 'published DESC,seq DESC'
+    with db() as c:
+        meta={}
+        criteria=store.WIDGET
+        params=[]
+        if mode=='latest':
+            criteria+=" AND s.category!='hot'"
+        elif mode=='group':
+            group=c.execute('SELECT label FROM source_group_ids WHERE gid=?',(gid,)).fetchone()
+            meta=dict(group_id=gid,group_name=group[0] if group else '')
+            criteria+=' AND s.id IN (SELECT id FROM source_options WHERE label=? AND archived=0)'
+            params.append(group[0] if group else None)
+        sql="""SELECT id,revision,source,title,source_name,published,last_success FROM (
+        SELECT i.id,i.revision,i.source,i.seq,substr(i.title,1,100) title,s.name source_name,i.published,s.last_success,
+        row_number() OVER (PARTITION BY i.source ORDER BY coalesce(t.read,0),i.published DESC,i.seq DESC)
+        +100000*coalesce(t.read,0) rank""" + JOIN + " AND "+criteria+" ) ORDER BY "+order+' LIMIT ?'
+        rows=c.execute(sql,(*params,limit)).fetchall()
+        updated=max((r['last_success'] for r in rows),default=0)
+        return {'items':[dict(r) for r in rows],'updated':updated,'limit':limit,**meta}
+
+
+if __name__ != '__main__' and os.getenv('HUB_SCHEDULE') == '1':
+    schedule()
+
+

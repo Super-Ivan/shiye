@@ -1,0 +1,34 @@
+plugins {
+    id 'com.android.application' version '8.5.2'
+}
+
+android {
+    namespace 'cn.shiye.reader'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'cn.shiye.reader'
+        minSdk 26
+        targetSdk 34
+        versionCode 18
+        versionName "0.9.0"
+        testInstrumentationRunner 'cn.shiye.reader.ReaderCheck'
+    }
+    buildTypes.debug.applicationIdSuffix '.lab'
+    buildTypes.debug.versionNameSuffix '-lab.12'
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    if (System.getenv("HUB_KEYSTORE")) {
+        signingConfigs {
+            personal {
+                storeFile file(System.getenv("HUB_KEYSTORE"))
+                storePassword System.getenv("HUB_SIGN_PASS")
+                keyAlias "shiye"
+                keyPassword System.getenv("HUB_SIGN_PASS")
+            }
+        }
+        buildTypes.release.signingConfig signingConfigs.personal
+    }
+}
+

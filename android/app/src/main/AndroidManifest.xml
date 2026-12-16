@@ -1,0 +1,33 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <queries>
+        <intent><action android:name="android.support.customtabs.action.CustomTabsService"/></intent>
+        <intent><action android:name="android.intent.action.VIEW"/><data android:scheme="https"/></intent>
+    </queries>
+    <application android:label="@string/app_name" android:allowBackup="false" android:icon="@drawable/mark"
+        android:fullBackupContent="false" android:dataExtractionRules="@xml/extraction"
+        android:theme="@style/Theme" android:usesCleartextTraffic="false" android:supportsRtl="true">
+        <activity android:name=".Original" android:exported="false"/>
+        <activity android:name=".SectionEditor" android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"/>
+        <activity android:name=".FeedImport" android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".XPage" android:exported="false" android:process=":x"
+            android:launchMode="singleTop" android:configChanges="orientation|screenSize|keyboardHidden"/>
+        <service android:name=".BriefService" android:permission="android.permission.BIND_REMOTEVIEWS"
+            android:exported="false"/>
+        <activity android:name=".Main" android:exported="true" android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <receiver android:name=".Shelf" android:exported="false" android:label="@string/shelf_name">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/shelf"/>
+        </receiver>
+    </application>
+</manifest>
