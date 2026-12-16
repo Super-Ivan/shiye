@@ -119,7 +119,12 @@ public class Main extends ReaderActivity {
             }
         }
     }
+    @Override protected void onResume(){
+        super.onResume();
+        Shelf.foreground(hub);
+    }
     @Override protected void onPause(){
+        Shelf.background();
         if(pager!=null)pager.remember();
         if(readingPosition!=null)readingPosition.save();
         super.onPause();
@@ -359,6 +364,7 @@ public class Main extends ReaderActivity {
     }
     void refresh(){
         if(loading)return;
+        Shelf.syncVisible(hub,true);
         lastCheck=0;
         if(stateFilter()||source<0||personalColumn()){hint("正在刷新…",null);load(false);return;}
         if(!offline && sourceStatus!=null && sourceStatus.optInt("failures")>0 &&
@@ -816,6 +822,7 @@ public class Main extends ReaderActivity {
         TextView msg=text("正在获取订阅…",14,MUTED,false);pad(msg,0,14);body.addView(msg);
         async(()->hub.get("sources"),obj->{
             SourceGroups groups=new SourceGroups(this,obj);
+            Shelf.syncVisible(hub,true);
             create.setOnClickListener(v->groups.edit(""));
             create.setEnabled(true);
             find.setEnabled(true);
@@ -1092,6 +1099,15 @@ public class Main extends ReaderActivity {
             for(int id:ids)modes.merge(hub.prefs.getString("mode."+id,"picks"),1,Integer::sum);
             for(String mode:modes.keySet())
                 body.addView(snapshot(Shelf.label(mode,hub.cached("shelf."+mode)),mode,modes.get(mode)));
+            String last=hub.prefs.getString("lastWidgetFailure","");
+            if(!last.isEmpty())body.addView(text(last,14,RED,false));
+            body.addView(text(Shelf.meteredRestriction(this)?"当前计费网络限制了拾页后台流量，可打开系统设置核对。":
+                "如仅在桌面更新失败，打开拾页可重新同步。请检查系统是否允许拾页后台联网及后台运行。",14,MUTED,false));
+            body.addView(action("查看拾页系统设置",()->{
+                try{startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package",getPackageName(),null)));}
+                catch(ActivityNotFoundException|SecurityException unavailable){toast("请从系统设置打开拾页应用信息");}
+            }));
             body.addView(text("点每个组件顶部的名称，独立选择精选、最新或我的分组。请在绑定组件的同一版本中编辑订阅。",14,MUTED,false));
             gap(body,6);
             body.addView(text("「同步」是手机取得简讯的时间，「来源」是这批简讯的来源最近一次更新的时间。刷新组件不会立即重抓所有订阅。",14,MUTED,false));

@@ -2,13 +2,13 @@
 
 在电脑上整理订阅，用 Android 手机接着读，在桌面组件里瞥一眼最新几条。网页和设备共享已读与收藏，阅读位置、字号和栏目别名留在手机上。
 
-**Android 8+**　·　**0.9.0**　·　**Python / Flask / SQLite**
+**Android 8+**　·　**0.9.1**　·　**Python / Flask / SQLite**
 
 | 场景 | 动手入口 |
 | --- | --- |
 | 把散落的订阅集中起来 | [Hub](server/) 接收 RSS、Atom、本地快照和受控路由，支持网页管理、批量导入和分组 |
 | 通勤时读长文 | [Android](android/app/src/main/) 支持左右切栏、缓存、正文排版和续读 |
-| 不打开应用看更新 | 桌面组件可以选择分组，点标题直达文章 |
+| 不打开应用看更新 | 桌面组件可以选择分组，点标题直达文章。后台刷新受限时可在应用前台补齐 |
 | 接入私人笔记 | [FeedBridge](https://github.com/Super-Ivan/feedbridge) 先筛选内容，再交给 Hub 或 [Radio](https://github.com/Super-Ivan/obsidian-radio) |
 
 ## 本地验证

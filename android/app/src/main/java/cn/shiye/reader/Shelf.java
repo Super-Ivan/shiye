@@ -16,6 +16,8 @@ public class Shelf extends AppWidgetProvider {
     static final int LIMIT=30;
     static final ExecutorService work=Executors.newSingleThreadExecutor();
     private static final Set<Integer> switched=ConcurrentHashMap.newKeySet();
+    private static volatile boolean visible;
+    private static final java.util.concurrent.atomic.AtomicBoolean warming=new java.util.concurrent.atomic.AtomicBoolean();
 
     static boolean group(String mode){return mode.startsWith("g-");}
     static String label(String mode,JSONObject data){
@@ -42,6 +44,11 @@ public class Shelf extends AppWidgetProvider {
         if(!mode.equals(h.prefs.getString("mode."+id,"picks")))return;
         boolean paired=h.paired();
         JSONObject data=paired?h.cached("shelf."+mode):new JSONObject();
+        if(paired&&group(mode)&&!data.has("group_name")){
+            try{data.put("group_name",h.cached("groupNames").optString(mode,"我的分组"));}
+            catch(JSONException ignored){}
+        }
+        failed=failed||!h.prefs.getString("failed."+mode,"").isEmpty();
         AppWidgetManager mgr=AppWidgetManager.getInstance(h.ctx);
         RemoteViews view=views(h.ctx,id,mode,paired,data,failed,pending);
         if(switched.contains(id)){
@@ -71,10 +78,13 @@ public class Shelf extends AppWidgetProvider {
         v.setContentDescription(R.id.mode,"选择组件内容，当前"+name);
         long fetched=data.optLong("fetched");
         String sync=fetched>0?new SimpleDateFormat("HH:mm:ss",Locale.CHINA).format(new Date(fetched)):"";
-        String info=!paired?"待配对":pending?"刷新中…":failed?"离线 · "+stamp:
+        String problem=failed?new Hub(c).prefs.getString("failed."+mode,"未连上 Hub"):"";
+        String info=!paired?"待配对":pending?"刷新中…":failed?
+            (fetched>0?"缓存 "+sync:problem)+"\n打开拾页同步":
             fetched>0?"同步 "+sync+(stamp.isEmpty()?"":"\n来源 "+stamp):time>0?"更新于 "+stamp:"";
         v.setTextViewText(R.id.stamp,info);
         v.setContentDescription(R.id.stamp,info);
+        v.setOnClickPendingIntent(R.id.stamp,paired&&failed&&!pending?open(c,"",id*10):null);
         v.setOnClickPendingIntent(R.id.home,open(c,"",id*10));
         v.setOnClickPendingIntent(R.id.mode,paired?picker(c,id):open(c,"",id*10));
         v.setOnClickPendingIntent(R.id.reload,control(c,RELOAD,id));
@@ -89,9 +99,9 @@ public class Shelf extends AppWidgetProvider {
         v.setViewVisibility(R.id.briefs,empty?View.GONE:View.VISIBLE);
         v.setViewVisibility(R.id.empty_shelf,empty?View.VISIBLE:View.GONE);
         v.setTextViewText(R.id.empty_shelf,!paired?"打开拾页，连接你的订阅":pending?"正在获取订阅…":
-                failed?"无法更新，点击右上角重试":!group(mode)?"暂无内容，前往订阅":
+                failed?(fetched>0?"上次同步暂无简讯，点此重新同步":"点此打开拾页同步，或点右上角重试"):!group(mode)?"暂无内容，前往订阅":
                 data.optString("group_name").isEmpty()?"原分组已删除或合并，点此重选":"本组暂无可展示的简讯，点此切换");
-        v.setOnClickPendingIntent(R.id.empty_shelf,paired&&group(mode)?picker(c,id):open(c,"",id*10));
+        v.setOnClickPendingIntent(R.id.empty_shelf,paired&&group(mode)&&!failed?picker(c,id):open(c,"",id*10));
         // 集合点击需要填入每一行的 ID。固定目标 Activity 和动作，避免与标题入口共用 Intent。
         Intent target=new Intent(c,Main.class).setAction("cn.shiye.reader.BRIEF")
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -153,6 +163,7 @@ public class Shelf extends AppWidgetProvider {
         synchronized(Hub.class){
             if(session.isEmpty()||!session.equals(h.generation()))return;
             String signature=index.toString()+names.toString();
+            h.prefs.edit().putLong("lastGroupCheck",System.currentTimeMillis()).apply();
             if(signature.equals(h.prefs.getString("sourceIndex",""))&&h.prefs.contains("sectionMembers"))return;
             // 本机写入已经发起刷新。首次取得目录只核对缓存，其他设备的改动才额外刷新。
             refresh=h.prefs.contains("sourceIndex");
@@ -223,44 +234,121 @@ public class Shelf extends AppWidgetProvider {
             list.put(new JSONObject(row,new String[]{"id","source","source_name","revision","published","title"}));
         }
     }
+    static String reason(Exception e){
+        if(e instanceof javax.net.ssl.SSLException||e instanceof java.security.cert.CertificateException)return "证书验证失败";
+        if(e instanceof java.net.SocketTimeoutException)return "连接超时";
+        if(e instanceof Hub.Problem p)return switch(p.status){
+            case 400,404->"请核对 Hub 版本";
+            case 401->"请重新配对";
+            case 403->"访问受限";
+            case 429->"请求过多";
+            default->"服务暂不可用";
+        };
+        if(e instanceof JSONException)return "响应格式异常";
+        return "未连上 Hub";
+    }
+    static boolean meteredRestriction(Context c){
+        try{
+            android.net.ConnectivityManager network=c.getSystemService(android.net.ConnectivityManager.class);
+            return network!=null&&network.isActiveNetworkMetered()&&
+                network.getRestrictBackgroundStatus()==android.net.ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED;
+        }catch(RuntimeException ignored){return false;}
+    }
+    private static JSONObject request(Hub h,String mode,String session) throws Exception {
+        String query=group(mode)?"group&group_id="+mode.substring(2):mode;
+        JSONObject result=h.get("widget/highlights?mode="+query+"&limit="+LIMIT);
+        JSONArray rows=result.getJSONArray("items");
+        if(group(mode)&&(!mode.substring(2).equals(result.optString("group_id"))||
+            !result.has("group_name")||result.optString("group_name").isEmpty()&&rows.length()!=0))
+            throw new JSONException("group");
+        if(!group(mode)&&!result.has("limit")&&rows.length()==5&&session.equals(h.generation())){
+            try{
+                expand(result,h.call("items?filter=following&limit="+LIMIT,"GET",null).getJSONArray("items"));
+            }catch(Exception unavailable){
+                if(!h.paired()||!session.equals(h.generation()))throw unavailable;
+            }
+        }
+        return result;
+    }
+    // 网络成功但快照在途中被停订或换组作废时重取一次，绝不把旧内容写回。
+    private static boolean fetch(Hub h,String mode,boolean active){
+        String session=h.generation();
+        if(session.isEmpty())return false;
+        for(int attempt=0;attempt<2;attempt++){
+            long started=epoch;
+            boolean onScreen=visible;
+            try{
+                JSONObject result=request(h,mode,session);
+                synchronized(Hub.class){
+                    if(!session.equals(h.generation()))return false;
+                    if(started!=epoch)continue;
+                    result.put("fetched",System.currentTimeMillis());
+                    h.save("shelf."+mode,result);
+                    h.prefs.edit().remove("failed."+mode).apply();
+                }
+                return true;
+            }catch(Exception e){
+                synchronized(Hub.class){
+                    if(active&&session.equals(h.generation())){
+                        String phase=onScreen?"前台":"后台";
+                        String error=reason(e);
+                        if(!onScreen&&("未连上 Hub".equals(error)||"连接超时".equals(error))&&meteredRestriction(h.ctx))
+                            error="后台流量受限";
+                        String stamp=new SimpleDateFormat("MM/dd HH:mm",Locale.CHINA).format(new Date());
+                        h.prefs.edit().putString("failed."+mode,error)
+                            .putString("lastWidgetFailure","上次组件失败  "+stamp+" · "+phase+" · "+error).apply();
+                    }
+                }
+                return false;
+            }
+        }
+        return false;
+    }
     static boolean load(Context c,int[] ids){
         Hub h=new Hub(c);
-        Map<String,Boolean> failed=new HashMap<>();
+        Map<String,Boolean> saved=new HashMap<>();
         for(int id:ids){
             String mode=h.prefs.getString("mode."+id,"picks");
-            if(!failed.containsKey(mode)){
-                try{
-                    String session=h.generation();
-                    long started=epoch;
-                    boolean saved=false;
-                    if(!session.isEmpty()){
-                        String query=group(mode)?"group&group_id="+mode.substring(2):mode;
-                        JSONObject result=h.get("widget/highlights?mode="+query+"&limit="+LIMIT);
-                        if(group(mode)&&(!mode.substring(2).equals(result.optString("group_id"))||
-                            !result.has("group_name")||result.optString("group_name").isEmpty()&&
-                            result.getJSONArray("items").length()!=0))throw new JSONException("group");
-                        if(!group(mode)&&!result.has("limit")&&result.getJSONArray("items").length()==5&&session.equals(h.generation())){
-                            try{
-                                expand(result,h.call("items?filter=following&limit="+LIMIT,"GET",null).getJSONArray("items"));
-                            }catch(Exception unavailable){
-                                // 补充列表失败仍保留本轮有效的五条，退出时绝不写回。
-                                if(!h.paired()||!session.equals(h.generation()))throw unavailable;
-                            }
-                        }
-                        synchronized(Hub.class){
-                            if(started==epoch&&session.equals(h.generation())){
-                                result.put("fetched",System.currentTimeMillis());
-                                h.save("shelf."+mode,result);
-                                saved=true;
-                            }
-                        }
-                    }
-                    failed.put(mode,!saved);
-                }catch(Exception ex){failed.put(mode,true);}
-            }
-            draw(h,id,mode,failed.get(mode),false);
+            if(!saved.containsKey(mode))saved.put(mode,fetch(h,mode,true));
+            draw(h,id,mode,!saved.get(mode),false);
         }
-        return h.paired()&&!failed.containsValue(true);
+        return h.paired()&&!saved.containsValue(false);
+    }
+    static void background(){visible=false;}
+    static void foreground(Hub h){visible=true;syncVisible(h,false);}
+
+    // 桌面进程可能没有后台联网权限。优先补齐绑定的组件，再趁前台缓存少量其他可选分组。
+    static void syncVisible(Hub h,boolean manual){
+        if(!visible)return;
+        String session=h.generation();
+        if(session.isEmpty())return;
+        int[] ids=AppWidgetManager.getInstance(h.ctx).getAppWidgetIds(new ComponentName(h.ctx,Shelf.class));
+        if(ids.length==0||!warming.compareAndSet(false,true))return;
+        work.execute(()->{
+            try{
+                if(!visible||!session.equals(h.generation()))return;
+                long now=System.currentTimeMillis();
+                boolean needed=manual;
+                Set<String> bound=new HashSet<>();
+                for(int id:ids){
+                    String mode=h.prefs.getString("mode."+id,"picks");
+                    bound.add(mode);
+                    needed|=h.prefs.contains("failed."+mode)||now-h.prefs.getLong("shelf."+mode+".at",0)>120000;
+                }
+                if(needed&&!load(h.ctx,ids))return;
+                if(!visible||!session.equals(h.generation()))return;
+                if(!h.prefs.contains("groupNames")||now-h.prefs.getLong("lastGroupCheck",0)>1800000){
+                    try{h.get("sources");}catch(Exception unavailable){return;}
+                }
+                int budget=8;
+                for(String mode:ShelfPicker.keys(h.cached("groupNames"))){
+                    if(!visible||!session.equals(h.generation())||budget<=0)break;
+                    if(bound.contains(mode)||now-h.prefs.getLong("shelf."+mode+".at",0)<1800000)continue;
+                    budget--;
+                    if(!fetch(h,mode,false))break;
+                }
+            }finally{warming.set(false);}
+        });
     }
     static void refresh(Context c){
         Context app=c.getApplicationContext();

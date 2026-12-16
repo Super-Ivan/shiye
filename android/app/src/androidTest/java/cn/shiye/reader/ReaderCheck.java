@@ -257,6 +257,20 @@ public final class ReaderCheck extends Instrumentation {
         }
     }
     private void checkShelf() throws Exception {
+        if(!Shelf.reason(new java.net.SocketTimeoutException()).equals("连接超时")||
+            !Shelf.reason(new javax.net.ssl.SSLHandshakeException("fixture")).equals("证书验证失败")||
+            !Shelf.reason(new Hub.Problem(403,"fixture")).equals("访问受限")||
+            !Shelf.reason(new JSONException("fixture")).equals("响应格式异常"))
+            throw new AssertionError("widget errors");
+        JSONObject prior=new JSONObject().put("fetched",System.currentTimeMillis()).put("items",new org.json.JSONArray());
+        runOnMainSync(()->{
+            android.content.Context c=getTargetContext();
+            View view=Shelf.views(c,0,"latest",true,prior,true,false)
+                .apply(c,new android.appwidget.AppWidgetHostView(c));
+            String stamp=((TextView)view.findViewById(R.id.stamp)).getText().toString();
+            if(!stamp.startsWith("缓存 ")||!stamp.contains("打开拾页同步")||!view.findViewById(R.id.stamp).isClickable())
+                throw new AssertionError("widget foreground recovery");
+        });
         JSONObject group=new JSONObject().put("group_name","通勤").put("items",new org.json.JSONArray());
         for(boolean deleted:new boolean[]{false,true}){
             if(deleted)group.put("group_name","");
@@ -293,7 +307,7 @@ public final class ReaderCheck extends Instrumentation {
                   }
             });
             if(!actual[0].startsWith(n==1?"精选":"最新")||
-                    !actual[1].startsWith(n==3?"待配对":n==1?"离线":"刷新中")||
+                    !actual[1].startsWith(n==3?"待配对":n==1?"未连上 Hub":"刷新中")||
                     !actual[2].equals(n==3?"打开拾页，连接你的订阅":n==2?"正在获取订阅…":"离线样例"))
                 throw new AssertionError("widget state "+n);
         }

@@ -9,12 +9,12 @@ android {
         applicationId 'cn.shiye.reader'
         minSdk 26
         targetSdk 34
-        versionCode 18
-        versionName "0.9.0"
+        versionCode 19
+        versionName "0.9.1"
         testInstrumentationRunner 'cn.shiye.reader.ReaderCheck'
     }
     buildTypes.debug.applicationIdSuffix '.lab'
-    buildTypes.debug.versionNameSuffix '-lab.12'
+    buildTypes.debug.versionNameSuffix '-lab.13'
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
