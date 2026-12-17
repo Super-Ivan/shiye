@@ -29,7 +29,17 @@ app = Flask(__name__,static_folder=None)
 admins={}
 browser_seed=secrets.token_bytes(32)
 attempts={}
-lan=ipaddress.ip_network(os.getenv('HUB_NETWORK','192.168.0.0/24'))
+
+
+def allowed_network(value):
+    network=ipaddress.IPv4Network(value)
+    blocks=('127.0.0.1/32','10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')
+    if not any(network.subnet_of(ipaddress.IPv4Network(block)) for block in blocks):
+        raise ValueError('HUB_NETWORK must be a private IPv4 subnet or loopback')
+    return network
+
+
+lan=allowed_network(os.getenv('HUB_NETWORK','127.0.0.1/32'))
 app.config['MAX_CONTENT_LENGTH'] = 8192
 init()
 lock = threading.Lock()

@@ -200,7 +200,8 @@ class Contract(unittest.TestCase):
         self.assertFalse(call(code,'cancel').json['cancelled'])
 
     def test_admin_limits(self):
-        with patch.dict(hub.attempts,{},clear=True),patch.dict(os.environ,{'HUB_SCHEDULE':'1'}):
+        with patch.dict(hub.attempts,{},clear=True),patch.dict(os.environ,{'HUB_SCHEDULE':'1'}), \
+                patch.object(hub,'lan',hub.allowed_network('192.168.0.0/24')):
             self.assertEqual(self.api.get('/',environ_base={'REMOTE_ADDR':'203.0.113.1'}).status_code,403)
             local={'REMOTE_ADDR':'192.168.0.17'}
             for i in range(9):

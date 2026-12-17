@@ -18,7 +18,7 @@ import org.json.*;
 
 final class Hub {
     static final ExecutorService IO = Executors.newSingleThreadExecutor();
-    static final String DEFAULT = "https://192.168.0.42:18443";
+    static final String DEFAULT = BuildConfig.SHIYE_ORIGIN;
     String server(){return prefs.getString("origin",DEFAULT);}
     static String origin(String input) throws Problem {
         try{
@@ -82,7 +82,7 @@ final class Hub {
             KeyStore trust=KeyStore.getInstance(KeyStore.getDefaultType());
             trust.load(null);
             if(imported.isEmpty()){
-                int id=ctx.getResources().getIdentifier("hub_public","raw",ctx.getPackageName());
+                int id=ctx.getResources().getIdentifier(BuildConfig.SHIYE_CERT_RESOURCE,"raw",ctx.getPackageName());
                 if(id==0)throw new IOException("请先导入自己服务器的证书配置");
                 try(InputStream input=ctx.getResources().openRawResource(id)){
                     trust.setCertificateEntry("local",CertificateFactory.getInstance("X.509").generateCertificate(input));

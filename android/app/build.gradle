@@ -2,11 +2,36 @@ plugins {
     id 'com.android.application' version '8.5.2'
 }
 
+// 本机默认值只在构建时读取。已保存的配对配置由客户端优先使用。
+def local = new Properties()
+def localFile = rootProject.file('shiye.local.properties')
+if (localFile.exists()) {
+    localFile.withInputStream { local.load(it) }
+}
+def setting = { key, fallback ->
+    providers.gradleProperty(key).getOrElse(local.getProperty(key, fallback))
+}
+def origin = setting('shiyeOrigin', 'https://127.0.0.1:18443')
+def certName = setting('shiyeCertResource', 'hub_public')
+if (!(origin ==~ /https:\/\/[a-zA-Z0-9.-]+(:[1-9][0-9]{0,4})?/)) {
+    throw new GradleException('shiyeOrigin 必须是 HTTPS 主机，可含端口，不含路径或凭据')
+}
+def endpoint = new URI(origin)
+if (!endpoint.host || endpoint.port > 65535) {
+    throw new GradleException('shiyeOrigin 主机或端口无效')
+}
+if (!(certName ==~ /[a-z][a-z0-9_]*/)) {
+    throw new GradleException('shiyeCertResource 必须是 raw 资源名')
+}
+
 android {
+    buildFeatures { buildConfig = true }
     namespace 'cn.shiye.reader'
     compileSdk 34
     defaultConfig {
         applicationId 'cn.shiye.reader'
+        buildConfigField 'String', 'SHIYE_ORIGIN', '"' + origin + '"'
+        buildConfigField 'String', 'SHIYE_CERT_RESOURCE', '"' + certName + '"'
         minSdk 26
         targetSdk 34
         versionCode 19

@@ -1,0 +1,4 @@
+# 可选，复制为 shiye.local.properties。也可使用同名 Gradle -P 参数。
+shiyeOrigin=https://127.0.0.1:18443
+# 只填写 app/src/main/res/raw/ 中公开证书的资源名，不含扩展名。
+shiyeCertResource=hub_public

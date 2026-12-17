@@ -1,11 +1,17 @@
 name: shiye-guide
 services:
   web:
-    image: local/hub:sources-lab1
+    image: ${GUIDE_IMAGE:-local/hub:p4}
     pull_policy: never
     command: ["gunicorn","--no-control-socket","--workers","1","--threads","2","--timeout","15","--forwarded-allow-ips=","--bind","0.0.0.0:19545","lan_guide:app"]
     environment:
       GUIDE_LAN: "1"
+      GUIDE_HOST: "${HUB_BIND:-127.0.0.1}"
+      GUIDE_NETWORK: "${HUB_NETWORK:-127.0.0.1/32}"
+      GUIDE_PORT: "${GUIDE_PORT:-19545}"
+      HUB_PORT: "${HUB_PORT:-18443}"
+      RADIO_PORT: "${RADIO_PORT:-18080}"
+      BRIDGE_PORT: "${BRIDGE_PORT:-18481}"
     user: "65534:65534"
     read_only: true
     tmpfs: ["/tmp:rw,nosuid,noexec,nodev,size=8m"]
@@ -16,9 +22,9 @@ services:
     pids_limit: 30
     volumes:
       - ./lan_guide.py:/app/lan_guide.py:ro
-    ports: ["192.168.0.42:19545:19545"]
+    ports: ["${HUB_BIND:-127.0.0.1}:${GUIDE_PORT:-19545}:19545"]
     healthcheck:
-      test: ["CMD","python","-c","import http.client;c=http.client.HTTPConnection('127.0.0.1',19545,timeout=3);c.request('GET','/');assert c.getresponse().status==403"]
+      test: ["CMD","python","-c","import http.client;c=http.client.HTTPConnection('127.0.0.1',19545,timeout=3);c.request('GET','/',headers={'Host':'probe.invalid'});assert c.getresponse().status==403"]
       interval: 30s
       start_period: 15s
       start_interval: 2s

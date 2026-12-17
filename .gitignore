@@ -15,7 +15,6 @@ local.properties
 .private/
 *.pem
 *.crt
-!hub_public.crt
 
 # 本地配置、个人数据与构建输出
 .env
@@ -54,3 +53,6 @@ tls/
 hub_public.crt
 browser/
 releases/
+
+/android/shiye.local.properties
+/android/app/src/main/res/raw/*.cer

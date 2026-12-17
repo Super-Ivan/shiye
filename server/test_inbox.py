@@ -44,7 +44,7 @@ class Inbox(unittest.TestCase):
             self.assertEqual(self.client.open(wire.PATH,method=method).status_code,403)
         self.assertEqual(self.client.post(wire.PATH,json={},headers=self.headers).status_code,403)
         self.assertEqual(self.client.post(wire.PATH,json={},headers={'X-Forwarded-For':'127.0.0.1'}).status_code,403)
-        self.assertEqual(self.client.post(wire.PATH,json={},environ_base={'REMOTE_ADDR':'192.168.0.42'}).status_code,403)
+        self.assertEqual(self.client.post(wire.PATH,json={},environ_base={'REMOTE_ADDR':'203.0.113.7'}).status_code,403)
         self.assertEqual(self.client.post(wire.PATH,json={},headers={'Host':'example.org'}).status_code,403)
         self.assertEqual(self.api.post(wire.PATH,json={},headers=self.headers).status_code,404)
         self.assertEqual(self.api.get('/api/v1/items',headers={**self.headers,'Forwarded':'for=127.0.0.1'}).status_code,403)
@@ -218,5 +218,5 @@ class Inbox(unittest.TestCase):
             self.assertIn(get(path).status_code,(403,404))
         self.assertEqual(get(headers={'Authorization':'fake'}).status_code,403)
         self.assertEqual(get(headers={'X-Real-IP':'127.0.0.1'}).status_code,403)
-        self.assertEqual(get(environ_base={'REMOTE_ADDR':'192.168.0.42'}).status_code,403)
+        self.assertEqual(get(environ_base={'REMOTE_ADDR':'203.0.113.7'}).status_code,403)
 

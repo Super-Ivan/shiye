@@ -4,15 +4,41 @@ import ipaddress
 import os
 from flask import Flask,request,Response
 
-LINKS={
-    '/reader/':('拾页信息中心','https://192.168.0.42:18443/','阅读、配对和管理订阅'),
-    '/radio/':('个人电台','https://192.168.0.42:18080/','播放节目和查看收件箱'),
-    '/bridge/':('FeedBridge','https://192.168.0.42:18481/','选择笔记并确认投递'),
-}
+
+def settings(env):
+    # 同一台设备提供三个固定入口，拒绝请求携带的目的地或主机名。
+    enabled=env.get('GUIDE_LAN','0')
+    if enabled not in ('0','1'):
+        raise ValueError('invalid GUIDE_LAN')
+    host=ipaddress.IPv4Address(env['GUIDE_HOST'] if enabled=='1' else '127.0.0.1')
+    network=ipaddress.IPv4Network(env['GUIDE_NETWORK'] if enabled=='1' else '127.0.0.1/32')
+    permitted=('127.0.0.1/32','10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')
+    if (not any(network.subnet_of(ipaddress.IPv4Network(n)) for n in permitted)
+            or host not in network or (network.prefixlen<31 and host in (network.network_address,network.broadcast_address))):
+        raise ValueError('invalid guide network or address')
+
+    def port(key,default):
+        value=env.get(key,str(default))
+        if not value.isascii() or not value.isdigit() or not 1<=int(value)<=65535:
+            raise ValueError('invalid '+key)
+        return int(value)
+
+    entry=port('GUIDE_PORT',19545)
+    reader=port('HUB_PORT',18443)
+    radio=port('RADIO_PORT',18080)
+    bridge=port('BRIDGE_PORT',18481)
+    if len({entry,reader,radio,bridge})!=4:
+        raise ValueError('guide ports must be distinct')
+    links={
+        '/reader/':('拾页信息中心',f'https://{host}:{reader}/','阅读、配对和管理订阅'),
+        '/radio/':('个人电台',f'https://{host}:{radio}/','播放节目和查看收件箱'),
+        '/bridge/':('FeedBridge',f'https://{host}:{bridge}/','选择笔记并确认投递'),
+    }
+    return network,f'{host}:{entry}',links
+
+
 app=Flask(__name__,static_folder=None)
-LAN=os.getenv('GUIDE_LAN')=='1'
-NETWORK=ipaddress.ip_network('192.168.0.0/24' if LAN else '127.0.0.1/32')
-HOST='192.168.0.42:19545' if LAN else '127.0.0.1:19545'
+NETWORK,HOST,LINKS=settings(os.environ)
 
 
 @app.before_request
@@ -47,5 +73,5 @@ def headers(response):
 
 if __name__=='__main__':
     logging.getLogger('werkzeug').disabled=True
-    app.run(host='127.0.0.1',port=19545,debug=False)
+    app.run(host='127.0.0.1',port=int(HOST.rsplit(':',1)[1]),debug=False)
 
