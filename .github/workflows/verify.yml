@@ -1,0 +1,74 @@
+name: Verify Shiye
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  privacy:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check history for secrets
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/gitleaks/gitleaks/releases/download/v8.28.0/gitleaks_8.28.0_linux_x64.tar.gz -o scan.tar.gz
+          echo 'a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb  scan.tar.gz' | sha256sum --check
+          tar -xzf scan.tar.gz gitleaks
+          ./gitleaks git --redact=100 --no-banner --log-opts=--all "$GITHUB_WORKSPACE"
+
+  hub:
+    needs: privacy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.11'
+      - name: Test with temporary databases and fixtures
+        run: |
+          python -m pip install -r server/requirements.txt
+          python -B -m unittest discover -s server
+          docker compose --env-file .env.example --profile guide config --quiet
+          docker compose --env-file .env.example -f server/guide.compose.yaml config --quiet
+          python -B tests/check_compose.py
+
+  android:
+    needs: privacy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@f2beeb24e141e01a676f977032f5a29d81c9e27e # v5.1.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@f236b35da9d031e13b1005234ebe4392ed54c580 # v5.0.0
+        with:
+          gradle-version: '8.7'
+          cache-disabled: true
+      - name: Build debug app and instrumentation APK
+        working-directory: android
+        run: |
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          gradle --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
