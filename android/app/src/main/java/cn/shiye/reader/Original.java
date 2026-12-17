@@ -16,6 +16,12 @@ public class Original extends Activity {
     private TextView domain,error;
     private ProgressBar progress;
     private String current;
+    static String weeklyEdition(String address){
+        if(address==null)return "";
+        java.util.regex.Matcher weekly=java.util.regex.Pattern.compile(
+                "https://www\\.ruanyifeng\\.com/blog/[0-9]{4}/[0-9]{2}/weekly-issue-([1-9][0-9]{0,4})\\.html").matcher(address);
+        return weekly.matches()?"https://github.com/ruanyf/weekly/blob/master/docs/issue-"+weekly.group(1)+".md":"";
+    }
     WebView createBrowser(){return new WebView(this);}
 
     private static boolean valid(String raw){
@@ -25,7 +31,10 @@ public class Original extends Activity {
         }catch(Exception e){return false;}
     }
     static void open(Activity a,String url){
-        if(valid(url))a.startActivity(new Intent(a,Original.class).putExtra("url",url));
+        open(a,url,"");
+    }
+    static void open(Activity a,String url,String http){
+        if(valid(url))a.startActivity(new Intent(a,Original.class).putExtra("url",url).putExtra("http",http));
         else Toast.makeText(a,"无法打开此地址",Toast.LENGTH_SHORT).show();
     }
     int dp(int n){return Math.round(getResources().getDisplayMetrics().density*n);}
@@ -68,6 +77,13 @@ public class Original extends Activity {
         error=label("网页加载失败，可刷新或在浏览器打开");error.setVisibility(View.GONE);root.addView(error);
         FrameLayout area=new FrameLayout(this);
         root.addView(area,new LinearLayout.LayoutParams(-1,0,1));
+        String edition=weeklyEdition(url);
+        if(!edition.isEmpty()){
+            TextView alternative=label("阅读作者 GitHub 版 ↗");
+            alternative.setBackgroundColor(0xffe6f2ec);
+            alternative.setOnClickListener(v->open(this,edition));
+            root.addView(alternative,-1,-2);
+        }
         LinearLayout actions=new LinearLayout(this);
         action(actions,"复制链接",()->{
             getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("原文",current));
@@ -121,7 +137,21 @@ public class Original extends Activity {
             }
             @Override public void doUpdateVisitedHistory(WebView v,String address,boolean reload){showUrl(address);}
             @Override public void onReceivedError(WebView v,WebResourceRequest req,WebResourceError e){
-                if(req.isForMainFrame())error.setVisibility(View.VISIBLE);
+                if(!req.isForMainFrame())return;
+                String raw=getIntent().getStringExtra("http");
+                error.setVisibility(View.VISIBLE);
+                error.setText("网页加载失败，可刷新或在浏览器打开");error.setOnClickListener(null);
+                if(raw==null||!raw.startsWith("http://")||!("https://"+raw.substring(7)).equals(req.getUrl().toString())
+                        ||e.getErrorCode()==WebViewClient.ERROR_FAILED_SSL_HANDSHAKE)return;
+                error.setText("HTTPS 连接失败 · 点此选择原始 HTTP 地址");
+                error.setOnClickListener(b->new android.app.AlertDialog.Builder(Original.this)
+                    .setTitle("在外部浏览器打开 HTTP 原文？")
+                    .setMessage(Uri.parse(raw).getHost()+" 的 HTTP 连接未加密，内容可能被查看或修改。请勿输入账号或密码。")
+                    .setNegativeButton("取消",null).setPositiveButton("继续",(d,n)->{
+                        try{startActivity(Intent.createChooser(new Intent(Intent.ACTION_VIEW,Uri.parse(raw))
+                            .addCategory(Intent.CATEGORY_BROWSABLE),"在浏览器打开"));}
+                        catch(ActivityNotFoundException ex){Toast.makeText(Original.this,"没有可用的浏览器",Toast.LENGTH_SHORT).show();}
+                    }).show());
             }
     }
     @Override protected void onSaveInstanceState(Bundle out){

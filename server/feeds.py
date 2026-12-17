@@ -1,5 +1,6 @@
 """RSS/Atom 输入边界。只允许显式的本机快照、内建 RSSHub 路由和公开 HTTPS。"""
 import hashlib
+import rss_layout
 import http.client
 import ipaddress
 import re
@@ -199,11 +200,19 @@ def parse(data, source):
         title = field('title')[:500]
         href = next((e.get('href') for e in node.findall('{*}link')
                      if e.get('rel','alternate') == 'alternate' and e.get('href')), field('link'))
-        url = link(href, source if source.startswith('https://') else '')
+        base = source if source.startswith('https://') else ''
+        url = link(href, base)
         if source == BRIDGE:
             url = ''
         native = field('guid', 'id') or url or digest(title + '\n' + field('pubDate','published'))
         body = field('encoded', 'content', 'description', 'summary') or node.findtext('.//{*}description') or ''
+        layout = ''
+        if base:
+            if not url:
+                url, http = rss_layout.article_link(href,base,public_url)
+            else:
+                http = ''
+            layout = rss_layout.document(body,url or base,http,public_url)
         text = Text()
         text.feed(body)
         text.close()
@@ -220,14 +229,14 @@ def parse(data, source):
                 image = media.get('url') or image
             if mime.startswith('video/'):
                 video = True
-        image = '' if source == BRIDGE else link(image, url)
+        image = '' if source == BRIDGE else link(image, url or base)
         published = timestamp(field('published', 'pubDate', 'date', 'updated'))
         updated = timestamp(field('updated')) or published
         if native in result and result[native]['updated'] >= updated:
             continue
         result[native] = dict(native_id=native, title=title, body=plain, url=url, image=image,
                               kind='video' if video else 'article', published=published, updated=updated,
-                              fingerprint=digest('\0'.join([title,plain,url,image])))
+                              layout=layout, fingerprint=digest('\0'.join([title,plain,url,image])+('\0'+layout if layout else '')))
     if not result and (nodes or source != BRIDGE):
         raise ValueError('empty_feed')
     if source == BRIDGE and len(nodes) != len(result):

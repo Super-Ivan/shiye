@@ -25,7 +25,7 @@ final class Pictures {
             try {
                 URL u=new URL(url);
                 if(!u.getProtocol().equals("https") || u.getPort()!=-1 || u.getUserInfo()!=null ||
-                        !u.getHost().matches("(img\\.ithome\\.com|i[1-4]\\.ytimg\\.com|ichef\\.bbci\\.co\\.uk|pbs\\.twimg\\.com|i[0-9]\\.hdslb\\.com|cdn[0-9]+\\.telesco\\.pe|img[0-9]+\\.360buyimg\\.com)"))
+                        !u.getHost().matches("(cdn\\.beekka\\.com|img\\.ithome\\.com|i[1-4]\\.ytimg\\.com|ichef\\.bbci\\.co\\.uk|pbs\\.twimg\\.com|i[0-9]\\.hdslb\\.com|cdn[0-9]+\\.telesco\\.pe|img[0-9]+\\.360buyimg\\.com)"))
                     throw new IOException();
                 c=(HttpsURLConnection)u.openConnection();
                 c.setInstanceFollowRedirects(false);

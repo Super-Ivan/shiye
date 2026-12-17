@@ -1,4 +1,5 @@
 package cn.shiye.reader;
+import android.view.View;
 
 import android.app.AlertDialog;
 import android.graphics.Typeface;
@@ -120,7 +121,7 @@ final class ReadingStyle {
         view.setText(m.hub.prefs.getBoolean("plainText",false)?raw:format(raw,Math.round(view.getTextSize())));
         view.setTextIsSelectable(true);
     }
-    static void panel(Main m,TextView article,ScrollView scroll,String raw){
+    static void panel(Main m,RichArticle article,ScrollView scroll){
         LinearLayout body=m.box(false);m.pad(body,18,8);
         ScrollView scroller=new ScrollView(m);scroller.addView(body);
         TextView preview=m.text("清晨，沿着河岸慢慢走。\n每一段文字，都有自己的节奏。",18,Main.INK,false);
@@ -150,18 +151,24 @@ final class ReadingStyle {
             m.pad(height[i],2,5);m.fill(controls,height[i]);
         }
         body.addView(controls);m.gap(body,10);
+        CheckBox rich=new CheckBox(m);rich.setText("图文模式");rich.setTextColor(Main.INK);
+        rich.setChecked(article.hasLayout()&&m.hub.prefs.getBoolean("richText",true));
+        if(article.hasLayout())body.addView(rich);
         CheckBox plain=new CheckBox(m);plain.setText("保留正文原始符号与换行");plain.setTextColor(Main.INK);
         plain.setChecked(m.hub.prefs.getBoolean("plainText",false));body.addView(plain);
+        plain.setVisibility(rich.isChecked()?View.GONE:View.VISIBLE);
+        rich.setOnCheckedChangeListener((view,on)->plain.setVisibility(on?View.GONE:View.VISIBLE));
         draw.run();
         AlertDialog d=new AlertDialog.Builder(m).setTitle("阅读排版").setView(scroller)
             .setPositiveButton("应用",(dialog,i)->{
                 int top=scroll.getScrollY();
-                int anchor=ReadingPosition.anchor(scroll,article);
-                m.hub.prefs.edit().putInt("readingSize",choice[0]).putInt("readingHeight",choice[1])
+                int anchor=article.anchor();
+                android.content.SharedPreferences.Editor editor=m.hub.prefs.edit();
+                if(article.hasLayout())editor.putBoolean("richText",rich.isChecked());
+                editor.putInt("readingSize",choice[0]).putInt("readingHeight",choice[1])
                     .putBoolean("plainText",plain.isChecked()).apply();
-                apply(m,article,raw);
-                ReadingPosition.restore(scroll,article,anchor,top);
+                article.render();article.restore(anchor,top);
             }).setNegativeButton("取消",null).setNeutralButton("恢复默认",null).show();
-        d.getButton(-3).setOnClickListener(v->{choice[0]=2;choice[1]=1;plain.setChecked(false);draw.run();});
+        d.getButton(-3).setOnClickListener(v->{choice[0]=2;choice[1]=1;rich.setChecked(article.hasLayout());plain.setChecked(false);draw.run();});
     }
 }

@@ -713,27 +713,25 @@ public class Main extends ReaderActivity {
         gap(body,12);
         TextView headline=text(x.optString("title"),26,INK,true);
         headline.setTextIsSelectable(true);body.addView(headline);gap(body,20);
-        if(!x.optString("image").isEmpty()){
-            add(body,picture(x,1000),MATCH,dp(188),0);gap(body,16);
-        }
         String copy=withoutHeading(x,"body");
         if(copy.trim().isEmpty()||copy.equals(x.optString("title")))copy="此订阅只提供标题，请打开原文查看。";
         final String raw=copy;
-        TextView article=text("",18,INK,false);
-        ReadingStyle.apply(this,article,raw);body.addView(article);
-        readingPosition=new ReadingPosition(hub,x,scroll,article);
+        RichArticle article=new RichArticle(this,x,scroll,raw);
+        body.addView(article);article.render();
+        readingPosition=new ReadingPosition(hub,x,article);
         readingPosition.resume();
         TextView progress=(TextView)((LinearLayout)typography.getParent()).getChildAt(1);
         progress.setOnClickListener(v->scroll.smoothScrollTo(0,0));
         progress.setContentDescription("阅读，点此回到开头");
         scroll.setOnScrollChangeListener((View v,int sx,int y,int oldX,int oldY)->{
+            article.visibleImages();
             int range=body.getHeight()-scroll.getHeight();
             int percent=range<=0?0:Math.min(100,Math.round(100f*y/range));
             String label=percent>0?"阅读 · "+percent+"%":"阅读";
             if(!label.contentEquals(progress.getText()))progress.setText(label);
         });
         typography.setEnabled(true);
-        typography.setOnClickListener(v->ReadingStyle.panel(this,article,scroll,raw));
+        typography.setOnClickListener(v->ReadingStyle.panel(this,article,scroll));
         JSONArray reports=x.optJSONArray("reports");
         if(reports!=null&&reports.length()>0){
             gap(body,24);line(body);gap(body,16);
@@ -753,7 +751,9 @@ public class Main extends ReaderActivity {
         String url=x.optString("url");
         if(url.startsWith("https://")){
             fill(tools,primary(x.optString("kind").equals("video")?"观看原视频 ↗":"打开原文 ↗",()->{
-                if(!"video".equals(x.optString("kind"))||!openVideoApp(url))Original.open(this,url);
+                JSONObject layout=x.optJSONObject("layout");
+                if(!"video".equals(x.optString("kind"))||!openVideoApp(url))
+                    Original.open(this,url,layout==null?"":layout.optString("http_original"));
             }));
         }
         screen.addView(tools);updateTools(x);

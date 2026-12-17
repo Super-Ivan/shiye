@@ -40,6 +40,8 @@ def init():
           published INTEGER, collected INTEGER, updated INTEGER, revision INTEGER DEFAULT 1,
           fingerprint TEXT, active INTEGER DEFAULT 1, UNIQUE(source,native_id));
         CREATE INDEX IF NOT EXISTS timeline ON items(published DESC,seq DESC);
+        CREATE TABLE IF NOT EXISTS rss_layouts(
+          item TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, layout TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS state(
           id TEXT PRIMARY KEY REFERENCES items(id), read INTEGER DEFAULT 0, starred INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS devices(key TEXT PRIMARY KEY, created INTEGER);
@@ -91,7 +93,7 @@ def ingest(c, source, rows, *, revisions_checked=False):
         if namespace:
             row=dict(row,native_id=namespace+row['native_id'])
         key = digest(str(sid)+'\0'+row['native_id'])[:32]
-        c.execute("""
+        written = c.execute("""
         INSERT INTO items(id,source,native_id,title,body,url,image,kind,published,collected,updated,fingerprint)
         VALUES(:id,:source,:native_id,:title,:body,:url,:image,:kind,:published,:collected,:updated,:fingerprint)
         ON CONFLICT(id) DO UPDATE SET
@@ -101,6 +103,12 @@ def ingest(c, source, rows, *, revisions_checked=False):
         WHERE excluded.updated>=items.updated OR excluded.updated=0 OR :bridge=1
         """,dict(row,id=key,source=sid,collected=stamp,published=row['published'] or stamp,
                  bridge=int(source['url']==BRIDGE or source['category']=='hot' or revisions_checked)))
+        if written.rowcount:
+            if row.get('layout'):
+                c.execute('INSERT INTO rss_layouts VALUES(?,?) ON CONFLICT(item) DO UPDATE SET layout=excluded.layout WHERE layout<>excluded.layout',
+                          (key,row['layout']))
+            else:
+                c.execute('DELETE FROM rss_layouts WHERE item=?',(key,))
     c.execute("UPDATE sources SET error='', failures=0,last_success=?,due=? WHERE id=?",
               (stamp,stamp+(300 if source['url']==BRIDGE else 1800),sid))
 

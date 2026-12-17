@@ -116,6 +116,7 @@ final class Hub {
     void forget(){
         // 旧版 Android 对 clear() 不发送逐键通知，显式写入退出标志。
         synchronized(Hub.class){prefs.edit().clear().putBoolean("signedOut",true).apply();}
+        ArticlePicture.clear(this);
         Shelf.refresh(ctx);
     }
 
@@ -168,12 +169,19 @@ final class Hub {
         return request(target,imported,path,method,data,generation());
     }
     private JSONObject request(String target,String imported,String path,String method,JSONObject data,String session) throws Exception {
+        return new JSONObject(new String(receive(target,imported,path,method,data,session),StandardCharsets.UTF_8));
+    }
+    byte[] picture(String path,String session) throws Exception {
+        if(!path.matches("items/[0-9a-f]{32}/images/[0-9]+/[0-9]+")||session.isEmpty())throw new IOException();
+        return receive(server(),prefs.getString("certificate",""),path,"GET",null,session);
+    }
+    private byte[] receive(String target,String imported,String path,String method,JSONObject data,String session) throws Exception {
         HttpsURLConnection conn=(HttpsURLConnection)new URL(target+"/api/v1/"+path).openConnection();
         try{
             if(DEFAULT.equals(target)||!imported.isEmpty())conn.setSSLSocketFactory(factory(imported));
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(4500);
-            conn.setReadTimeout(path.equals("sources")||path.endsWith("/edit")?30000:6500);
+            conn.setReadTimeout(path.contains("/images/")?15000:path.equals("sources")||path.endsWith("/edit")?30000:6500);
             conn.setRequestMethod(method);
             if(!path.equals("pair")){
                 String credential=token();
@@ -208,7 +216,7 @@ final class Hub {
                     if(out.size()+n>4000000)throw new IOException();
                     out.write(buf,0,n);
                 }
-                return new JSONObject(out.toString("UTF-8"));
+                return out.toByteArray();
             }
         }finally{conn.disconnect();}
     }

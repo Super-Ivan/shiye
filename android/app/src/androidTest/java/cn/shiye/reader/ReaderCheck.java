@@ -506,6 +506,10 @@ public final class ReaderCheck extends Instrumentation {
         if(!batch.rows.get(0).checked||batch.rows.get(1).checked)throw new AssertionError("capacity");
     }
     private void groupingAndReading() throws Exception {
+        if(!Original.weeklyEdition("https://www.ruanyifeng.com/blog/2026/12/weekly-issue-423.html")
+                .equals("https://github.com/ruanyf/weekly/blob/master/docs/issue-423.md")||
+            !Original.weeklyEdition("https://www.ruanyifeng.com.example.org/blog/2026/12/weekly-issue-423.html").isEmpty())
+            throw new AssertionError("weekly source");
         java.util.ArrayList<JSONObject> rows=new java.util.ArrayList<>();
         for(int i=0;i<8;i++)rows.add(new JSONObject().put("id","n"+i));
         JSONObject spot=new JSONObject().put("id","n4").put("next","n5").put("index",4);

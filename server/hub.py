@@ -1,4 +1,5 @@
 import logging
+from http.client import HTTPException as UpstreamError
 import os
 import ipaddress
 import secrets
@@ -18,6 +19,7 @@ from flask import Flask, g, request, send_from_directory
 from werkzeug.exceptions import HTTPException
 
 import feeds
+import rss_media
 import manual as notes
 import snapshots
 import browser_auth as browser
@@ -766,11 +768,45 @@ def detail(key):
         if not row:
             return {'error':'missing'},404
         data=expose(row)
+        if row['category']=='subscription':
+            layout=c.execute("SELECT layout FROM rss_layouts WHERE item=?",(key,)).fetchone()
+            if layout:
+                page=json.loads(layout[0])
+                for idx,part in enumerate(page.get('parts',[])):
+                    if 'src' in part:
+                        part.pop('src')
+                        part['image']=idx
+                data['layout']=page
         if row['category']=='agent':
             data['reports']=[dict(r) for r in c.execute("""SELECT r.id,r.title,r.published,m.revision
                 FROM inbox_reports r JOIN inbox_members m ON r.id=m.report WHERE m.item=?
                 ORDER BY r.published DESC,r.id LIMIT 20""",(key,))]
         return data
+
+
+_image_slots=threading.BoundedSemaphore(3)
+
+
+@app.get('/api/v1/items/<key>/images/<int:revision>/<int:index>')
+def article_image(key,revision,index):
+    if request.args or request.method!='GET':
+        return {'error':'invalid_image'},400
+    with db() as c:
+        record=c.execute("""SELECT r.layout FROM rss_layouts r JOIN items i ON r.item=i.id
+            JOIN sources s ON i.source=s.id WHERE i.id=? AND i.revision=? AND i.active=1 AND s.enabled=1
+            AND s.category='subscription' AND s.url LIKE 'https://%'""",(key,revision)).fetchone()
+    parts=json.loads(record[0]).get('parts',[]) if record else []
+    if index>=len(parts) or not parts[index].get('src'):
+        return {'error':'missing'},404
+    if not _image_slots.acquire(timeout=2):
+        return {'error':'busy'},429
+    try:
+        blob,mime=rss_media.download(parts[index]['src'])
+        return app.response_class(blob,mimetype=mime,headers={'X-Content-Type-Options':'nosniff'})
+    except (OSError,ValueError,UpstreamError):
+        return {'error':'image_unavailable'},502
+    finally:
+        _image_slots.release()
 
 
 @app.get('/api/v1/reports/<key>')
