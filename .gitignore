@@ -56,3 +56,12 @@ releases/
 
 /android/shiye.local.properties
 /android/app/src/main/res/raw/*.cer
+
+# Hermes 本机配置、身份、策略与传输数据
+hermes.local.env
+hermes-lan.json
+/server/private/
+/server/policy/
+/server/trial-policy/
+/server/fixture/
+/server/ipc/

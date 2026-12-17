@@ -15,14 +15,14 @@ class Hermes(unittest.TestCase):
     post=test_inbox.Inbox.post
 
     def test_lan_boundary(self):
-        origin=agent_sender.LAN_TARGET
+        origin='https://10.47.0.20:20546'
         forwarded=[]
         def accept(h,b):
             forwarded.append(h)
             return self.client.post(wire.PATH,data=b,headers=h)
-        gate=delivery_edge.application('192.168.0.42:19546','192.168.0.0/24',accept,lan=True).test_client(use_cookies=False)
+        gate=delivery_edge.application('10.47.0.20:20546','10.47.0.0/24',accept,lan=True).test_client(use_cookies=False)
         self.policy['hermes']['tasks']['topics']=dict(name='选题',widget=True)
-        def send(name='hermes',task='topics',host=origin,ip='192.168.0.30',extra=None):
+        def send(name='hermes',task='topics',host=origin,ip='10.47.0.30',extra=None):
             packet=test_inbox.sample(name,task)
             raw=wire.encode(packet)
             headers=wire.headers(self.policy[name]['key'],name,raw)
@@ -32,7 +32,7 @@ class Hermes(unittest.TestCase):
             self.assertEqual(send(extra={h:'fixture'}).status_code,403)
         self.assertEqual(send(host=origin.replace('https:','http:')).status_code,403)
         self.assertEqual(send(host='https://agent.example.com').status_code,403)
-        self.assertEqual(send(ip='192.168.1.5').status_code,403)
+        self.assertEqual(send(ip='10.47.1.5').status_code,403)
         self.assertEqual(send('teleagent','github').status_code,401)
         self.assertFalse(forwarded)
         with patch.dict(os.environ,HERMES_ONLY='1'):
@@ -46,7 +46,7 @@ class Hermes(unittest.TestCase):
         record={'agent_id':'hermes','origin':agent_sender.LAN_TARGET,'tasks':list(agent_sender.LAN_TASKS),
                 'certificate':'bad','sha256':'0'*64}
         with patch('agent_sender.http.client.HTTPSConnection') as conn:
-            for overrides in [{'tasks':['region']},{'origin':'http://192.168.0.42:19546'},{}]:
+            for overrides in [{'tasks':['region']},{'origin':'http://10.47.0.20:20546'},{}]:
                 with self.assertRaises(ValueError):
                     agent_sender.lan_transport(dict(record,**overrides),'hermes')
             conn.assert_not_called()

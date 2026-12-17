@@ -14,13 +14,30 @@ import time
 
 import inbox_protocol as wire
 
-LAN_HOST='192.168.0.42'
-LAN_PORT=19546
+def lan_endpoint(file):
+    # 独立发送包与本地工具均只读同目录的管理员配置，不从消息或投递描述中取目标。
+    wire.require(not file.is_symlink())
+    if not file.exists():
+        return wire.hermes_endpoint({})
+    wire.require(file.is_file() and file.stat().st_size<=1024)
+    settings={}
+    for line in file.read_text(encoding='ascii').splitlines():
+        if not line or line.startswith('#'):
+            continue
+        key,sep,value=line.partition('=')
+        wire.require(sep and key not in settings)
+        settings[key]=value
+    wire.require(set(settings)=={'HERMES_BIND','HERMES_PORT','HERMES_NETWORK'})
+    return wire.hermes_endpoint(settings)
+
+
+LAN_HOST,LAN_PORT,_=lan_endpoint(Path(__file__).resolve().with_name('hermes.local.env'))
 LAN_TARGET=f'https://{LAN_HOST}:{LAN_PORT}'
 LAN_TASKS=('topics','ai-projects')
 
 
 def lan_transport(profile,agent):
+    host,port=LAN_HOST,LAN_PORT
     wire.require(agent=='hermes' and profile['origin']==LAN_TARGET and profile['agent_id']==agent)
     wire.require(isinstance(profile['tasks'],list) and set(profile['tasks'])==set(LAN_TASKS))
     pem=profile['certificate']
@@ -33,7 +50,7 @@ def lan_transport(profile,agent):
         obj=wire.loads(raw)
         if obj.get('agent_id')!=agent or obj.get('task_id') not in LAN_TASKS:
             return 403,b''
-        conn=http.client.HTTPSConnection(LAN_HOST,LAN_PORT,timeout=12,context=tls)
+        conn=http.client.HTTPSConnection(host,port,timeout=12,context=tls)
         try:
             conn.connect()
             if not hmac.compare_digest(conn.sock.getpeercert(binary_form=True),der):
@@ -225,6 +242,7 @@ if __name__=='__main__':
         access=private_json(args.access_profile) if args.access_profile else None
         if args.lan_profile:
             access=wire.loads(args.lan_profile.read_bytes())
+            wire.require(identity.get('origin')==LAN_TARGET)
             transport=lan_transport(access,identity['agent_id'])
             destination=LAN_TARGET
         else:

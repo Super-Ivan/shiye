@@ -39,7 +39,11 @@ services:
     volumes:
       - ./ipc:/handoff:ro
       - ./tls:/tls:ro
-    ports: ["192.168.0.42:19546:19546"]
+    environment:
+      HERMES_BIND: "${HERMES_BIND:-127.0.0.1}"
+      HERMES_PORT: "${HERMES_PORT:-19546}"
+      HERMES_NETWORK: "${HERMES_NETWORK:-127.0.0.1/32}"
+    ports: ["${HERMES_BIND:-127.0.0.1}:${HERMES_PORT:-19546}:19546"]
     command: ["gunicorn","--no-control-socket","--workers","1","--threads","3","--forwarded-allow-ips=","--bind","0.0.0.0:19546","--certfile","/tls/lan.crt","--keyfile","/tls/lan.key","delivery_edge:hermes()"]
     healthcheck:
       test: ["CMD","python","-c","import ssl,http.client;c=http.client.HTTPSConnection('127.0.0.1',19546,timeout=4,context=ssl.create_default_context(cafile='/tls/lan.crt'));c.request('GET','/');assert c.getresponse().status==403"]

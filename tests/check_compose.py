@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def config(envfile, compose='compose.yaml'):
     env = {k:v for k,v in os.environ.items()
-           if not k.startswith(('GUIDE_', 'HUB_', 'COMPOSE_', 'RADIO_', 'BRIDGE_'))}
+           if not k.startswith(('GUIDE_', 'HUB_', 'COMPOSE_', 'RADIO_', 'BRIDGE_', 'HERMES_', 'MODE', 'INBOX_'))}
     output = subprocess.check_output(
         ['docker','compose','--env-file',str(envfile),'-f',compose,'config','--format','json'],
         cwd=ROOT,env=env)
@@ -25,6 +25,24 @@ class Compose(unittest.TestCase):
         self.assertEqual(services['hub']['ports'][0]['host_ip'],'127.0.0.1')
         self.assertEqual(services['hub']['environment']['HUB_NETWORK'],'127.0.0.1/32')
         self.assertNotIn('ports',services['routes'])
+
+    def test_hermes_isolation(self):
+        path='server/hermes.compose.yaml'
+        safe=config(ROOT/'server/hermes.env.example',path)
+        self.assertEqual(safe['edge']['ports'][0]['host_ip'],'127.0.0.1')
+        with tempfile.TemporaryDirectory() as td:
+            f=Path(td)/'hermes.local.env'
+            f.write_text('HERMES_BIND=10.47.0.20\nHERMES_NETWORK=10.47.0.0/24\nHERMES_PORT=27546\n',encoding='ascii')
+            configured=config(f,path)
+        writer,edge=configured['writer'],configured['edge']
+        self.assertEqual(writer['network_mode'],'none')
+        self.assertNotIn('ports',writer)
+        self.assertEqual(writer['environment']['INBOX_STORAGE'],'fixture')
+        self.assertEqual(edge['ports'][0]['host_ip'],edge['environment']['HERMES_BIND'])
+        self.assertEqual(str(edge['ports'][0]['published']),edge['environment']['HERMES_PORT'])
+        self.assertEqual(edge['ports'][0]['target'],19546)
+        self.assertEqual({v['target'] for v in edge['volumes']},{'/handoff','/tls'})
+        self.assertTrue(all(v['read_only'] for v in edge['volumes']))
 
     def test_private_profile(self):
         with tempfile.TemporaryDirectory() as td:

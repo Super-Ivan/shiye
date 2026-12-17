@@ -48,7 +48,9 @@ def manage(base,action,task=None,trial=False):
             elif action=='disable':
                 spec['enabled']=False
             elif action=='enable':
-                if not secrets.compare_digest(private_json(identity)['key'],spec['key']):
+                current=private_json(identity)
+                if (current.get('origin')!=LAN_TARGET or current.get('agent_id')!='hermes' or
+                        not secrets.compare_digest(current['key'],spec['key'])):
                     raise RuntimeError('identity mismatch')
                 spec['enabled']=True
             elif action=='remove':

@@ -92,5 +92,6 @@ def edge():
 
 
 def hermes():
-    return application('192.168.0.42:19546','192.168.0.0/24',lan=True)
+    host,port,network=wire.hermes_endpoint(os.environ)
+    return application(f'{host}:{port}',network,lan=True)
 

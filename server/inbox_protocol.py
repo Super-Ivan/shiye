@@ -1,6 +1,7 @@
 """异地发送端和接收端共用的 v1 线协议，仅使用标准库。"""
 import hashlib
 import hmac
+import ipaddress
 import json
 import math
 import re
@@ -19,6 +20,22 @@ KEY=re.compile(r'[0-9a-f]{64}')
 def require(condition):
     if not condition:
         raise ValueError('invalid_payload')
+
+
+def hermes_endpoint(config):
+    """仅解析管理员预设的直连地址。缺省值仅供隔离回环测试。"""
+    keys=('HERMES_BIND','HERMES_PORT','HERMES_NETWORK')
+    if not any(k in config for k in keys):
+        return '127.0.0.1',19546,'127.0.0.1/32'
+    require(all(k in config for k in keys))
+    host=ipaddress.IPv4Address(config['HERMES_BIND'])
+    net=ipaddress.IPv4Network(config['HERMES_NETWORK'])
+    port=config['HERMES_PORT']
+    require(re.fullmatch(r'[1-9][0-9]{0,4}',port) and 1024<=int(port)<=65535)
+    blocks=('127.0.0.1/32','10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')
+    require(any(net.subnet_of(ipaddress.IPv4Network(v)) for v in blocks))
+    require(host in net and (net.prefixlen>=31 or host not in (net.network_address,net.broadcast_address)))
+    return str(host),int(port),str(net)
 
 
 def unique(pairs):
