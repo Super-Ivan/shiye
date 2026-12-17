@@ -2,6 +2,8 @@
 
 在电脑上整理订阅，用 Android 手机接着读，在桌面组件里瞥一眼最新几条。网页和设备共享已读与收藏，阅读位置、字号和栏目别名留在手机上。
 
+[架构与接口](docs/架构与接口.md) · [部署与配对](docs/部署与配对.md) · [协作与测试](docs/协作与测试.md)
+
 **Android 8+**　·　**0.9.1**　·　**Python / Flask / SQLite**
 
 | 场景 | 动手入口 |
@@ -29,8 +31,8 @@ gradle :app:assembleDebug
 
 ## 连接自己的 Hub
 
-1. 阅读 [Compose 配置](compose.yaml)，准备 `tls/hub.crt` 与 `tls/hub.key`，证书需覆盖访问地址。创建 `data`、`browser`、`backups`、`releases` 目录，前三者需允许容器用户 `1000:1001` 写入。
+1. 将 [.env.example](.env.example) 复制为本机 `.env`，按[部署说明](docs/部署与配对.md)设置地址、端口和证书目录。阅读 [Compose 配置](compose.yaml)，准备 `tls/hub.crt` 与 `tls/hub.key`，证书需覆盖访问地址。创建 `data`、`browser`、`backups`、`releases` 目录，前三者需允许容器用户 `1000:1001` 写入。
 2. 在仓库根目录执行 `docker compose up -d --build hub`，再用 `docker compose exec hub python manage.py reset-admin` 设置管理员口令。默认仅绑定本机。接入手机前核对 `HUB_BIND`、`HUB_NETWORK` 和防火墙。
 3. 在可信浏览器打开自己的 HTTPS 地址，默认端口 `18443`。登录后下载连接配置，独立核对证书指纹，在手机导入后配对。
 
-仓库不分发家庭证书、签名文件和用户数据。示例内网地址仅用于说明。扩展的任务收件、只读站点和导航入口需要单独配置。
+仓库不分发家庭证书、签名文件和用户数据。初始连接只使用回环地址。扩展的任务收件、只读站点和导航入口需要单独配置。
