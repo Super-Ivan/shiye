@@ -1,0 +1,10 @@
+# Hub 镜像只需要 Dockerfile 中声明的 Python 模块、依赖和网页。
+# 不传递 Compose 本机环境、证书、运行数据或其他服务的部署材料。
+**
+!Dockerfile
+!requirements.txt
+!/*.py
+!web/
+!web/*.html
+!web/*.js
+!web/*.css
