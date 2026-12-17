@@ -70,5 +70,7 @@ jobs:
       - name: Build debug app and instrumentation APK
         working-directory: android
         run: |
-          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          if [[ ! -f "$ANDROID_HOME/platforms/android-34/android.jar" || ! -x "$ANDROID_HOME/build-tools/34.0.0/aapt2" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0"
+          fi
           gradle --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
