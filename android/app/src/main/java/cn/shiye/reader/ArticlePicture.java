@@ -48,16 +48,20 @@ final class ArticlePicture extends FrameLayout {
         }
     }
     static void clear(Hub h){pool.execute(()->trim(h,0));}
-    private byte[] bytes() throws Exception{
-        if(!session.equals(m.hub.generation()))throw new IOException();
+    static Bitmap load(Hub hub,String path,String session,int limit,Callable<byte[]> download) throws Exception{
+        if(session.isEmpty()||!session.equals(hub.generation()))throw new IOException();
         StringBuilder name=new StringBuilder();
         for(byte b:MessageDigest.getInstance("SHA-256").digest((session+path).getBytes(java.nio.charset.StandardCharsets.UTF_8)))
             name.append(String.format(Locale.ROOT,"%02x",b&255));
-        File folder=dir(m.hub),file=new File(folder,name.toString());
-        if(file.isFile()&&file.length()<=4000000)return Files.readAllBytes(file.toPath());
-        byte[] data=m.hub.picture(path,session);
+        File folder=dir(hub),file=new File(folder,name.toString());
+        if(file.isFile()&&file.length()<=4000000){
+            try{return decodeBytes(Files.readAllBytes(file.toPath()),limit);}
+            catch(IOException invalid){file.delete();}
+        }
+        byte[] data=download.call();
+        Bitmap decoded=decodeBytes(data,limit);
         synchronized(ArticlePicture.class){
-            if(!session.equals(m.hub.generation()))throw new IOException();
+            if(!session.equals(hub.generation()))throw new IOException();
             try{
                 Files.createDirectories(folder.toPath());
                 File temp=File.createTempFile("new",".tmp",folder);
@@ -65,13 +69,15 @@ final class ArticlePicture extends FrameLayout {
                     Files.write(temp.toPath(),data);
                     Files.move(temp.toPath(),file.toPath(),StandardCopyOption.REPLACE_EXISTING);
                 }finally{temp.delete();}
-                trim(m.hub,64L*1024*1024);
+                trim(hub,64L*1024*1024);
             }catch(IOException ignored){/* 磁盘空间不足仍可在线阅读。 */}
         }
-        return data;
+        return decoded;
     }
     private Bitmap decode(int limit) throws Exception{
-        byte[] bytes=bytes();
+        return load(m.hub,path,session,limit,()->m.hub.picture(path,session));
+    }
+    private static Bitmap decodeBytes(byte[] bytes,int limit) throws IOException{
         BitmapFactory.Options opts=new BitmapFactory.Options();opts.inJustDecodeBounds=true;
         BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);
         if(opts.outWidth<=0||opts.outHeight<=0||opts.outWidth>30000||opts.outHeight>30000)throw new IOException();
@@ -157,7 +163,9 @@ final class ArticlePicture extends FrameLayout {
         frame.setOnTouchListener(new Zoom());image.setClickable(false);
         dialog.setContentView(frame);dialog.show();
         pool.execute(()->{
-            try{Bitmap large=decode(2900);m.runOnUiThread(()->{if(dialog.isShowing())image.setImageBitmap(large);});}
+            try{Bitmap large=decode(2900);m.runOnUiThread(()->{
+                if(dialog.isShowing()&&session.equals(m.hub.generation()))image.setImageBitmap(large);
+            });}
             catch(Exception ignored){}
         });
     }

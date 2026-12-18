@@ -22,11 +22,10 @@ python -m pip install -r server/requirements.txt
 python -B -m unittest discover -s server
 ```
 
-Android 构建使用 JDK 17、Android SDK 34、Gradle 8.7，配置好 `ANDROID_HOME` 后执行：
+Android 构建使用 JDK 17、Android SDK 34、Gradle 8.7。配置好 `ANDROID_HOME` 后，从仓库根目录执行下列命令。仓库未提供 Gradle Wrapper，可改用本机 Gradle 8.7 的绝对路径。设备测试和跨仓库命令见 [协作与测试](docs/协作与测试.md)。
 
 ```sh
-cd android
-gradle :app:assembleDebug
+gradle -p android :app:assembleDebug :app:assembleDebugAndroidTest
 ```
 
 ## 连接自己的 Hub

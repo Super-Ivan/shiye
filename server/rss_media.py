@@ -30,10 +30,12 @@ def download(url):
             if reply.status in (301,302,303,307,308) and reply.getheader('Location'):
                 url=urljoin(url,reply.getheader('Location'))
                 continue
-            if reply.status!=200 or int(reply.getheader('Content-Length') or 0)>LIMIT:
+            declared=reply.getheader('Content-Length')
+            size=int(declared) if declared is not None else None
+            if reply.status!=200 or (size is not None and not 0<size<=LIMIT):
                 raise ValueError('image_unavailable')
             data=reply.read(LIMIT+1)
-            if len(data)>LIMIT:
+            if len(data)>LIMIT or (size is not None and len(data)!=size):
                 raise ValueError('image_size')
             return data,mime(data)
         finally:

@@ -505,6 +505,52 @@ public final class ReaderCheck extends Instrumentation {
         batch=RssBatch.parse(xml,catalog);
         if(!batch.rows.get(0).checked||batch.rows.get(1).checked)throw new AssertionError("capacity");
     }
+    private void articleImageCache() throws Exception {
+        // 测试进程使用 lab 的 UID。只使用随机子目录和同名偏好，避开实际配对数据。
+        java.io.File root=java.nio.file.Files.createTempDirectory(getTargetContext().getCacheDir().toPath(),"image-test").toFile();
+        android.content.Context test=new android.content.ContextWrapper(getTargetContext()){
+            @Override public android.content.Context getApplicationContext(){return this;}
+            @Override public java.io.File getCacheDir(){return root;}
+            @Override public android.content.SharedPreferences getSharedPreferences(String name,int mode){
+                return super.getSharedPreferences(root.getName(),mode);
+            }
+        };
+        Hub widget=new Hub(test);
+        String session="test-session",path="items/fixture/images/1/0";
+        widget.prefs.edit().putString("iv",session).apply();
+        java.io.File folder=new java.io.File(root,"rss-images");
+        try{
+            byte[] invalid=new byte[]{1,2,3};
+            try{
+                ArticlePicture.load(widget,path,session,1600,()->invalid);
+                throw new AssertionError("invalid decode");
+            }catch(java.io.IOException expected){}
+            if(folder.exists()&&folder.list().length!=0)throw new AssertionError("bad bytes persisted");
+            java.io.ByteArrayOutputStream png=new java.io.ByteArrayOutputStream();
+            android.graphics.Bitmap.createBitmap(18,12,android.graphics.Bitmap.Config.ARGB_8888)
+                .compress(android.graphics.Bitmap.CompressFormat.PNG,100,png);
+            byte[] bytes=png.toByteArray();
+            ArticlePicture.load(widget,path,session,1600,()->bytes);
+            java.io.File[] files=folder.listFiles();
+            if(files==null||files.length!=1)throw new AssertionError("image cache missing");
+            java.nio.file.Files.write(files[0].toPath(),invalid);
+            int[] calls={0};
+            ArticlePicture.load(widget,path,session,1600,()->{calls[0]++;return bytes;});
+            if(calls[0]!=1||ArticlePicture.load(widget,path,session,1600,
+                    ()->{throw new AssertionError("cache miss");}).getWidth()!=18)
+                throw new AssertionError("corrupt cache not recovered");
+            widget.prefs.edit().remove("iv").apply();
+            try{
+                ArticlePicture.load(widget,path,session,1600,()->{throw new AssertionError("old request");});
+                throw new AssertionError("old image after unpair");
+            }catch(java.io.IOException expected){}
+        }finally{
+            getTargetContext().deleteSharedPreferences(root.getName());
+            java.io.File[] files=folder.listFiles();
+            if(files!=null)for(java.io.File file:files)file.delete();
+            folder.delete();root.delete();
+        }
+    }
     private void groupingAndReading() throws Exception {
         if(!Original.weeklyEdition("https://www.ruanyifeng.com/blog/2026/12/weekly-issue-423.html")
                 .equals("https://github.com/ruanyf/weekly/blob/master/docs/issue-423.md")||
@@ -557,6 +603,7 @@ public final class ReaderCheck extends Instrumentation {
             }
             rssPreview();
             checkSwipes();
+            articleImageCache();
             groupingAndReading();
             checkShelf();
             scrollBriefs();

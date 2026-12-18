@@ -179,6 +179,11 @@ def timestamp(raw):
         return 0
 
 
+def content_fingerprint(title, body, url, image, layout):
+    # 兼容 0.10.0 已入库的摘要。没有布局时仍与旧版的纯文字摘要一致。
+    return digest('\0'.join([title,body,url,image])+('\0'+layout if layout else ''))
+
+
 def parse(data, source):
     root = ElementTree.fromstring(data, forbid_dtd=True)
     if root.tag == 'rss' and root.find('channel') is not None:
@@ -236,7 +241,7 @@ def parse(data, source):
             continue
         result[native] = dict(native_id=native, title=title, body=plain, url=url, image=image,
                               kind='video' if video else 'article', published=published, updated=updated,
-                              layout=layout, fingerprint=digest('\0'.join([title,plain,url,image])+('\0'+layout if layout else '')))
+                              layout=layout, fingerprint=content_fingerprint(title,plain,url,image,layout))
     if not result and (nodes or source != BRIDGE):
         raise ValueError('empty_feed')
     if source == BRIDGE and len(nodes) != len(result):

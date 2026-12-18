@@ -5,12 +5,75 @@ import test_hub
 import feeds
 import store
 import rss_media
+import snapshots
+import shutil
+import tempfile
+from pathlib import Path
 
 
 class ArticleLayout(unittest.TestCase):
     setUp=test_hub.Contract.setUp
     call=test_hub.Contract.call
     ingest=test_hub.Contract.ingest
+
+    def test_pre_layout_snapshot_and_restored_media(self):
+        # 模拟升级前只有纯文本的数据库，保留读过和收藏的同一篇文章。
+        self.ingest(test_hub.xml('before'))
+        key=self.call('items').json['items'][0]['id']
+        self.call('items/'+key+'/state','PATCH',dict(read=True,starred=True))
+        with store.db(True) as c:
+            c.execute('DROP TABLE rss_layouts')
+        store.init()
+        self.assertNotIn('layout',self.call('items/'+key).json)
+        self.ingest(test_hub.xml('<![CDATA[<p>after</p><img src="figure.jpg">]]>'))
+        before=self.call('items/'+key).json
+        self.assertTrue(before['read'] and before['starred'])
+        self.assertIn('layout',before)
+        with tempfile.TemporaryDirectory() as tmp:
+            backup=Path(tmp)/'backup.sqlite'
+            snapshots.snapshot(backup)
+            destination=Path(tmp)/'restored'
+            destination.mkdir()
+            shutil.copyfile(backup,destination/'hub.sqlite')
+            with patch.object(store,'DATA',destination):
+                store.init()
+                self.assertEqual(self.call('items/'+key).json,before)
+                # 原库和恢复副本不能相互写入。
+                self.call('items/'+key+'/state','PATCH',dict(starred=False))
+                self.assertFalse(self.call('items/'+key).json['starred'])
+        self.assertEqual(self.call('items/'+key).json,before)
+
+    def test_layout_after_legacy_writer_and_upgrade(self):
+        # 旧容器只认识 items。回退期间它可以更新正文，但不会同步删除新版布局。
+        self.ingest(test_hub.xml('<![CDATA[<p>old</p><img src="photo.jpg">]]>'))
+        key=self.call('items').json['items'][0]['id']
+        self.call('items/'+key+'/state','PATCH',dict(read=True,starred=True))
+        old=self.call('items/'+key).json
+        index=next(p['image'] for p in old['layout']['parts'] if 'image' in p)
+        with store.db(True) as c:
+            c.execute("UPDATE items SET body='new text',revision=revision+1,fingerprint=? WHERE id=?",
+                      (feeds.digest('legacy'),key))
+        store.init()
+        article=self.call('items/'+key).json
+        self.assertEqual(article['body'],'new text')
+        self.assertNotIn('layout',article)
+        with patch('rss_media.download') as read:
+            self.assertEqual(self.call(f"items/{key}/images/{article['revision']}/{index}").status_code,404)
+            read.assert_not_called()
+        self.ingest(test_hub.xml('<![CDATA[<p>current</p><img src="next.jpg">]]>'))
+        restored=self.call('items/'+key).json
+        self.assertTrue(restored['starred'] and restored['read'])
+        self.assertEqual(restored['layout']['parts'][0]['text'],'current')
+
+    def test_media_reject_truncated_body(self):
+        with patch('feeds.VerifiedConnection') as conn:
+            reply=conn.return_value.getresponse.return_value
+            reply.status=200
+            reply.getheader.return_value='128'
+            reply.read.return_value=b'RIFF1234WEBPpartial'
+            with self.assertRaises(ValueError):
+                rss_media.download('https://img.example.org/pic.webp')
+            conn.return_value.close.assert_called_once()
 
     def test_upgrade_legacy_atom_and_reparse(self):
         old=b"""<feed xmlns="http://www.w3.org/2005/Atom"><entry>

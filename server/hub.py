@@ -761,6 +761,20 @@ def index():
         return page
 
 
+def current_layout(c,key,revision,*,for_image=False):
+    # 回退旧版后，旧写入器可能只更新 items，不会维护 rss_layouts。
+    # 在同一读事务核对已存摘要，避免把旧布局和图片绑定到新修订。
+    row=c.execute("""SELECT i.title,i.body,i.url,i.image,i.fingerprint,r.layout,
+        s.enabled,s.url AS source_url FROM items i JOIN rss_layouts r ON r.item=i.id
+        JOIN sources s ON s.id=i.source WHERE i.id=? AND i.revision=? AND i.active=1
+        AND s.category='subscription'""",(key,revision)).fetchone()
+    if not row or (for_image and (not row['enabled'] or not row['source_url'].startswith('https://'))):
+        return None
+    if row['fingerprint']!=feeds.content_fingerprint(row['title'],row['body'],row['url'],row['image'],row['layout']):
+        return None
+    return json.loads(row['layout'])
+
+
 @app.get('/api/v1/items/<key>')
 def detail(key):
     with db() as c:
@@ -769,9 +783,8 @@ def detail(key):
             return {'error':'missing'},404
         data=expose(row)
         if row['category']=='subscription':
-            layout=c.execute("SELECT layout FROM rss_layouts WHERE item=?",(key,)).fetchone()
-            if layout:
-                page=json.loads(layout[0])
+            page=current_layout(c,key,row['revision'])
+            if page:
                 for idx,part in enumerate(page.get('parts',[])):
                     if 'src' in part:
                         part.pop('src')
@@ -792,10 +805,8 @@ def article_image(key,revision,index):
     if request.args or request.method!='GET':
         return {'error':'invalid_image'},400
     with db() as c:
-        record=c.execute("""SELECT r.layout FROM rss_layouts r JOIN items i ON r.item=i.id
-            JOIN sources s ON i.source=s.id WHERE i.id=? AND i.revision=? AND i.active=1 AND s.enabled=1
-            AND s.category='subscription' AND s.url LIKE 'https://%'""",(key,revision)).fetchone()
-    parts=json.loads(record[0]).get('parts',[]) if record else []
+        page=current_layout(c,key,revision,for_image=True)
+    parts=page.get('parts',[]) if page else []
     if index>=len(parts) or not parts[index].get('src'):
         return {'error':'missing'},404
     if not _image_slots.acquire(timeout=2):
