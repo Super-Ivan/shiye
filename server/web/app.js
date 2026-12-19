@@ -6,7 +6,10 @@ function selectMode(value){
   mode=value;
   for(const button of $("#readingFilters").children)button.setAttribute("aria-pressed",String(button.dataset.mode===mode));
 }
+const historyCursors=new Map();
 function reset(){
+  $("#adminHelp").open=false;
+  historyCursors.clear();
   stopPairing();
   showSourceIssue(null);
   clearTimeout(timeout);
@@ -55,9 +58,11 @@ async function api(path,data,retry=true){
     const message={wrong_current:"当前口令不正确",new_password:"新口令至少 6 个字符，不能与原口令相同或包含首尾空格",
       duplicate:"此来源已存在，请在列表中查看或恢复。",limit:"已达 100 个来源的上限。",
       invalid_input:"请检查来源类型、名称和地址或账号格式。",feed_unavailable:"暂时无法读取该来源，请检查地址或稍后重试。",
+      unsupported_history:"只支持启用中的 HTTPS 订阅。",
+      stale_history:"来源已改变或补取进度已过期，请重新开始。",
       backoff:"该来源正在等待重试，最早可在 "+sourceTime(reason.due)+" 更新。",
       slow_down:"已有更新任务或距上次手动更新不足 30 秒，请稍后重试。"};
-    if(message[reason.error])throw Error(message[reason.error]);
+    if(message[reason.error])throw Object.assign(Error(message[reason.error]),{status:r.status});
   }
   if(r.status===429)throw Error("尝试过于频繁，请一分钟后再试");
   if(!r.ok)throw Error("读取失败，请稍后再试");
@@ -136,6 +141,38 @@ $("#exit").onclick=run(async()=>{
   try{await api("/admin/remember/logout",{});reset()}
   catch(e){reset();throw Error("退出未确认，请联网后重试或清除此站点数据。")}
 });
+function mobileGrant(box,device,remote){
+  const selected=remote.grants[device.id]||[];
+  const panel=document.createElement("details"),summary=document.createElement("summary");
+  const granted=Object.prototype.hasOwnProperty.call(remote.grants,device.id);
+  summary.textContent=selected.length?"远程阅读 · 已选 "+selected.length+" 个订阅":
+    granted?"远程阅读 · 授权保留，暂无可读订阅":"远程阅读 · 未授权";
+  panel.append(summary);
+  const hint=document.createElement("p");
+  hint.textContent="允许这台手机通过 "+remote.direct+(remote.backup?" 及 "+remote.backup:"")+
+    " 阅读所选订阅、同步已读和收藏。保存后请在家庭网络打开 App 同步，凭据有效 90 天，在家可自动续期。暂停订阅会暂时隐藏内容，恢复后可继续阅读。";
+  panel.append(hint);
+  for(const source of remote.sources){
+    const row=document.createElement("label"),input=document.createElement("input");
+    row.className="keep";input.type="checkbox";input.value=String(source.id);
+    input.checked=selected.includes(source.id);
+    row.append(input,document.createTextNode(source.name));panel.append(row);
+  }
+  for(const remove of [false,true]){
+    if(remove&&!granted)continue;
+    const button=document.createElement("button");
+    button.textContent=remove?"关闭远程阅读":"保存远程授权";
+    button.onclick=run(async()=>{
+      const ids=remove?[]:[...panel.querySelectorAll("input:checked")].map(e=>Number(e.value));
+      if(!remove&&!ids.length)throw Error("请先勾选允许远程阅读的订阅。");
+      if(!confirm((remove?"仅关闭远程阅读，保留内网配对":"允许远程阅读 "+ids.length+" 个订阅并更新本设备的远程凭据")+"？设备编号 "+device.id))return;
+      await api("/admin/devices/"+device.id,{mobile_sources:ids});
+      await devices();
+    });
+    panel.append(button);
+  }
+  box.append(panel);
+}
 async function devices(){
   const active=token,list=$("#devicesList");
   list.textContent="正在读取…";
@@ -166,6 +203,7 @@ async function devices(){
       });
       box.append(button);
     }
+    if(result.remote)mobileGrant(box,d,result.remote);
     list.append(box);
   }
 }
@@ -355,7 +393,7 @@ async function load(more=false){
   listStatus=status?.failures?"当前显示缓存":s?s.name:mode==="starred"?"收藏包含已暂停来源的文章":sources.length+" 个订阅源 · "+sources.filter(x=>x.failures).length+" 个更新失败";
   $("#status").textContent=page.items.length||$("#articles button:not([hidden])")?listStatus:"没有找到内容";
   for(const item of page.items){
-    const row=document.createElement("button"), meta=item.source_name+"   ·   "+new Date(item.published*1000).toLocaleString("zh-CN");
+    const row=document.createElement("button"), meta=item.source_name+"   ·   "+(item.published?new Date(item.published*1000).toLocaleString("zh-CN"):"日期不详");
     for(const [tag,value] of [["small",meta],["h3",item.title],["p",item.excerpt]]){
       const el=document.createElement(tag);el.textContent=value;row.append(el);
     }
@@ -528,6 +566,33 @@ function sourceTask(fn){
     finally{if(token===active)sourceBusy(false)}
   };
 }
+async function fetchHistory(s,active){
+  let cursor=historyCursors.get(s.id)||"",added=0,pages=0,limit=false,error="";
+  historyCursors.delete(s.id);
+  try{
+    do{
+      sourceMessage(cursor?"正在补取 "+s.name+" 第 "+(pages+1)+" 页…":"正在检查 "+s.name+" 的历史分页…");
+      const result=await api("/admin/history",{source:s.id,cursor});
+      if(active!==token)return;
+      if(cursor&&!result.skipped)pages++;
+      cursor=result.cursor;added+=result.added;limit=result.limit;
+      if(cursor&&pages<5)await new Promise(resolve=>setTimeout(resolve,800));
+    }while(cursor&&pages<5&&active===token);
+    if(active!==token)return;
+    if(cursor)historyCursors.set(s.id,cursor);
+  }catch(e){
+    error=e.message;
+    if(cursor&&active===token&&(e.status===429||e.status===422)){
+      historyCursors.set(s.id,cursor);
+      error+=" 已保留本页进度，请稍后继续。";
+    }
+  }
+  if(active!==token||!await reloadSources($("#source").value)||active!==token)return;
+  const summary=s.name+" · 本次读取 "+pages+" 页，新增 "+added+" 篇。";
+  sourceMessage(error?summary+error:limit?summary+"已达到本次补取上限。":
+    cursor?summary+"10 分钟内可继续补取。":!pages?"该源未提供可用的同站历史分页。":summary+"本次补取结束。",!!error);
+  $("#sourceMessage").scrollIntoView({block:"nearest"});
+}
 function renderSources(rows){
   const list=$("#sourceRows");
   list.replaceChildren();
@@ -552,6 +617,8 @@ function renderSources(rows){
       button.textContent=label;button.disabled=working;button.onclick=sourceTask(fn);
       button.setAttribute("aria-label",label+" "+s.name);tools.append(button);
     }
+    if(s.enabled&&s.kind==="rss"&&!s.archived)
+      action(historyCursors.has(s.id)?"继续补取":"补取往期",active=>fetchHistory(s,active));
     if(s.enabled&&!s.manual_import&&s.category!=="agent")action("更新",async active=>{
       sourceMessage("正在更新 "+s.name+"…");
       let result=await api("/admin/refresh",{source:s.id});

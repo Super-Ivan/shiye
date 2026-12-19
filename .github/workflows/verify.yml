@@ -47,8 +47,7 @@ jobs:
         run: |
           python -m pip install -r server/requirements.txt
           python -B -m unittest discover -s server
-          docker compose --env-file .env.example --profile guide config --quiet
-          docker compose --env-file .env.example -f server/guide.compose.yaml config --quiet
+          docker compose --env-file .env.example config --quiet
           python -B tests/check_compose.py
 
   android:
@@ -67,6 +66,12 @@ jobs:
         with:
           gradle-version: '8.7'
           cache-disabled: true
+      - name: Check offline archives, links and mobile routes
+        run: |
+          javac -encoding UTF-8 -d "$RUNNER_TEMP" android/app/src/main/java/cn/shiye/reader/{WeeklyIndex,TelegramLink,RoutePolicy,RouteSocketFactory}.java tests/{WeeklyIndexCheck,TelegramLinkCheck,RoutePolicyCheck}.java
+          for check in WeeklyIndexCheck TelegramLinkCheck RoutePolicyCheck; do
+            java -cp "$RUNNER_TEMP" "cn.shiye.reader.$check"
+          done
       - name: Build debug app and instrumentation APK
         working-directory: android
         run: |

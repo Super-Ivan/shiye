@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "agent_id": "bookbot",
+  "task_id": "daily",
+  "batch_id": "demo-001",
+  "published_at": "2026-12-19T02:00:00Z",
+  "title": "示例书讯",
+  "items": [
+    {
+      "id": "book-001",
+      "revision": 1,
+      "title": "图书馆周末开放",
+      "summary": "虚构示例",
+      "body": "本期介绍阅读活动与开放时间。",
+      "url": "https://example.org/books/1"
+    }
+  ]
+}

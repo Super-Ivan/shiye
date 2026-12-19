@@ -9,6 +9,7 @@ import android.widget.*;
 
 /** 全部栏目共用同一套标题、分隔线和导航。 */
 abstract class ReaderActivity extends Activity {
+    Hub hub;
     LinearLayout screen;
     static final int PAPER=0xfffafbf8, INK=0xff172f3b, GREEN=0xff006855, MUTED=0xff576d70,
             MINT=0xffdcefe7, RULE=0xffdfe6e2, RED=0xffb73725;

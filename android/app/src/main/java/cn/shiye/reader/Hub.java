@@ -35,6 +35,8 @@ final class Hub {
     final Context ctx;
     final SharedPreferences prefs;
     private static volatile SSLSocketFactory tls;
+    private static final RoutePolicy.Recent recent=new RoutePolicy.Recent();
+    private static long routeEpoch;
 
     Hub(Context context) {
         ctx=context.getApplicationContext();
@@ -113,9 +115,93 @@ final class Hub {
 
     boolean paired(){return prefs.contains("device");}
     String generation(){return prefs.getString("iv","");}
+    private String binding(){return prefs.getString("routeIv","");}
+    boolean routesDisabled(){return prefs.getBoolean("lanOnly",false);}
+    boolean routesEnabled(){return paired()&&!routesDisabled()&&!binding().isEmpty();}
+    private long network(){
+        android.net.ConnectivityManager cm=ctx.getSystemService(android.net.ConnectivityManager.class);
+        android.net.Network net=cm==null?null:cm.getActiveNetwork();
+        return net==null?0:net.getNetworkHandle();
+    }
+    private int activeRoute(){return routesEnabled()?recent.first(binding(),network(),android.os.SystemClock.elapsedRealtime()):RoutePolicy.LAN;}
+    boolean remoteActive(){return activeRoute()!=RoutePolicy.LAN;}
+    String routeLabel(){
+        return switch(activeRoute()){
+            case RoutePolicy.DIRECT -> "IPv6 直连";
+            case RoutePolicy.BACKUP -> "Cloudflare 备用";
+            default -> "家庭内网";
+        };
+    }
+    void enableRoutes(){
+        synchronized(Hub.class){routeEpoch++;prefs.edit().remove("lanOnly").apply();}
+    }
+    void disableRoutes(){removeRoutes(true);}
+    void clearRoutes(){removeRoutes(false);}
+    private void removeRoutes(boolean disable){
+        synchronized(Hub.class){
+            routeEpoch++;
+            SharedPreferences.Editor editor=prefs.edit().remove("routeIv").remove("routeData").remove("routeBackup");
+            if(disable)editor.putBoolean("lanOnly",true);
+            editor.apply();
+        }
+    }
+
+    private static RoutePolicy routes(JSONObject data) throws Exception {
+        return new RoutePolicy(data.getString("direct"),data.getString("backup"),
+                data.getString("direct_token"),data.getString("backup_token"));
+    }
+    private static byte[] routeContext(String target,String session){
+        return ("shiye.routes.v1\n"+target+"\n"+session).getBytes(StandardCharsets.UTF_8);
+    }
+
+    // 只能通过已配对的原始入口领取。密文与本次配对绑定，远程配置不继承到其他服务器。
+    void syncRoutes() throws Exception {
+        final String session,target,imported;
+        final long epoch;
+        synchronized(Hub.class){
+            if(!paired()||routesDisabled())return;
+            session=generation();target=server();imported=prefs.getString("certificate","");epoch=routeEpoch;
+        }
+        JSONObject config=request(target,imported,"mobile-config","GET",null,session);
+        if(Boolean.FALSE.equals(config.opt("enabled"))){
+            synchronized(Hub.class){if(epoch==routeEpoch&&session.equals(generation()))clearRoutes();}
+            return;
+        }
+        if(!Boolean.TRUE.equals(config.opt("enabled")))throw new IOException();
+        RoutePolicy checked=routes(config);
+        String lan=token();
+        if(lan.equals(checked.directToken)||lan.equals(checked.backupToken))throw new IOException();
+        String current=binding();
+        if(!current.isEmpty()){
+            try{
+                RoutePolicy old=decryptRoutes(target,session,current);
+                if(old.direct.equals(checked.direct)&&old.backup.equals(checked.backup)&&
+                   old.directToken.equals(checked.directToken)&&old.backupToken.equals(checked.backupToken))return;
+            }catch(Exception unavailable){/* 已认证的内网响应可替换损坏的远程配置。 */}
+        }
+        Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE,key());
+        cipher.updateAAD(routeContext(target,session));
+        byte[] encrypted=cipher.doFinal(config.toString().getBytes(StandardCharsets.UTF_8));
+        synchronized(Hub.class){
+            if(epoch!=routeEpoch||routesDisabled()||!session.equals(generation())||!target.equals(server()))return;
+            routeEpoch++;
+            prefs.edit().putString("routeIv",Base64.encodeToString(cipher.getIV(),Base64.NO_WRAP))
+                .putString("routeData",Base64.encodeToString(encrypted,Base64.NO_WRAP))
+                .putBoolean("routeBackup",!checked.backup.isEmpty()).apply();
+        }
+    }
+
+    private RoutePolicy decryptRoutes(String target,String session,String iv) throws Exception {
+        Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,Base64.decode(iv,Base64.NO_WRAP)));
+        cipher.updateAAD(routeContext(target,session));
+        byte[] plain=cipher.doFinal(Base64.decode(prefs.getString("routeData",""),Base64.NO_WRAP));
+        return routes(new JSONObject(new String(plain,StandardCharsets.UTF_8)));
+    }
     void forget(){
         // 旧版 Android 对 clear() 不发送逐键通知，显式写入退出标志。
-        synchronized(Hub.class){prefs.edit().clear().putBoolean("signedOut",true).apply();}
+        synchronized(Hub.class){prefs.edit().clear().putBoolean("lanOnly",routesDisabled()).putBoolean("signedOut",true).apply();}
         ArticlePicture.clear(this);
         Shelf.refresh(ctx);
     }
@@ -126,7 +212,7 @@ final class Hub {
         Cipher c=Cipher.getInstance("AES/GCM/NoPadding");
         c.init(Cipher.ENCRYPT_MODE,key());
         synchronized(Hub.class){
-            prefs.edit().clear().putString("origin",target).putString("certificate",imported)
+            prefs.edit().clear().putBoolean("lanOnly",routesDisabled()).putString("origin",target).putString("certificate",imported)
                 .putString("iv",Base64.encodeToString(c.getIV(),Base64.NO_WRAP))
                 .putString("device",Base64.encodeToString(c.doFinal(token.getBytes(StandardCharsets.UTF_8)),Base64.NO_WRAP)).apply();
         }
@@ -143,16 +229,24 @@ final class Hub {
         Problem(int s,String msg){super(msg);status=s;}
     }
 
+    // 将来源标记留在内存里，异步回调保存结果时不依赖可能已改变的当前线路。
+    private static final class RemoteResult extends JSONObject {
+        RemoteResult(String raw) throws JSONException {super(raw);}
+    }
+    static boolean remoteResult(JSONObject result){return result instanceof RemoteResult;}
+
     JSONObject get(String path) throws Exception {
         String session=generation();
         JSONObject result=call(path,"GET",null);
-        if(path.startsWith("items?")||path.startsWith("items/"))LocalCache.observe(this,session,result);
+        if(!remoteResult(result)&&(path.startsWith("items?")||path.startsWith("items/")))
+            LocalCache.observe(this,session,result);
         return result;
     }
 
     JSONObject call(String path,String method,JSONObject data) throws Exception {
         String session=generation();
-        JSONObject result=request(server(),prefs.getString("certificate",""),path,method,data);
+        JSONObject result=request(server(),prefs.getString("certificate",""),path,method,data,session);
+        if(remoteResult(result))return result;
         // 网络写入成功即更新桌面，即使用户已离开编辑页、回调被丢弃。
         if(path.equals("sources")||path.startsWith("sources/")||path.startsWith("source-groups/")){
             if(method.equals("GET"))Shelf.sources(this,session,result);
@@ -169,56 +263,124 @@ final class Hub {
         return request(target,imported,path,method,data,generation());
     }
     private JSONObject request(String target,String imported,String path,String method,JSONObject data,String session) throws Exception {
-        return new JSONObject(new String(receive(target,imported,path,method,data,session),StandardCharsets.UTF_8));
+        Reply reply=receive(target,imported,path,method,data,session);
+        String text=new String(reply.bytes,StandardCharsets.UTF_8);
+        if(!reply.remote)return new JSONObject(text);
+        JSONObject result=new RemoteResult(text);
+        if("cache/check".equals(path)){
+            // 远程看不到的来源不等于已撤回，保留原有本机缓存和阅读位置。
+            JSONObject states=result.getJSONObject("states");
+            java.util.Iterator<String> ids=states.keys();
+            while(ids.hasNext())if(states.isNull(ids.next()))ids.remove();
+        }
+        return result;
     }
     byte[] picture(String path,String session) throws Exception {
         if(!path.matches("items/[0-9a-f]{32}/images/[0-9]+/[0-9]+")||session.isEmpty())throw new IOException();
-        return receive(server(),prefs.getString("certificate",""),path,"GET",null,session);
+        return receive(server(),prefs.getString("certificate",""),path,"GET",null,session).bytes;
     }
-    private byte[] receive(String target,String imported,String path,String method,JSONObject data,String session) throws Exception {
-        HttpsURLConnection conn=(HttpsURLConnection)new URL(target+"/api/v1/"+path).openConnection();
-        try{
-            if(DEFAULT.equals(target)||!imported.isEmpty())conn.setSSLSocketFactory(factory(imported));
-            conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(4500);
-            conn.setReadTimeout(path.contains("/images/")?15000:path.equals("sources")||path.endsWith("/edit")?30000:6500);
-            conn.setRequestMethod(method);
+
+    private static final class Reply {
+        final byte[] bytes;
+        final boolean remote;
+        Reply(byte[] bytes,boolean remote){this.bytes=bytes;this.remote=remote;}
+    }
+
+    private Reply receive(String target,String imported,String path,String method,JSONObject data,String session) throws Exception {
+        String iv=binding();
+        int last=RoutePolicy.LAN;
+        if(!iv.isEmpty()&&routesEnabled()&&RoutePolicy.allowed(path,method))
+            last=prefs.getBoolean("routeBackup",false)?RoutePolicy.BACKUP:RoutePolicy.DIRECT;
+        long handle=last==RoutePolicy.LAN?0:network();
+        int first=last==RoutePolicy.LAN?RoutePolicy.LAN:recent.first(iv,handle,android.os.SystemClock.elapsedRealtime());
+        boolean switching=last!=RoutePolicy.LAN;
+        return RoutePolicy.run(first,last,attempt->{
+            boolean remote=attempt.route!=RoutePolicy.LAN;
+            String endpoint=target,credential="";
             if(!path.equals("pair")){
-                String credential=token();
-                if(!target.equals(server())||!session.equals(generation())||
-                    !imported.equals(prefs.getString("certificate","")))throw new IOException();
-                conn.setRequestProperty("Authorization","Bearer "+credential);
+                if(remote){
+                    RoutePolicy policy=decryptRoutes(target,session,iv);
+                    boolean direct=attempt.route==RoutePolicy.DIRECT;
+                    endpoint=direct?policy.direct:policy.backup;
+                    credential=direct?policy.directToken:policy.backupToken;
+                }else credential=token();
+                checkSession(target,imported,session,remote?iv:null);
             }
-            if(data!=null){
-                conn.setDoOutput(true);
-                conn.setRequestProperty("Content-Type","application/json");
-                try(OutputStream out=conn.getOutputStream()){out.write(data.toString().getBytes(StandardCharsets.UTF_8));}
+            URL url=new URL(endpoint+"/api/v1/"+path);
+            if(attempt.route==RoutePolicy.DIRECT){
+                RoutePolicy.requireDirect(InetAddress.getAllByName(url.getHost()));
+                checkSession(target,imported,session,iv);
             }
-            int status=conn.getResponseCode();
-            if(status<200 || status>=300){
-                if(status==401 && !path.equals("pair")){
-                    synchronized(Hub.class){if(session.equals(generation()))forget();}
-                }
-                throw new Problem(status, switch(status){
-                    case 401 -> path.equals("pair")?"配对码无效或已过期":"设备已退出，请重新配对";
-                    case 404 -> path.startsWith("source")?"找不到此来源或服务器尚未升级":"这篇内容已撤回";
-                    case 409 -> path.startsWith("source-groups/")?"分组同名或已达到 100 组上限":"订阅重复或已达上限，请检查来源和分组";
-                    case 412 -> "其他设备已修改，请重新打开订阅源再试";
-                    case 429 -> "刚刚刷新过，请稍后再试";
-                    case 400 -> "请检查来源类型和地址或账号格式";
-                    case 422 -> "暂时读不到内容，请核对来源或稍后重试";
-                    default -> "服务暂不可用，请稍后重试";
-                });
+            HttpsURLConnection conn=(HttpsURLConnection)(remote?url.openConnection(Proxy.NO_PROXY):url.openConnection());
+            try{
+                if(attempt.route==RoutePolicy.DIRECT)
+                    conn.setSSLSocketFactory(new RouteSocketFactory(conn.getSSLSocketFactory()));
+                if(!remote&&(DEFAULT.equals(target)||!imported.isEmpty()))conn.setSSLSocketFactory(factory(imported));
+                if(!credential.isEmpty())conn.setRequestProperty("Authorization","Bearer "+credential);
+                byte[] bytes=exchange(conn,path,method,data,session,attempt,switching,target,imported,iv);
+                if(!path.equals("pair"))checkSession(target,imported,session,remote?iv:null);
+                if(switching)recent.remember(attempt.route,iv,handle,android.os.SystemClock.elapsedRealtime());
+                return new Reply(bytes,remote);
+            }catch(Exception failed){
+                if(remote)recent.invalidate(iv,handle);
+                throw failed;
+            }finally{conn.disconnect();}
+        });
+    }
+
+    private void checkSession(String target,String imported,String session,String iv) throws IOException {
+        if(session.isEmpty()||!session.equals(generation())||!target.equals(server())
+                ||!imported.equals(prefs.getString("certificate",""))
+                ||iv!=null&&(!iv.equals(binding())||!routesEnabled()))throw new IOException();
+    }
+
+    private byte[] exchange(HttpsURLConnection conn,String path,String method,JSONObject data,String session,
+                            RoutePolicy.Attempt attempt,boolean switching,String target,String imported,String iv) throws Exception {
+        boolean config=path.equals("mobile-config"),remote=attempt.route!=RoutePolicy.LAN;
+        conn.setUseCaches(false);
+        conn.setInstanceFollowRedirects(false);
+        conn.setConnectTimeout(config?1200:switching?(remote?3200:1400):4500);
+        boolean mutation=data!=null&&(path.equals("sources")||path.endsWith("/edit"));
+        conn.setReadTimeout(config?1800:path.contains("/images/")?15000:mutation?30000:6500);
+        conn.setRequestMethod(method);
+        if(data!=null){
+            byte[] payload=data.toString().getBytes(StandardCharsets.UTF_8);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type","application/json");
+            conn.setFixedLengthStreamingMode(payload.length);
+            conn.connect();
+            if(!path.equals("pair"))checkSession(target,imported,session,remote?iv:null);
+            // 一旦有机会写入正文，就不能在其他入口重放请求。
+            attempt.sent=true;
+            try(OutputStream out=conn.getOutputStream()){out.write(payload);}
+        }
+        int status=conn.getResponseCode();
+        if(status<200 || status>=300){
+            if(config)throw new Problem(status,"无法获取远程阅读配置，请连接家庭网络后重试");
+            if(remote&&(status==401||status==403||status==404||status==410||status==412))
+                throw new Problem(403,"远程阅读未获授权或内容不可用，请回到家庭网络核对");
+            if(status==401 && !path.equals("pair")){
+                synchronized(Hub.class){if(session.equals(generation()))forget();}
             }
-            try(InputStream in=conn.getInputStream(); ByteArrayOutputStream out=new ByteArrayOutputStream()){
-                byte[] buf=new byte[8192];
-                for(int n;(n=in.read(buf))!=-1;){
-                    if(out.size()+n>4000000)throw new IOException();
-                    out.write(buf,0,n);
-                }
-                return out.toByteArray();
+            throw new Problem(status, switch(status){
+                case 401 -> path.equals("pair")?"配对码无效或已过期":"设备已退出，请重新配对";
+                case 404 -> path.startsWith("source")?"找不到此来源或服务器尚未升级":"这篇内容已撤回";
+                case 409 -> path.startsWith("source-groups/")?"分组同名或已达到 100 组上限":"订阅重复或已达上限，请检查来源和分组";
+                case 412 -> "其他设备已修改，请重新打开订阅源再试";
+                case 429 -> "刚刚刷新过，请稍后再试";
+                case 400 -> "请检查来源类型和地址或账号格式";
+                case 422 -> "暂时读不到内容，请核对来源或稍后重试";
+                default -> "服务暂不可用，请稍后重试";
+            });
+        }
+        try(InputStream in=conn.getInputStream(); ByteArrayOutputStream out=new ByteArrayOutputStream()){
+            byte[] buf=new byte[8192];
+            for(int n;(n=in.read(buf))!=-1;){
+                if(out.size()+n>(config?16384:4000000))throw new IOException();
+                out.write(buf,0,n);
             }
-        }finally{conn.disconnect();}
+            return out.toByteArray();
+        }
     }
 
     static String message(Exception e){
@@ -230,6 +392,7 @@ final class Hub {
         try{return new JSONObject(prefs.getString(k,"{}"));}catch(Exception e){return new JSONObject();}
     }
     void save(String k,JSONObject obj){
+        if(remoteResult(obj)&&(k.startsWith("items?")||k.equals("sources")))return;
         prefs.edit().putString(k,obj.toString()).putLong(k+".at",System.currentTimeMillis()).apply();
     }
 }

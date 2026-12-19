@@ -34,12 +34,12 @@ android {
         buildConfigField 'String', 'SHIYE_CERT_RESOURCE', '"' + certName + '"'
         minSdk 26
         targetSdk 34
-        versionCode 20
-        versionName "0.10.0"
+        versionCode 25
+        versionName "0.13.0"
         testInstrumentationRunner 'cn.shiye.reader.ReaderCheck'
     }
     buildTypes.debug.applicationIdSuffix '.lab'
-    buildTypes.debug.versionNameSuffix '-lab.14'
+    buildTypes.debug.versionNameSuffix '-lab.19'
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17

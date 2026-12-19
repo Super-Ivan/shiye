@@ -54,7 +54,10 @@ final class ReadingSections {
             String name=it.next();
             if(key.equals("g-"+ids.optString(name))){label=name;break;}
         }
-        if(label==null||label.isEmpty())throw new Hub.Problem(410,"分组已删除或合并");
+        if(label==null||label.isEmpty()){
+            if(Hub.remoteResult(data))throw new Hub.Problem(403,"此分组未开放远程阅读");
+            throw new Hub.Problem(410,"分组已删除或合并");
+        }
         Set<Integer> members=new HashSet<>();
         JSONArray sources=data.getJSONArray("sources");
         for(int i=0;i<sources.length();i++){

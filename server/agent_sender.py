@@ -1,4 +1,4 @@
-"""默认回环。只有显式指定独立 Access 配置和已批准的任务才能走 HTTPS。"""
+"""默认回环。使用独立的直连或 Access 配置发送获准任务，核对签名回执。"""
 import argparse
 import http.client
 import hashlib
@@ -33,13 +33,25 @@ def lan_endpoint(file):
 
 LAN_HOST,LAN_PORT,_=lan_endpoint(Path(__file__).resolve().with_name('hermes.local.env'))
 LAN_TARGET=f'https://{LAN_HOST}:{LAN_PORT}'
-LAN_TASKS=('topics','ai-projects')
+LAN_TASKS=wire.LAN_TASKS
+
+
+def lan_profile(path):
+    wire.require(not path.is_symlink() and path.is_file() and path.stat().st_size<=65536)
+    return wire.loads(path.read_bytes())
 
 
 def lan_transport(profile,agent):
     host,port=LAN_HOST,LAN_PORT
-    wire.require(agent=='hermes' and profile['origin']==LAN_TARGET and profile['agent_id']==agent)
-    wire.require(isinstance(profile['tasks'],list) and set(profile['tasks'])==set(LAN_TASKS))
+    wire.require(profile['origin']==LAN_TARGET and profile['agent_id']==agent)
+    tasks=profile['tasks']
+    wire.require(isinstance(tasks,list) and all(isinstance(t,str) for t in tasks))
+    if agent=='hermes':
+        wire.require(len(tasks)==len(LAN_TASKS) and set(tasks)==set(LAN_TASKS))
+    else:
+        wire.require(profile.get('kind')=='agent-lan-v1' and wire.LAN_ID.fullmatch(agent)
+                     and len(tasks)==1 and wire.LAN_ID.fullmatch(tasks[0]))
+    allowed=frozenset(tasks)
     pem=profile['certificate']
     der=ssl.PEM_cert_to_DER_cert(pem)
     wire.require(hmac.compare_digest(hashlib.sha256(der).hexdigest(),profile['sha256']))
@@ -48,7 +60,7 @@ def lan_transport(profile,agent):
     tls.load_verify_locations(cadata=pem)
     def send(raw,headers):
         obj=wire.loads(raw)
-        if obj.get('agent_id')!=agent or obj.get('task_id') not in LAN_TASKS:
+        if obj.get('agent_id')!=agent or obj.get('task_id') not in allowed:
             return 403,b''
         conn=http.client.HTTPSConnection(host,port,timeout=12,context=tls)
         try:
@@ -140,6 +152,13 @@ def bind(db,channel,scope):
             if channel=='submit' and db.execute("SELECT 1 FROM outbox LIMIT 1").fetchone():
                 raise BindingError()
             db.execute('INSERT INTO destinations VALUES(?,?)',(channel,fingerprint))
+
+
+def bind_lan(db,profile):
+    scope=[profile['agent_id'],profile['origin']]
+    if profile['agent_id']!='hermes':
+        scope.append(profile['tasks'][0])
+    bind(db,'submit',scope)
 
 
 def review(db):
@@ -241,7 +260,7 @@ if __name__=='__main__':
         wire.require(wire.ID.fullmatch(identity['agent_id']) and wire.KEY.fullmatch(identity['key']))
         access=private_json(args.access_profile) if args.access_profile else None
         if args.lan_profile:
-            access=wire.loads(args.lan_profile.read_bytes())
+            access=lan_profile(args.lan_profile)
             wire.require(identity.get('origin')==LAN_TARGET)
             transport=lan_transport(access,identity['agent_id'])
             destination=LAN_TARGET
@@ -259,7 +278,10 @@ if __name__=='__main__':
             wire.require(packet['agent_id']==identity['agent_id'])
             wire.require(not access or packet['task_id'] in access['tasks'])
         db=queue(args.queue)
-        bind(db,'submit',[identity['agent_id'],destination])
+        if args.lan_profile:
+            bind_lan(db,access)
+        else:
+            bind(db,'submit',[identity['agent_id'],destination])
         if raw:
             add(db,raw)
         states=flush(db,identity['agent_id'],identity['key'],transport)

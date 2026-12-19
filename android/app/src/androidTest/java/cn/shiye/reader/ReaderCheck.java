@@ -53,6 +53,7 @@ public final class ReaderCheck extends Instrumentation {
             return SourceLink.parse("https://m.bilibili.com/space/45678");
         }
         Intent videoIntent;
+        String telegramPackage, fallbackUrl;
         int attempts;
         boolean unavailable,webFallback;
         @Override void checkSession(){} // 独立样例从不登录
@@ -73,11 +74,15 @@ public final class ReaderCheck extends Instrumentation {
             if(Intent.ACTION_VIEW.equals(intent.getAction())){
                 videoIntent=intent;attempts++;
                 if(!"detail".equals(page))throw new AssertionError("no return page");
+                if("tg".equals(intent.getScheme())){
+                    if("denied".equals(telegramPackage))throw new SecurityException();
+                    if(!intent.getPackage().equals(telegramPackage))throw new android.content.ActivityNotFoundException();
+                }
                 if(unavailable)throw new android.content.ActivityNotFoundException();
                 // 用隔离样例页模拟外部播放器的前后台切换。
                 super.startActivity(new Intent(this,Original.class).putExtra("url",SAMPLE));
             }else if(intent.getComponent()!=null&&Original.class.getName().equals(intent.getComponent().getClassName())){
-                webFallback=true;
+                webFallback=true;fallbackUrl=intent.getStringExtra("url");
             }else super.startActivity(intent);
         }
         @Override void enter(Intent intent){
@@ -102,9 +107,17 @@ public final class ReaderCheck extends Instrumentation {
         return super.newActivity(loader,name,intent);
     }
     private boolean videosOnly;
+    private boolean preview;
+    private boolean telegramLayout;
+    private boolean publicArchives;
+    private String routeCert;
     private String publicShare;
     @Override public void onCreate(Bundle args){
         videosOnly=args!=null&&"1".equals(args.getString("videos"));
+        preview=args!=null&&"1".equals(args.getString("preview"));
+        telegramLayout=args!=null&&"1".equals(args.getString("telegramLayout"));
+        publicArchives=args!=null&&"1".equals(args.getString("publicArchives"));
+        routeCert=args==null?null:args.getString("routeCert");
         publicShare=args==null?null:args.getString("publicShare");
         start();
     }
@@ -312,6 +325,144 @@ public final class ReaderCheck extends Instrumentation {
                 throw new AssertionError("widget state "+n);
         }
     }
+    private void widgetPreview() throws Exception {
+        SampleFeed feed=(SampleFeed)startActivitySync(new Intent(getTargetContext(),Main.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        String[][] stories={{"科技爱好者周刊","在城市里寻找一条安静的散步路线"},
+            {"Tw93","今年让我惊喜的十二件小物"},
+            {"张鑫旭","让网页里的图片加载得更自然"},
+            {"潮流周刊","周末来信：一座海边的小书店"},{"测试频道","午后随笔"}};
+        org.json.JSONArray items=new org.json.JSONArray();
+        for(int i=0;i<stories.length;i++)items.put(new JSONObject().put("id","demo"+i)
+            .put("source_name",stories[i][0]).put("title",stories[i][1]).put("published",1797465600-i*100000));
+        JSONObject data=new JSONObject().put("items",items).put("fetched",1797465600000L).put("updated",1797465600);
+        try{
+            View[] widget=new View[1];
+            runOnMainSync(()->{
+                android.appwidget.AppWidgetHostView host=new android.appwidget.AppWidgetHostView(feed);
+                widget[0]=Shelf.views(feed,42,"picks",true,data,false,false).apply(feed,host);
+                host.addView(widget[0]);
+                feed.setContentView(host,new ViewGroup.LayoutParams(feed.dp(338),feed.dp(346)));
+            });
+            waitForIdleSync();
+            runOnMainSync(()->{
+                View v=widget[0];
+                int inset=feed.dp(12);
+                android.graphics.Bitmap bmp=android.graphics.Bitmap.createBitmap(v.getWidth()+2*inset,v.getHeight()+2*inset,android.graphics.Bitmap.Config.ARGB_8888);
+                android.graphics.Canvas canvas=new android.graphics.Canvas(bmp);
+                canvas.drawColor(0xff202d34);canvas.translate(inset,inset);v.draw(canvas);
+                try(java.io.FileOutputStream file=feed.openFileOutput("widget-preview.png",0)){
+                    bmp.compress(android.graphics.Bitmap.CompressFormat.PNG,100,file);
+                }catch(java.io.IOException e){throw new AssertionError(e);}
+            });
+        }finally{runOnMainSync(feed::finish);waitForIdleSync();}
+    }
+    private String checkPublicArchives() throws Exception{
+        StringBuilder result=new StringBuilder();
+        for(PublicArchive.Site site:PublicArchive.Site.values()){
+            try{
+                String url=site.catalog(site==PublicArchive.Site.ZHANG?2:1);
+                java.util.List<JSONObject> data=PublicArchive.parse(site,PublicArchive.fetch(url));
+                JSONObject post=data.get(0);
+                String md=switch(site){
+                    case TW -> post.getString("contentMarkdown");
+                    case ZHANG -> PublicArchive.wordpress(post.getString("html"));
+                    case TIDE -> new JSONObject(PublicArchive.fetch(site.home+"api/posts/"+post.getInt("issue")+".json")).getString("contentMarkdown");
+                };
+                JSONObject sample=WeeklyArchive.article(md,post.getString("url"),post.getString("title"));
+                if(sample.getString("body").length()<50)throw new AssertionError("empty "+site);
+                result.append(site).append("=").append(data.size()).append(" ");
+            }catch(Exception e){throw new AssertionError(site+" "+e.getClass().getSimpleName());}
+        }
+        JSONObject issue=WeeklyArchive.article(422,WeeklyIndex.download(422));
+        org.json.JSONArray parts=issue.getJSONObject("layout").getJSONArray("parts");
+        for(int i=0;i<parts.length();i++){
+            JSONObject part=parts.getJSONObject(i);
+            if(!part.has("src"))continue;
+            byte[] bytes=WeeklyIndex.image(part.getString("src"));
+            android.graphics.Bitmap b=android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length);
+            if(b==null)throw new AssertionError("decode");
+            return result.append("weekly 422 image ").append(b.getWidth()).append("x").append(b.getHeight()).toString();
+        }
+        throw new AssertionError("no image");
+    }
+    private void pairedRoutes() throws Exception {
+        String name="test-"+java.util.UUID.randomUUID();
+        android.content.Context isolated=new android.content.ContextWrapper(getTargetContext()){
+            @Override public android.content.Context getApplicationContext(){return this;}
+            @Override public android.content.SharedPreferences getSharedPreferences(String ignored,int mode){
+                return super.getSharedPreferences(name,mode);
+            }
+        };
+        Hub h=new Hub(isolated);
+        try{
+            h.pair("https://127.0.0.1:19243","12345678",routeCert);
+            h.syncRoutes();
+            String iv=h.prefs.getString("routeIv","");
+            if(iv.isEmpty()||!h.routesEnabled()||h.remoteActive())throw new AssertionError("profile");
+            if(h.prefs.getAll().toString().contains("example.org"))throw new AssertionError("plaintext");
+            h.syncRoutes();
+            if(!iv.equals(h.prefs.getString("routeIv","")))throw new AssertionError("repeated grant");
+            if(h.get("items?filter=following").getJSONArray("items").length()!=1)throw new AssertionError("LAN");
+            h.disableRoutes();
+            h.syncRoutes();
+            if(h.routesEnabled()||!h.paired())throw new AssertionError("local disable");
+            h.enableRoutes();h.syncRoutes();
+            if(!h.routesEnabled())throw new AssertionError("resume");
+            h.syncRoutes();
+            if(h.routesEnabled()||!h.paired())throw new AssertionError("revoke");
+        }finally{getTargetContext().deleteSharedPreferences(name);}
+    }
+    private void offlineHelp() throws Exception {
+        SampleFeed feed=(SampleFeed)startActivitySync(new Intent(getTargetContext(),Main.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try{
+            waitForIdleSync();
+            runOnMainSync(()->{
+                feed.pair();
+                View help=find(feed.screen,"帮助与关于");
+                if(help==null||!help.performClick())throw new AssertionError("offline help");
+            });
+            waitForIdleSync();
+            getUiAutomation().waitForIdle(200,4000);
+            android.view.accessibility.AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
+            if(root==null||root.findAccessibilityNodeInfosByText("第一次连接").isEmpty())
+                throw new AssertionError("help content");
+            sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+        }finally{runOnMainSync(feed::finish);waitForIdleSync();}
+    }
+    private void archives() throws Exception {
+        String url="https://tw93.fun/2026-12-01/sample.html";
+        String raw=new JSONObject().put("url",url).put("title","Sample").put("contentMarkdown","Hello").toString();
+        if(PublicArchive.identify("https://tw93.fun.example.org/")!=null||
+                PublicArchive.parse(PublicArchive.Site.TW,raw).size()!=1)throw new AssertionError("archive host");
+        String xml="<rss xmlns:content='http://purl.org/rss/1.0/modules/content/'><channel><item>"+
+                "<link>https://www.zhangxinxu.com/wordpress/sample/</link><title>文章</title>"+
+                "<content:encoded><![CDATA[<p>正文 <a href='more'>更多</a></p><img src='photo.jpg'>]]></content:encoded>"+
+                "</item></channel></rss>";
+        JSONObject post=PublicArchive.parse(PublicArchive.Site.ZHANG,xml).get(0);
+        String md=PublicArchive.wordpress(post.getString("html"));
+        if(!md.contains("photo.jpg")||!md.contains("[更多](more)"))throw new AssertionError("WP content");
+        JSONObject data=WeeklyArchive.article(42,"# 旧刊\n\n## 小标题\n\n**重点**与[链接](https://example.org)\n\n![图](image.jpg)\n\n结尾");
+        SampleFeed feed=(SampleFeed)startActivitySync(new Intent(getTargetContext(),Main.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try{
+            runOnMainSync(()->{
+                if(!feed.when(0).equals("日期不详")||!Main.stamp(0).equals("日期不详"))throw new AssertionError("no date");
+                RichArticle article=new RichArticle(feed,data,new android.widget.ScrollView(feed),data.optString("body"),true);
+                article.render();
+                boolean image=false,link=false;
+                for(int i=0;i<article.getChildCount();i++){
+                    View child=article.getChildAt(i);
+                    if(child instanceof ArticlePicture)image=true;
+                    if(child instanceof TextView t&&t.getText() instanceof android.text.Spanned s
+                            &&s.getSpans(0,s.length(),android.text.style.ClickableSpan.class).length>0)link=true;
+                }
+                if(!image||!link||find(article,"结尾")==null)throw new AssertionError("weekly rich layout");
+            });
+        }finally{runOnMainSync(feed::finish);waitForIdleSync();}
+    }
+
     private void scrollBriefs() throws Exception {
         JSONObject data=new JSONObject().put("items",new org.json.JSONArray());
         org.json.JSONArray extra=new org.json.JSONArray();
@@ -375,7 +526,11 @@ public final class ReaderCheck extends Instrumentation {
             for(int i=0;i<60&&ref[0].getFirstVisiblePosition()>0;i++)SystemClock.sleep(50);
             waitForIdleSync();
             String label=((TextView)rendered[0].findViewById(R.id.stamp)).getText().toString();
-            if(ref[0].getFirstVisiblePosition()!=0||!label.startsWith("同步 ")||!label.contains("\n来源 "))
+            View refresh=rendered[0].findViewById(R.id.reload);
+            if(!(refresh instanceof android.widget.ImageView)||refresh.getBackground()!=null||
+                    refresh.getWidth()<feed.dp(40)||!refresh.isClickable())throw new AssertionError("widget refresh icon");
+            if(ref[0].getFirstVisiblePosition()!=0||!label.matches("同步 [0-9]{2}:[0-9]{2}")||
+                !rendered[0].findViewById(R.id.stamp).getContentDescription().toString().contains("来源更新"))
                 throw new AssertionError("reset position or sync stamp");
         }finally{runOnMainSync(feed::finish);waitForIdleSync();}
     }
@@ -437,6 +592,65 @@ public final class ReaderCheck extends Instrumentation {
                 }
                 feed.onBackPressed();
                 if(!"feed".equals(feed.page)||feed.savedIndex!=34)throw new AssertionError("back to feed");
+            });
+        }finally{runOnMainSync(feed::finish);waitForIdleSync();}
+    }
+    private void checkTelegramLayout() throws Exception{
+        SampleFeed feed=(SampleFeed)startActivitySync(new Intent(getTargetContext(),Main.class)
+            .putExtra("sampleUrl","https://t.me/Sample_News/123").putExtra("kind","article")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try{
+            waitForIdleSync();
+            runOnMainSync(()->feed.detail("sample-34"));
+            waitForIdleSync();
+            TextView button=(TextView)find(feed.screen,"Telegram");
+            if(button==null)throw new AssertionError("missing Telegram button");
+            for(TextView v:new TextView[]{button,feed.readButton}){
+                if(v.getLineCount()!=1||v.getLayout().getEllipsisCount(0)!=0||
+                        v.getPaint().measureText(v.getText().toString())>v.getWidth()-v.getPaddingLeft()-v.getPaddingRight()+1)
+                    throw new AssertionError("label wraps or clips: "+v.getText()+" lines="+v.getLineCount());
+            }
+            runOnMainSync(()->{
+                View bar=(View)button.getParent();
+                android.graphics.Bitmap bmp=android.graphics.Bitmap.createBitmap(bar.getWidth(),bar.getHeight(),android.graphics.Bitmap.Config.ARGB_8888);
+                android.graphics.Canvas canvas=new android.graphics.Canvas(bmp);
+                canvas.drawColor(Main.PAPER);bar.draw(canvas);
+                try(java.io.FileOutputStream f=feed.openFileOutput("telegram-bar.png",0)){
+                    bmp.compress(android.graphics.Bitmap.CompressFormat.PNG,100,f);
+                }catch(java.io.IOException e){throw new AssertionError(e);}
+            });
+        }finally{runOnMainSync(feed::finish);waitForIdleSync();}
+    }
+    private void telegram(String kind,String installed){
+        browser=null;
+        String url="https://t.me/s/Sample_News/12345?embed=1&single#preview";
+        SampleFeed feed=(SampleFeed)startActivitySync(new Intent(getTargetContext(),Main.class)
+            .putExtra("sampleUrl",url).putExtra("kind",kind).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try{
+            waitForIdleSync();
+            runOnMainSync(()->{
+                feed.telegramPackage=installed;
+                View card=find(feed.list,"测试文章 34");
+                while(card!=null&&!card.isClickable())card=(View)card.getParent();
+                if(card==null||!card.performClick())throw new AssertionError("telegram card");
+                if(feed.attempts!=0||feed.webFallback)throw new AssertionError("unexpected auto launch");
+                View button=find(feed.screen,"Telegram");
+                if(button==null||!button.performClick())throw new AssertionError("telegram button");
+            });
+            waitForIdleSync();
+            Intent out=feed.videoIntent;
+            if(out==null||!"tg://resolve?domain=Sample_News&post=12345".equals(out.getDataString())||
+                    !out.hasCategory(Intent.CATEGORY_BROWSABLE))throw new AssertionError("telegram target");
+            int attempts=feed.attempts;
+            if(installed.startsWith("org.")){
+                if(!installed.equals(out.getPackage())||feed.webFallback)throw new AssertionError("telegram package");
+                awaitPage(SAMPLE);
+                runOnMainSync(()->browser.finish());waitForIdleSync();
+            }else if(!feed.webFallback||!url.equals(feed.fallbackUrl))throw new AssertionError("telegram fallback");
+            runOnMainSync(()->{
+                if(!"detail".equals(feed.page)||feed.attempts!=attempts)throw new AssertionError("telegram return");
+                feed.onBackPressed();
+                if(!"feed".equals(feed.page)||feed.savedIndex!=34)throw new AssertionError("telegram list");
             });
         }finally{runOnMainSync(feed::finish);waitForIdleSync();}
     }
@@ -591,6 +805,22 @@ public final class ReaderCheck extends Instrumentation {
         Bundle result=new Bundle();
         try{
             if(!getTargetContext().getPackageName().equals("cn.shiye.reader.lab"))throw new AssertionError("debug only");
+            if(routeCert!=null){
+                pairedRoutes();result.putString("result","PASS mobile enrollment, encrypted storage and LAN preference");
+                finish(Activity.RESULT_OK,result);return;
+            }
+            if(telegramLayout){
+                checkTelegramLayout();result.putString("result","PASS single line Telegram");
+                finish(Activity.RESULT_OK,result);return;
+            }
+            if(preview){
+                widgetPreview();result.putString("result","PASS widget preview");
+                finish(Activity.RESULT_OK,result);return;
+            }
+            if(publicArchives){
+                result.putString("public",checkPublicArchives());
+                finish(Activity.RESULT_OK,result);return;
+            }
             if(!XPage.identity(android.net.Uri.parse("https://accounts.google.com/o/oauth2/auth"))
                 ||!XPage.identity(android.net.Uri.parse("https://appleid.apple.com/auth/authorize"))
                 ||XPage.identity(android.net.Uri.parse("https://accounts.google.com.example.org/"))
@@ -601,6 +831,13 @@ public final class ReaderCheck extends Instrumentation {
                 result.putString("uid",link==null?"missing":link.value);
                 finish(Activity.RESULT_OK,result);return;
             }
+            offlineHelp();
+            archives();
+            telegram("article","org.telegram.messenger");
+            telegram("video","org.telegram.messenger.web");
+            telegram("article","org.thunderdog.challegram");
+            telegram("article","missing");
+            telegram("video","denied");
             rssPreview();
             checkSwipes();
             articleImageCache();

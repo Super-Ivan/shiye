@@ -13,15 +13,17 @@ import java.util.concurrent.*;
 /** 图片按当前配对、条目及修订隔离，屏幕附近才解码。 */
 final class ArticlePicture extends FrameLayout {
     private static final ExecutorService pool=Executors.newFixedThreadPool(2);
-    private final Main m;
+    private final ReaderActivity m;
+    private final boolean archive;
     private final String path,session;
     private final ImageView photo;
     private final TextView hint;
     private final String caption;
     private boolean busy,failed;
     private volatile int ticket;
-    ArticlePicture(Main owner,String url,int index,String alt){
+    ArticlePicture(ReaderActivity owner,String url,int index,String alt,boolean publicArchive){
         super(owner);m=owner;path=url;session=m.hub.generation();
+        archive=publicArchive;
         caption="图 "+index+(alt.isEmpty()?"":" · "+alt);
         setPadding(0,m.dp(12),0,m.dp(12));
         photo=new ImageView(m);photo.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -75,6 +77,11 @@ final class ArticlePicture extends FrameLayout {
         return decoded;
     }
     private Bitmap decode(int limit) throws Exception{
+        if(archive)return load(m.hub,"public-archive:"+path,session,limit,()->{
+            if(!m.hub.prefs.getBoolean("images",true)||!m.hub.prefs.getBoolean("richText",true))
+                throw new IOException();
+            return WeeklyIndex.image(path);
+        });
         return load(m.hub,path,session,limit,()->m.hub.picture(path,session));
     }
     private static Bitmap decodeBytes(byte[] bytes,int limit) throws IOException{

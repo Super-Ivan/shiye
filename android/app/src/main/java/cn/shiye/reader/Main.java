@@ -21,12 +21,13 @@ public class Main extends ReaderActivity {
     ArrayList<JSONObject> items=new ArrayList<>();
     ReadingSections sections;
     ReadingPager pager;
-    Hub hub;
     int tab,section,version,source;
     String query="",sourceName="",cursor="",page="",selected="",cacheKey="";
     boolean searching,loading;
     ListView list;
     TextView note;
+    TextView historyLink;
+    PublicArchive.Site site;
     AlertDialog readingSettings,sessionDialog;
     final SharedPreferences.OnSharedPreferenceChangeListener sessionListener=(prefs,key)->{
         if("signedOut".equals(key)&&!isDestroyed()&&!isFinishing())checkSession();
@@ -94,6 +95,7 @@ public class Main extends ReaderActivity {
             tab=state.getInt("tab");section=state.getInt("section");
             groupView=state.getBoolean("groupView",false);sourceFilter=state.getString("sourceFilter","");
             source=state.getInt("source");sourceName=state.getString("name","");
+            site=PublicArchive.identify(state.getString("archiveHome",""));
             searching=state.getBoolean("searching");query=state.getString("q","");
             selected=state.getString("item","");
             if(!hub.paired()){
@@ -107,6 +109,7 @@ public class Main extends ReaderActivity {
         super.onSaveInstanceState(s);
         s.putBoolean("groupView",groupView);s.putString("sourceFilter",sourceFilter);
         s.putInt("tab",tab);s.putInt("section",section);s.putInt("source",source);s.putString("name",sourceName);
+        if(site!=null)s.putString("archiveHome",site.home);
         s.putBoolean("searching",searching);s.putString("q",query);s.putString("item",selected);
         s.putBoolean("checks","checks".equals(page));
         // 切到浏览器取码时进程可能被回收。仅保留合法地址及已确认的公开证书。
@@ -119,8 +122,20 @@ public class Main extends ReaderActivity {
             }
         }
     }
+    private long lastRouteCheck;
+    private void learnRoutes(){
+        long now=SystemClock.elapsedRealtime();
+        if(!hub.paired()||hub.routesDisabled()||hub.remoteActive()||
+                lastRouteCheck>0&&now-lastRouteCheck<60000)return;
+        lastRouteCheck=now;
+        Hub current=hub;
+        Hub.IO.execute(()->{
+            try{current.syncRoutes();}catch(Exception ignored){/* 外出时保留在家取得的配置。 */}
+        });
+    }
     @Override protected void onResume(){
         super.onResume();
+        learnRoutes();
         Shelf.foreground(hub);
     }
     @Override protected void onPause(){
@@ -165,6 +180,7 @@ public class Main extends ReaderActivity {
         if(key!=null&&key.matches("[a-f0-9]{32}")) detail(key);else home();
     }
     void reset(){
+        site=null;
         if(pager!=null)pager.remember();
         selected="";source=0;query="";searching=false;items.clear();savedIndex=savedTop=0;
     }
@@ -243,7 +259,9 @@ public class Main extends ReaderActivity {
         address.setSaveEnabled(false);
         address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
         address.setText(hub.server());panel.addView(address);gap(panel,10);
-        panel.addView(text("在手机浏览器访问上方地址，登录拾页，选择「配对手机」。配对码 10 分钟内有效。",15,MUTED,false));
+        panel.addView(text((Hub.DEFAULT.startsWith("https://127.0.0.1")?
+            "通用版请先填写家庭服务器地址或导入配置。":"家庭版已预填服务器地址。")+
+            "在家庭网络打开管理页，登录后选择「配对手机」。配对码 10 分钟内有效。",15,MUTED,false));
         gap(panel,20);
         EditText code=edit("8 位配对码");code.setInputType(InputType.TYPE_CLASS_NUMBER);
         code.setFilters(new InputFilter[]{new InputFilter.LengthFilter(8)});code.setLetterSpacing(.18f);
@@ -257,7 +275,7 @@ public class Main extends ReaderActivity {
             String target=address.getText().toString(),certificate=importedCertificate;
             profileAction.setEnabled(false);address.setEnabled(false);
             async(()->{hub.pair(target,s,certificate);return new JSONObject();},r->{
-                hideKeys(code);home();Shelf.refresh(this);
+                hideKeys(code);lastRouteCheck=0;learnRoutes();home();Shelf.refresh(this);
             },err->{connect.setEnabled(true);profileAction.setEnabled(true);address.setEnabled(certificate.isEmpty());
                 connect.setText("连接并开始阅读");result.setText(Hub.message(err));});
         });
@@ -274,12 +292,14 @@ public class Main extends ReaderActivity {
         if(XPage.config(this).getInt("xMode",0)!=3)
             panel.addView(action("直接浏览 X 推荐 · 无需配对",()->XPage.open(this)));
         panel.addView(action("X 打开方式",()->XPage.settings(this)));
-        panel.addView(text("换用其他自签名 NAS 时，从它的拾页网页下载配置文件。默认地址和系统信任的 HTTPS 地址可直接配对。",13,MUTED,false));
+        panel.addView(text("自签名服务器请向管理员取得连接配置和证书指纹。远程阅读地址不能用于配对。",13,MUTED,false));
+        panel.addView(action("帮助与关于",()->ReaderHelp.show(this)));
     }
     void hideKeys(View v){getSystemService(InputMethodManager.class).hideSoftInputFromWindow(v.getWindowToken(),0);}
 
     void showFeed(boolean restore){
         begin("feed");
+        historyLink=null;
         if(!restore){items.clear();cursor="";savedIndex=savedTop=0;sourceStatus=null;offline=false;}
         if(searching){
             LinearLayout bar=box(true);pad(bar,6,4);screen.addView(bar);
@@ -306,6 +326,14 @@ public class Main extends ReaderActivity {
             line(screen);
             note=text("",14,MUTED,false);pad(note,15,10);note.setGravity(Gravity.CENTER);
             note.setVisibility(View.GONE);screen.addView(note);
+            if(source>0&&!searching){
+                historyLink=action("",()->{});
+                historyLink.setBackground(round(MINT,12));
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(MATCH,WRAP);
+                lp.setMargins(dp(16),dp(8),dp(16),dp(4));
+                screen.addView(historyLink,lp);
+                showArchiveLink();
+            }
             list=new ListView(this);list.setDivider(null);list.setVerticalScrollBarEnabled(false);
             list.setCacheColorHint(Color.TRANSPARENT);
             cards=new Cards(items,filter());list.setAdapter(cards);
@@ -334,6 +362,7 @@ public class Main extends ReaderActivity {
         return new SimpleDateFormat(date.get(Calendar.YEAR)==year?pattern:"yyyy/MM/dd",Locale.CHINA).format(date.getTime());
     }
     static String stamp(long seconds){
+        if(seconds==0)return "日期不详";
         return dated(seconds,"MM/dd HH:mm");
     }
     String retryTime(JSONObject status){
@@ -366,6 +395,7 @@ public class Main extends ReaderActivity {
         if(loading)return;
         Shelf.syncVisible(hub,true);
         lastCheck=0;
+        if(hub.remoteActive()){load(false);return;}
         if(stateFilter()||source<0||personalColumn()){hint("正在刷新…",null);load(false);return;}
         if(!offline && sourceStatus!=null && sourceStatus.optInt("failures")>0 &&
                 sourceStatus.optLong("due")*1000L>System.currentTimeMillis()){
@@ -426,6 +456,10 @@ public class Main extends ReaderActivity {
             if(!more)checkCache(false);
         },err->{
             loading=false;
+            if(err instanceof Hub.Problem refused&&refused.status==403){
+                applyPage(new JSONObject(),false);
+                hint(Hub.message(err),()->load(false));return;
+            }
             if(group!=null&&err instanceof Hub.Problem p&&(p.status==410||p.status==412)){
                 hub.prefs.edit().remove(route).remove(route+".at").apply();
                 if(p.status==410){
@@ -457,10 +491,12 @@ public class Main extends ReaderActivity {
         cursor=obj.isNull("next")?"":obj.optString("next","");
         cards.more=!cursor.isEmpty();
         cards.notifyDataSetChanged();
+        showArchiveLink();
         if(!more)list.setSelection(0);
     }
 
     String when(long value){
+        if(value==0)return "日期不详";
         long age=(System.currentTimeMillis()/1000-value)/60;
         if(age<1)return "刚刚";
         if(age<60)return age+" 分钟前";
@@ -480,6 +516,21 @@ public class Main extends ReaderActivity {
         b.setContentDescription(x.optBoolean("starred")?"取消收藏":"收藏文章");
         b.setColorFilter(x.optBoolean("starred")?GREEN:MUTED);
         b.setOnClickListener(v->change(x,"starred",!x.optBoolean("starred")));
+    }
+
+    void showArchiveLink(){
+        if(historyLink==null)return;
+        boolean weekly=sourceName.contains("科技爱好者周刊")||sourceName.contains("阮一峰");
+        for(JSONObject x:items){
+            if(site!=null||weekly)break;
+            site=PublicArchive.identify(x.optString("url"));
+            weekly=!Original.weeklyEdition(x.optString("url")).isEmpty()||x.optString("title").contains("科技爱好者周刊");
+        }
+        historyLink.setVisibility(site!=null||weekly?View.VISIBLE:View.GONE);
+        historyLink.setText(site==null?"浏览往期周刊  ›":"浏览"+site.label+"往期  ›");
+        historyLink.setOnClickListener(v->{
+            if(site!=null)PublicArchive.open(this,site);else WeeklyArchive.open(this);
+        });
     }
 
     class Cards extends BaseAdapter {
@@ -637,9 +688,29 @@ public class Main extends ReaderActivity {
     ImageView detailStar;
     TextView typography;
     TextView readButton;
+    private void fitTelegramAction(TextView button){
+        int max=Math.round(button.getTextSize());
+        button.setMaxLines(1);
+        button.setMinHeight(dp(48));
+        pad(button,6,10);
+        if(max>dp(12))button.setAutoSizeTextTypeUniformWithConfiguration(
+                dp(12),max,1,android.util.TypedValue.COMPLEX_UNIT_PX);
+    }
     void updateTools(JSONObject article){
         star(detailStar,article);
         readButton.setText(article.optBoolean("read")?"标为未读":"标为已读");
+    }
+    private boolean openTelegram(String target){
+        for(String pkg:new String[]{"org.telegram.messenger","org.telegram.messenger.web","org.thunderdog.challegram"}){
+            try{
+                startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(target))
+                        .setPackage(pkg).addCategory(Intent.CATEGORY_BROWSABLE));
+                return true;
+            }catch(ActivityNotFoundException|SecurityException unavailable){
+                // 继续尝试官网版或 Telegram X，均不可用时保留网页入口。
+            }
+        }
+        return false;
     }
     boolean openVideoApp(String url){
         VideoLink target=VideoLink.parse(url);
@@ -674,7 +745,7 @@ public class Main extends ReaderActivity {
             if(!article.optBoolean("read"))change(article,"read",true);
         },e->{
             JSONObject cached=hub.cached("article."+key);
-            if(e instanceof Hub.Problem && ((Hub.Problem)e).status==404){
+            if(e instanceof Hub.Problem p&&(p.status==404||p.status==403)){
                 msg.setText(Hub.message(e));return;
             }
             if(cached.has("body")){
@@ -708,11 +779,19 @@ public class Main extends ReaderActivity {
         ScrollView scroll=new ScrollView(this);
         LinearLayout body=box(false);pad(body,22,18);scroll.addView(body);
         add(screen,scroll,MATCH,0,1);
-        String date=new SimpleDateFormat("yyyy/MM/dd  HH:mm",Locale.CHINA).format(new Date(x.optLong("published")*1000L));
+        String date=x.optLong("published")==0?"日期不详":new SimpleDateFormat("yyyy/MM/dd  HH:mm",Locale.CHINA).format(new Date(x.optLong("published")*1000L));
         body.addView(text((offline?"离线副本  ":"")+x.optString("source_name")+"    "+date,13,GREEN,true));
         gap(body,12);
         TextView headline=text(x.optString("title"),26,INK,true);
         headline.setTextIsSelectable(true);body.addView(headline);gap(body,20);
+        PublicArchive.Site author=PublicArchive.identify(x.optString("url"));
+        if(author!=null){
+            TextView archive=action("浏览"+author.label+"往期  ›",()->PublicArchive.open(this,author));
+            archive.setBackground(round(MINT,14));body.addView(archive);gap(body,16);
+        }else if(!Original.weeklyEdition(x.optString("url")).isEmpty()||x.optString("title").contains("科技爱好者周刊")){
+            TextView archive=action("浏览往期周刊  ›",()->WeeklyArchive.open(this));
+            archive.setBackground(round(MINT,14));body.addView(archive);gap(body,16);
+        }
         String copy=withoutHeading(x,"body");
         if(copy.trim().isEmpty()||copy.equals(x.optString("title")))copy="此订阅只提供标题，请打开原文查看。";
         final String raw=copy;
@@ -750,11 +829,20 @@ public class Main extends ReaderActivity {
         fill(tools,readButton);
         String url=x.optString("url");
         if(url.startsWith("https://")){
-            fill(tools,primary(x.optString("kind").equals("video")?"观看原视频 ↗":"打开原文 ↗",()->{
+            String telegram=TelegramLink.parse(url);
+            boolean video="video".equals(x.optString("kind"));
+            String title=telegram!=null?"在 Telegram 打开":video?"观看原视频 ↗":"打开原文 ↗";
+            TextView open=primary(title,()->{
+                if(telegram!=null&&openTelegram(telegram))return;
                 JSONObject layout=x.optJSONObject("layout");
-                if(!"video".equals(x.optString("kind"))||!openVideoApp(url))
+                if(!video||!openVideoApp(url))
                     Original.open(this,url,layout==null?"":layout.optString("http_original"));
-            }));
+            });
+            if(telegram!=null){
+                fitTelegramAction(readButton);
+                fitTelegramAction(open);
+                add(tools,open,0,WRAP,1.5f);
+            }else fill(tools,open);
         }
         screen.addView(tools);updateTools(x);
     }
@@ -803,8 +891,8 @@ public class Main extends ReaderActivity {
         addSource.setTextSize(14);pad(addSource,12,6);addSource.setMinHeight(dp(40));
         bar.addView(addSource);
         button(bar,R.drawable.ic_more,"阅读设置与桌面组件",()->new AlertDialog.Builder(this)
-            .setItems(new String[]{"阅读设置","添加桌面组件","重新加载订阅源"},(dialog,i)->{
-                if(i==0)settings();else if(i==1)pin();else sources();
+              .setItems(new String[]{"阅读设置","添加桌面组件","重新加载订阅源","帮助与关于"},(dialog,i)->{
+                  if(i==0)settings();else if(i==1)pin();else if(i==2)sources();else ReaderHelp.show(this);
             }).show());
         line(screen);
         ScrollView scroll=new ScrollView(this);
@@ -821,6 +909,21 @@ public class Main extends ReaderActivity {
         LinearLayout content=box(false);body.addView(content);
         TextView msg=text("正在获取订阅…",14,MUTED,false);pad(msg,0,14);body.addView(msg);
         async(()->hub.get("sources"),obj->{
+            if(Hub.remoteResult(obj)){
+                addSource.setVisibility(View.GONE);tools.setVisibility(View.GONE);
+                find.setVisibility(View.GONE);
+                msg.setText(hub.routeLabel()+" · 仅显示已授权的订阅，管理请连接家庭网络");
+                JSONArray visible=obj.getJSONArray("sources");
+                for(int i=0;i<visible.length();i++){
+                    JSONObject row=visible.getJSONObject(i);
+                    TextView entry=action(row.getString("name")+"  ·  "+row.optInt("count")+" 篇",()->{
+                        reset();source=row.optInt("id");sourceName=row.optString("name");tab=0;showFeed(false);
+                    });
+                    entry.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+                    content.addView(entry);line(content);
+                }
+                return;
+            }
             SourceGroups groups=new SourceGroups(this,obj);
             Shelf.syncVisible(hub,true);
             create.setOnClickListener(v->groups.edit(""));
@@ -900,7 +1003,7 @@ public class Main extends ReaderActivity {
         });
         desc.setOnClickListener(v->{
             if(!toggle.isChecked()){toast("请先启用此订阅");return;}
-            reset();source=x.optInt("id");sourceName=name;tab=0;showFeed(false);
+            reset();source=x.optInt("id");sourceName=name;site=PublicArchive.identify(x.optString("value"));tab=0;showFeed(false);
         });
         body.addView(row);line(body);
     }
@@ -1059,7 +1162,7 @@ public class Main extends ReaderActivity {
                 .setMultiChoiceItems(new String[]{"从原站加载配图"},options,(d,i,on)->hub.prefs.edit().putBoolean("images",on).apply())
                 .setPositiveButton("完成",null)
                 .setNeutralButton("退出或更换服务器",(dialog,n)->sessionDialog=new AlertDialog.Builder(this).setTitle("退出并清除本机缓存？")
-                    .setMessage("服务器上的订阅、收藏和阅读进度会保留。X 登录单独管理，请在 X 页面「更多」中清除。")
+                    .setMessage("服务器保留订阅、已读和收藏。本机会清除配对、远程凭据、缓存和正文阅读位置。X 登录需在 X 页面「更多」中单独清除。")
                     .setNegativeButton("取消",null).setPositiveButton("退出",(d,k)->async(()->hub.call("session","DELETE",null),
                         r->forget(),e->sessionDialog=new AlertDialog.Builder(this).setTitle("无法从服务器退出")
                             .setMessage("只清除本机数据后可更换服务器，旧服务器上的设备授权仍有效。")
@@ -1088,6 +1191,21 @@ public class Main extends ReaderActivity {
         gap(body,5);body.addView(text(hub.server(),14,MUTED,false));gap(body,12);
         TextView retry=action("重新检查",this::checks);
         retry.setEnabled(false);body.addView(retry);line(body);gap(body,16);
+        body.addView(text("自动切换网络",18,INK,true));gap(body,6);
+        body.addView(text(hub.routesDisabled()?"已设为仅使用家庭内网。":hub.routesEnabled()?
+            "优先家庭内网，其次 IPv6 直连，最后尝试已配置的备用通道。外网仅显示授权内容。":
+            "当前仅使用家庭内网。管理员授权后，在家打开拾页即可自动同步。",14,MUTED,false));
+        TextView sync=action(hub.routesDisabled()?"恢复自动切换":"从家庭网络同步授权",()->{});
+        sync.setOnClickListener(v->{
+            sync.setEnabled(false);
+            if(hub.routesDisabled())hub.enableRoutes();
+            async(()->{hub.syncRoutes();return new JSONObject();},ok->{
+                toast(hub.routesEnabled()?"已同步远程阅读权限":"此设备尚无远程授权");checks();
+            },e->{toast("请连接家庭网络后同步");checks();});
+        });
+        body.addView(sync);
+        if(hub.routesEnabled())body.addView(action("仅使用家庭内网",()->{hub.disableRoutes();checks();}));
+        line(body);gap(body,16);
         int[] ids=AppWidgetManager.getInstance(this).getAppWidgetIds(new ComponentName(this,Shelf.class));
         body.addView(text("桌面组件   "+ids.length+" 个",18,INK,true));gap(body,8);
         if(ids.length==0){
@@ -1142,7 +1260,7 @@ public class Main extends ReaderActivity {
         }catch(RuntimeException|LinkageError ignored){}
         body.addView(text(provider,14,MUTED,false));
         async(()->hub.get("session"),result->{
-            result.getString("id");connection.setText("已连接 · 配对有效");connection.setTextColor(GREEN);
+            result.getString("id");connection.setText("已连接 · "+hub.routeLabel());connection.setTextColor(GREEN);
             retry.setEnabled(true);
         },e->{connection.setText(Hub.message(e));connection.setTextColor(RED);retry.setEnabled(true);});
     }

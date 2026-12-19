@@ -36,6 +36,7 @@ def forward(headers,raw):
 
 def application(host,peer,submit=forward,*,lan=False):
     app=Flask(__name__,static_folder=None)
+    multi=lan and wire.policy_lan(os.environ)
     peer=ipaddress.ip_network(peer)
     if not peer.is_private or (not lan and peer.num_addresses!=1):
         raise ValueError('private peer required')
@@ -81,7 +82,8 @@ def application(host,peer,submit=forward,*,lan=False):
             if not re.fullmatch(pattern,value):
                 return {'error':'unauthorized'},401
             headers[key]=value
-        if lan and headers['X-Agent-Id']!='hermes':
+        if lan and headers['X-Agent-Id']!='hermes' and not (
+                multi and wire.LAN_ID.fullmatch(headers['X-Agent-Id'])):
             return {'error':'unauthorized'},401
         return submit(headers,request.get_data())
     return app

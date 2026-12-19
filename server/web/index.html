@@ -9,7 +9,7 @@
 <label class="keep"><input id="remember" type="checkbox" checked>记住这台设备</label>
 <small>个人设备保留 90 天，经常使用自动续期。共用设备请取消勾选。</small>
 <button class="primary">进入信息中心</button>
-<details><summary>忘记管理口令？</summary><p>未修改过可用「查看拾页密码.cmd」。改过后不能查看原文，管理员可在 Hub 容器终端用 <code>python manage.py reset-admin</code> 重置。</p></details>
+<details><summary>忘记管理口令？</summary><p>请联系这台 Hub 的管理员重置口令。手机配对码只能用于连接 App，不能登录管理页。</p></details>
 </form>
 <p id="error" role="alert"></p>
 <section hidden id="desk">
@@ -41,13 +41,13 @@
 </form>
 <p id="sourceMessage" role="status"></p><div id="sourceRows"></div></details>
 <details id="devices"><summary>管理已配对设备</summary>
-<p>在手机的「订阅源 → 阅读设置」核对设备编号。撤销后该设备不能再同步，已下载的离线内容仍可能保留。</p>
+<p>在手机的「订阅源 → 更多 → 阅读设置」核对设备编号。撤销设备授权会停止内网和远程同步，无法抹除手机上已有的离线内容。</p>
 <div id="devicesList"></div><button id="reloadDevices">刷新设备</button></details>
 <details id="connection"><summary>连接其他自签名服务器</summary>
-<p>本机默认地址可直接配对。迁移到另一台自签名 NAS 时，请从新服务器登录此页，下载地址和公开证书。拾页配对页选「导入服务器配置」，通过 NAS 终端核对证书指纹后再配对。文件不含配对码。</p>
+<p>家庭预配置版请先核对预填地址。通用版请填写 Hub 的 HTTPS 地址和端口。使用自签名证书且手机尚未信任时，请从这台服务器下载配置，在拾页配对页选「导入服务器配置」，通过独立渠道核对证书指纹后再配对。文件不含配对码。</p>
 <button id="exportServer">下载服务器配置</button><p id="fingerprint"></p></details>
 <details id="downloads"><summary>下载安装包</summary>
-<p>已有拾页可直接覆盖安装。飞牛 FPK 仅限本地调试，请遵循系统签名要求。Docker 版和 FPK 任选其一。家中 NAS 已运行 Docker 版。</p>
+<p>手机安装请选择拾页 APK。先核对版本号和 SHA-256，确认与可信发布记录一致。已有正式版请用相同签名的新版覆盖安装。FeedBridge 供服务器使用，Docker 版和 FPK 任选其一。未签名 FPK 仅限本地调试。</p>
 <div id="files"></div></details>
 <details id="notes"><summary>从 FeedBridge 导入笔记</summary>
 <p>仅选择自己手动导出的 RSS 文件。预览会把文件发送到本机 Hub，确认后所有配对设备都能在「知识」中阅读。不会出现在桌面组件，也不会发送给电台。</p>
@@ -58,6 +58,17 @@
 <label hidden id="replaceBox"><input id="replaceNotes" type="checkbox">用本批替换整个来源，撤下未包含的旧笔记。分批导入请勿勾选。</label>
 <p id="impact" role="status"></p>
 <button hidden id="confirmNotes" class="primary">确认导入</button>
+</details>
+<details id="adminHelp"><summary>使用帮助</summary>
+<p><strong>配对和撤权</strong></p>
+<p>手机连上家庭网络后，点「配对手机」，将 8 位配对码输入 App。配对码 10 分钟内只能用一次。丢失手机或离线退出后，请按设备编号撤销旧授权。</p>
+<p><strong>远程阅读</strong></p>
+<p>默认关闭。服务器启用手机入口后，可在「管理已配对设备」选择允许远程阅读的订阅。保存后在家打开 App 同步。只关闭远程阅读会保留内网配对。遇到证书错误，请先核对域名和证书。</p>
+<p><strong>备份和恢复</strong></p>
+<p>升级或迁移前请管理员生成数据库快照，把配置和证书另存到受限目录。先在隔离副本中确认订阅、正文、已读和收藏。正式恢复前暂停写入，再备份当前数据，避免覆盖新内容。</p>
+<p><strong>接入 Agent</strong></p>
+<p>公开文章优先用 RSS 或 Atom，在「管理订阅源」添加公开 HTTPS 地址。不要把私人报告或含密钥的链接公开。</p>
+<p>私人日报需要签收时，管理员可给每个发送者分配独立身份和任务。例如让示例助手 bookbot 只投递 daily 书讯。发送工具自动签名、核对回执，网络中断可按原批次重试。签收仅表示 Hub 已收件。请勿在网页粘贴密钥。</p>
 </details>
 <form id="search"><select id="source" aria-label="订阅源"></select><input id="query" type="search" placeholder="搜索标题或正文" maxlength="100" aria-label="搜索"><button>查找</button></form>
 <div id="readingFilters" role="group" aria-label="阅读状态">

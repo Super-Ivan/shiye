@@ -1,0 +1,154 @@
+"""Hub 的独立手机 TLS 监听口。仅由 Gunicorn 的实际套接字决定入口。"""
+from collections import deque
+import ipaddress
+import os
+import re
+import threading
+import time
+from urllib.parse import parse_qsl
+
+from werkzeug.wrappers import Response
+
+
+PER_MINUTE = 360  # 单进程共用上限，不相信代理提供的来源地址。
+_LABEL = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+_ORIGIN = re.compile(rf'https://((?:{_LABEL}\.)+[a-z]{{2,63}})(?::([1-9][0-9]{{0,4}}))?')
+_ITEM = r'/api/v1/items/[a-f0-9]{32}'
+_ROUTES = {
+    'GET': re.compile(rf'/api/v1/(?:session|sources|items|widget/highlights)|{_ITEM}(?:/images/[1-9][0-9]{{0,9}}/(?:0|[1-9][0-9]{{0,3}}))?'),
+    'PATCH': re.compile(_ITEM + '/state'),
+    'POST': re.compile('/api/v1/cache/check'),
+}
+_DENIED = {
+    'HTTP_COOKIE', 'HTTP_ORIGIN', 'HTTP_REFERER', 'HTTP_TRANSFER_ENCODING', 'HTTP_CONTENT_ENCODING',
+    'HTTP_UPGRADE', 'HTTP_PROXY_AUTHORIZATION', 'HTTP_X_ORIGINAL_URL', 'HTTP_X_REWRITE_URL',
+    'HTTP_X_HTTP_METHOD_OVERRIDE', 'HTTP_X_HTTP_METHOD', 'HTTP_X_METHOD_OVERRIDE',
+    'HTTP_X_FORWARDED_AUTHORIZATION', 'HTTP_X_ORIGINAL_AUTHORIZATION',
+}
+_SECURE = [('Cache-Control','no-store'), ('X-Content-Type-Options','nosniff'),
+           ('Referrer-Policy','no-referrer'), ('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'")]
+
+
+def origins():
+    """只允许完整 HTTPS 域名，默认端口省略，备用入口不得单独开启。"""
+    direct = os.getenv('HUB_MOBILE_DIRECT','')
+    backup = os.getenv('HUB_MOBILE_BACKUP','')
+    if backup and (not direct or backup == direct):
+        raise ValueError('invalid mobile backup')
+    for value in (direct, backup):
+        if not value:
+            continue
+        match = _ORIGIN.fullmatch(value)
+        if (not match or len(match[1])>253 or match[2]=='443'
+                or (match[2] and int(match[2])>65535)):
+            raise ValueError('invalid mobile origin')
+    return direct, backup
+
+
+def _query(path, raw):
+    if not raw:
+        return True
+    if len(raw)>2048 or not raw.isascii() or re.search(r'%(?![0-9a-fA-F]{2})|[\x00-\x20#\x7f]',raw):
+        return False
+    try:
+        pairs = parse_qsl(raw, keep_blank_values=True, strict_parsing=True, errors='strict', max_num_fields=6)
+    except ValueError:
+        return False
+    args = dict(pairs)
+    if len(pairs)!=len(args) or any(not v or re.search(r'[\x00-\x1f\x7f]',v) for v in args.values()):
+        return False
+    if 'limit' in args and not re.fullmatch('[1-9][0-9]?',args['limit']):
+        return False
+    if path=='/api/v1/widget/highlights':
+        mode = args.get('mode','picks')
+        return (args.keys()<={'mode','limit','group_id'} and int(args.get('limit',5))<=30
+                and mode in ('latest','picks','group') and (mode=='group')==('group_id' in args)
+                and ('group_id' not in args or re.fullmatch('[a-f0-9]{32}',args['group_id'])))
+    if path!='/api/v1/items':
+        return False
+    return (args.keys()<={'filter','source','group','q','limit','cursor'}
+            and args.get('filter','all') in ('all','following','video','knowledge','hot','unread','starred')
+            and int(args.get('limit',30))<=60 and len(args.get('group',''))<=30 and len(args.get('q',''))<=100
+            and ('source' not in args or re.fullmatch(r'[1-9][0-9]{0,17}',args['source']))
+            and ('cursor' not in args or re.fullmatch(r'[0-9]{1,18}\.-?[0-9]{1,18}\.[0-9]{1,18}',args['cursor'])))
+
+
+def _error(code):
+    return Response('{"error":"mobile_denied"}', status=code, headers=_SECURE, mimetype='application/json')
+
+
+def wrap(app):
+    allowed = {}
+    for key,origin in zip(('DIRECT','BACKUP'),origins()):
+        if origin:
+            peer=ipaddress.IPv4Address(os.getenv('HUB_MOBILE_'+key+'_PEER','127.0.0.1'))
+            if not any(peer in ipaddress.ip_network(net) for net in
+                       ('127.0.0.1/32','10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')):
+                raise ValueError('invalid mobile proxy peer')
+            allowed[origin[8:]]=(origin,str(peer))
+    recent = deque()
+    lock = threading.Lock()
+
+    def gateway(env, start):
+        env.pop('shiye.mobile',None)
+        env.pop('shiye.origin',None)
+        sock = env.get('gunicorn.socket')
+        if sock is None and not allowed:
+            # 保留未启用远程监听的 Flask 本机测试入口。
+            return app(env,start)
+        try:
+            port = sock.getsockname()[1]
+        except (AttributeError, OSError, TypeError, IndexError):
+            return _error(403)(env,start)
+        if port==8443:
+            return app(env,start)
+        origin,peer = allowed.get(env.get('HTTP_HOST'),(None,None))
+        if port!=8444 or not origin or env.get('wsgi.url_scheme')!='https':
+            return _error(403)(env,start)
+        try:
+            if sock.getpeername()[0]!=peer:
+                return _error(403)(env,start)
+        except (AttributeError,OSError,TypeError,IndexError):
+            return _error(403)(env,start)
+        with lock:
+            tick = time.monotonic()
+            while recent and recent[0]<=tick-60:
+                recent.popleft()
+            if len(recent)>=PER_MINUTE:
+                return _error(429)(env,start)
+            recent.append(tick)
+        method, path = env.get('REQUEST_METHOD'), env.get('PATH_INFO','')
+        query = env.get('QUERY_STRING','')
+        target = path + ('?' + query if query else '')
+        if (method not in _ROUTES or not _ROUTES[method].fullmatch(path)
+                or env.get('SCRIPT_NAME') or env.get('RAW_URI')!=target or not _DENIED.isdisjoint(env)):
+            return _error(403)(env,start)
+        if not _query(path,query):
+            return _error(400)(env,start)
+        if not re.fullmatch(r'Bearer [A-Za-z0-9._~-]{1,256}',env.get('HTTP_AUTHORIZATION','')):
+            return _error(401)(env,start)
+        length = env.get('CONTENT_LENGTH') or '0'
+        if not re.fullmatch(r'[0-9]{1,4}',length) or int(length)>8192:
+            return _error(413)(env,start)
+        if method=='GET':
+            if int(length):
+                return _error(400)(env,start)
+        elif not int(length) or not re.fullmatch(r'application/json(?:;\s*charset=utf-8)?',
+                                                 env.get('CONTENT_TYPE',''), re.I):
+            return _error(415)(env,start)
+        for key in list(env):
+            if key.startswith('HTTP_') and key not in ('HTTP_HOST','HTTP_AUTHORIZATION'):
+                del env[key]
+        env['shiye.mobile'] = True
+        env['shiye.origin'] = origin
+
+        response = Response.from_app(app,env)
+        if 300<=response.status_code<400:
+            response.close()
+            return _error(502)(env,start)
+        for key in list(response.headers.keys()):
+            if key.lower() not in ('content-type','content-length','retry-after'):
+                response.headers.pop(key,None)
+        response.headers.extend(_SECURE)
+        return response(env,start)
+    return gateway

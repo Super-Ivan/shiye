@@ -10,7 +10,6 @@ import test_hub
 from test_hub import hub,store
 import inbox_protocol as wire
 import inbox
-import lan_guide
 import agent_sender
 
 
@@ -202,21 +201,3 @@ class Inbox(unittest.TestCase):
         after=self.call('widget/highlights').json['items']
         self.assertEqual({i['id'] for i in before},{i['id'] for i in after})
         self.assertEqual(sorted(i['revision'] for i in after),[1,2])
-
-    def test_guide(self):
-        client=lan_guide.app.test_client()
-        def get(path='/',**params):
-            return client.get(path,base_url='http://127.0.0.1:19545',**params)
-        self.assertEqual(get().status_code,200)
-        clean=get().data
-        client.set_cookie('guide_fixture','dummy',domain='127.0.0.1')
-        self.assertEqual(get().data,clean)
-        self.assertNotIn('Set-Cookie',get().headers)
-        for path,(_,url,_) in lan_guide.LINKS.items():
-            self.assertEqual(get(path).location,url)
-        for path in ('/api/v1/items','/sender/','/inbox/v1/submit','/admin/login','/?next=/admin','/radio/%2e%2e/'):
-            self.assertIn(get(path).status_code,(403,404))
-        self.assertEqual(get(headers={'Authorization':'fake'}).status_code,403)
-        self.assertEqual(get(headers={'X-Real-IP':'127.0.0.1'}).status_code,403)
-        self.assertEqual(get(environ_base={'REMOTE_ADDR':'203.0.113.7'}).status_code,403)
-

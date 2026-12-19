@@ -10,13 +10,18 @@ import org.json.*;
 
 /** 图文和普通文本都以正文字数定位，图片不计入阅读位置。 */
 final class RichArticle extends LinearLayout {
-    final Main m;
+    final ReaderActivity m;
+    private final boolean archive;
     final JSONObject item;
     final ScrollView scroll;
     final String raw;
     final JSONArray parts;
     RichArticle(Main owner,JSONObject data,ScrollView scroller,String text){
+        this(owner,data,scroller,text,false);
+    }
+    RichArticle(ReaderActivity owner,JSONObject data,ScrollView scroller,String text,boolean publicArchive){
         super(owner);m=owner;item=data;scroll=scroller;raw=text;setOrientation(VERTICAL);
+        archive=publicArchive;
         JSONObject layout=data.optJSONObject("layout");
         parts=layout==null?null:layout.optJSONArray("parts");
     }
@@ -39,8 +44,8 @@ final class RichArticle extends LinearLayout {
         boolean images=m.hub.prefs.getBoolean("images",true);
         boolean inline=false;
         if(rich)for(int i=0;i<parts.length();i++)if(parts.optJSONObject(i)!=null&&parts.optJSONObject(i).has("image"))inline=true;
-        if(!inline&&images&&!item.optString("image").isEmpty()&&(!hasLayout()||rich)){
-            m.add(this,m.picture(item,1000),-1,m.dp(188),0);m.gap(this,16);
+        if(!archive&&m instanceof Main reader&&!inline&&images&&!item.optString("image").isEmpty()&&(!hasLayout()||rich)){
+            m.add(this,reader.picture(item,1000),-1,m.dp(188),0);m.gap(this,16);
         }
         if(!rich){
             TextView t=m.text("",18,Main.INK,false);
@@ -53,8 +58,8 @@ final class RichArticle extends LinearLayout {
             if(part.has("image")){
                 if(!images)continue;
                 paragraph(out);
-                String path="items/"+item.optString("id")+"/images/"+item.optInt("revision")+"/"+part.optInt("image");
-                addView(new ArticlePicture(m,path,++count,part.optString("alt")),new LayoutParams(-1,-2));
+                String path=archive?part.optString("src"):"items/"+item.optString("id")+"/images/"+item.optInt("revision")+"/"+part.optInt("image");
+                addView(new ArticlePicture(m,path,++count,part.optString("alt"),archive),new LayoutParams(-1,-2));
                 continue;
             }
             String value=part.optString("text");if(value.isEmpty())continue;

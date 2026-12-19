@@ -9,16 +9,34 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def config(envfile, compose='compose.yaml'):
+def config(envfile, compose='compose.yaml', *overlays):
     env = {k:v for k,v in os.environ.items()
-           if not k.startswith(('GUIDE_', 'HUB_', 'COMPOSE_', 'RADIO_', 'BRIDGE_', 'HERMES_', 'MODE', 'INBOX_'))}
+           if not k.startswith(('GUIDE_', 'HUB_', 'COMPOSE_', 'RADIO_', 'BRIDGE_', 'HERMES_', 'LAN_AGENT_', 'MODE', 'INBOX_'))}
     output = subprocess.check_output(
-        ['docker','compose','--env-file',str(envfile),'-f',compose,'config','--format','json'],
+        ['docker','compose','--env-file',str(envfile),'-f',compose,
+         *(arg for file in overlays for arg in ('-f',file)), 'config','--format','json'],
         cwd=ROOT,env=env)
     return json.loads(output)['services']
 
 
 class Compose(unittest.TestCase):
+    def test_mobile_opt_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = Path(tmp) / 'fixture.env'
+            env.write_text('HUB_BIND=10.47.0.9\nHUB_MOBILE_DIRECT=https://read.example.org:19093\n'
+                           'HUB_MOBILE_DIRECT_PEER=10.47.0.1\n', encoding='utf-8')
+            base = config(env)['hub']
+            self.assertEqual([p['target'] for p in base['ports']], [8443])
+            self.assertNotIn('HUB_MOBILE_DIRECT', base['environment'])
+            hub = config(env,'compose.yaml','compose.mobile.yaml')['hub']
+            self.assertEqual({(p['host_ip'],str(p['published']),p['target']) for p in hub['ports']},
+                             {('10.47.0.9','18443',8443),('10.47.0.9','18444',8444)})
+            self.assertEqual(hub['environment']['HUB_MOBILE_DIRECT_PEER'],'10.47.0.1')
+            self.assertEqual(hub['environment']['HUB_MOBILE_BACKUP'],'')
+            self.assertEqual(hub['command'].count('--bind'),2)
+            self.assertEqual(hub['command'][hub['command'].index('--workers')+1],'1')
+            self.assertEqual(hub['volumes'],base['volumes'])
+
     def test_defaults(self):
         services = config(ROOT / '.env.example')
         self.assertEqual(set(services),{'hub','routes'})
@@ -30,11 +48,16 @@ class Compose(unittest.TestCase):
         path='server/hermes.compose.yaml'
         safe=config(ROOT/'server/hermes.env.example',path)
         self.assertEqual(safe['edge']['ports'][0]['host_ip'],'127.0.0.1')
+        for service in ('edge','writer'):
+            self.assertEqual(safe[service]['environment']['LAN_AGENT_MODE'],'hermes')
         with tempfile.TemporaryDirectory() as td:
             f=Path(td)/'hermes.local.env'
-            f.write_text('HERMES_BIND=10.47.0.20\nHERMES_NETWORK=10.47.0.0/24\nHERMES_PORT=27546\n',encoding='ascii')
+            f.write_text('HERMES_BIND=10.47.0.20\nHERMES_NETWORK=10.47.0.0/24\nHERMES_PORT=27546\nLAN_AGENT_MODE=policy\n',encoding='ascii')
             configured=config(f,path)
         writer,edge=configured['writer'],configured['edge']
+        self.assertEqual(writer['environment']['HERMES_ONLY'],'1')
+        for service in (edge,writer):
+            self.assertEqual(service['environment']['LAN_AGENT_MODE'],'policy')
         self.assertEqual(writer['network_mode'],'none')
         self.assertNotIn('ports',writer)
         self.assertEqual(writer['environment']['INBOX_STORAGE'],'fixture')
@@ -51,21 +74,15 @@ class Compose(unittest.TestCase):
                          'HUB_TLS_DIR=./fixture-tls\nHUB_PORT=27443\nGUIDE_PORT=27545\n'
                          'RADIO_PORT=27080\nBRIDGE_PORT=27481\n',encoding='ascii')
             services = config(f)
-            solo = config(f,'server/guide.compose.yaml')['web']
-        hub,guide=services['hub'],services['guide']
-        self.assertEqual(guide['environment'],solo['environment'])
-        self.assertEqual(guide['ports'],solo['ports'])
-        for s,key in [(hub,'HUB_PORT'),(guide,'GUIDE_PORT')]:
-            self.assertEqual(s['ports'][0]['host_ip'],guide['environment']['GUIDE_HOST'])
-            self.assertEqual(str(s['ports'][0]['published']),guide['environment'][key])
-        self.assertEqual(hub['environment']['HUB_NETWORK'],guide['environment']['GUIDE_NETWORK'])
-        self.assertEqual(guide['environment']['RADIO_PORT'],'27080')
-        self.assertEqual(guide['environment']['BRIDGE_PORT'],'27481')
+        self.assertEqual(set(services),{'hub','routes'})
+        hub=services['hub']
+        self.assertEqual(hub['ports'][0]['host_ip'],'10.47.0.20')
+        self.assertEqual(str(hub['ports'][0]['published']),'27443')
+        self.assertEqual(hub['environment']['HUB_NETWORK'],'10.47.0.0/24')
+        self.assertEqual(hub['image'],'shiye/reader-hub:live-0.13.0')
         tls=next(v for v in hub['volumes'] if v['target']=='/tls')
         self.assertTrue(tls['read_only'])
         self.assertEqual(Path(tls['source']).name,'fixture-tls')
-        self.assertEqual([v['target'] for v in guide['volumes']],['/app/lan_guide.py'])
-        self.assertTrue(guide['volumes'][0]['read_only'])
 
 
 if __name__=='__main__':

@@ -1,0 +1,11 @@
+# 可选覆盖文件。仅在反代身份、TLS、独立域名和回退方案均验证后显式加载。
+services:
+  hub:
+    ports:
+      - "${HUB_BIND:-127.0.0.1}:${HUB_MOBILE_PORT:-18444}:8444"
+    environment:
+      HUB_MOBILE_DIRECT: "${HUB_MOBILE_DIRECT:?Set the HTTPS mobile origin}"
+      HUB_MOBILE_DIRECT_PEER: "${HUB_MOBILE_DIRECT_PEER:?Set the trusted proxy IPv4}"
+      HUB_MOBILE_BACKUP: "${HUB_MOBILE_BACKUP:-}"
+      HUB_MOBILE_BACKUP_PEER: "${HUB_MOBILE_BACKUP_PEER:-127.0.0.1}"
+    command: ["gunicorn","--no-control-socket","--workers","1","--threads","6","--timeout","60","--forwarded-allow-ips=","--bind","0.0.0.0:8443","--bind","0.0.0.0:8444","--certfile","/tls/hub.crt","--keyfile","/tls/hub.key","hub:app"]

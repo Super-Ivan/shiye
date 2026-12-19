@@ -58,14 +58,16 @@ def body(item):
     return '\n\n'.join(p for p in parts if p)
 
 
-def receive(data,task,published):
+def receive(data,task,published,*,lan_agent=False):
     report=wire.receipt_id(data)
     digest=wire.digest(wire.encode(data))
-    url='local:agent:'+data['agent_id']+':'+data['task_id']
+    # 同名的其他接收通道不能借助新 LAN 授权改写已有文章或取回其回执。
+    url=('local:agent:lan:' if lan_agent else 'local:agent:')+data['agent_id']+':'+data['task_id']
     with store.db(True) as c:
-        prior=c.execute('SELECT digest,receipt FROM inbox_reports WHERE id=?',(report,)).fetchone()
+        prior=c.execute('''SELECT r.digest,r.receipt,s.url FROM inbox_reports r
+                           JOIN sources s ON s.id=r.source WHERE r.id=?''',(report,)).fetchone()
         if prior:
-            if prior['digest']!=digest:
+            if prior['digest']!=digest or prior['url']!=url:
                 raise Conflict('batch_conflict')
             return json.loads(prior['receipt']),200
         source=c.execute('SELECT * FROM sources WHERE url=?',(url,)).fetchone()
@@ -197,10 +199,16 @@ def application(policy,host,*,unix=False):
         if data['agent_id']!=agent or not task:
             return {'error':'forbidden'},403
         if os.getenv('HERMES_ONLY')=='1':
-            if agent!='hermes' or data['task_id'] not in ('topics','ai-projects'):
+            if agent=='hermes':
+                if data['task_id'] not in wire.LAN_TASKS:
+                    return {'error':'forbidden'},403
+            elif not (wire.policy_lan(os.environ) and entry.get('lan') is True
+                      and wire.LAN_ID.fullmatch(agent) and wire.LAN_ID.fullmatch(data['task_id'])):
                 return {'error':'forbidden'},403
             task=dict(task,widget=False,mail=False)
-        result,status=receive(data,task,published)
+        elif entry.get('lan') is True:
+            return {'error':'forbidden'},403
+        result,status=receive(data,task,published,lan_agent=agent!='hermes' and entry.get('lan') is True)
         result['proof']=wire.sign_receipt(entry['key'],result)
         return result,status
     return app
@@ -229,6 +237,8 @@ def check_writer_data(directory):
 
 def writer():
     """仅由无网络的 Unix socket 容器调用。每次请求重读策略，支持独立停用。"""
+    if wire.policy_lan(os.environ) and os.getenv('HERMES_ONLY')!='1':
+        raise RuntimeError('LAN policy requires an isolated LAN writer')
     path=Path('/policy/agents.json')
     configuration(path)
     check_writer_data(store.DATA)

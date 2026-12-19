@@ -13,12 +13,15 @@ import base64
 import re
 from pathlib import Path
 from functools import lru_cache
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 
-from flask import Flask, g, request, send_from_directory
+from flask import Flask, abort, g, request, send_from_directory
 from werkzeug.exceptions import HTTPException
 
 import feeds
+import mobile_access
+import mobile_gateway
 import rss_media
 import manual as notes
 import snapshots
@@ -28,6 +31,7 @@ from manage import make_code
 from store import db, init, ingest, now, query, expose, FIELDS, JOIN
 
 app = Flask(__name__,static_folder=None)
+app.wsgi_app=mobile_gateway.wrap(app.wsgi_app)
 admins={}
 browser_seed=secrets.token_bytes(32)
 attempts={}
@@ -171,6 +175,16 @@ def payload():
 
 @app.before_request
 def auth():
+    if request.environ.get('shiye.mobile'):
+        if request.endpoint not in ('index','detail','article_image','session_info','sources','widget','state','check_cache'):
+            return {'error':'denied'},403
+        with db() as c:
+            grant=mobile_access.authenticate(c,request.environ['shiye.origin'],request.headers.get('Authorization',''))
+            if not grant:
+                return {'error':'unauthorized'},401
+            g.key=grant['device']
+            g.mobile=mobile_access.selection(c,grant)
+        return
     if any(k.lower() in ('forwarded','x-real-ip','cf-connecting-ip') or k.lower().startswith('x-forwarded-')
            for k in request.headers.keys()):
         return {'error':'proxy_not_configured'},403
@@ -432,7 +446,14 @@ def devices():
     with db() as c:
         rows=c.execute("""SELECT d.key,d.created,coalesce(n.name,'') name FROM devices d
             LEFT JOIN device_names n ON n.key=d.key ORDER BY d.created DESC,d.key""")
-        return {'devices':[dict(id=device_id(r['key']),created=r['created'],name=r['name']) for r in rows]}
+        result={'devices':[dict(id=device_id(r['key']),created=r['created'],name=r['name']) for r in rows]}
+        direct,backup=mobile_gateway.origins()
+        if direct:
+            result['remote']=dict(direct=direct,backup=backup,
+                sources=[dict(id=k,name=v['name']) for k,v in mobile_access.eligible(c).items()],
+                grants={device_id(row['device']):mobile_access.selection(c,row)
+                        for row in c.execute('SELECT * FROM mobile_grants')})
+        return result
 
 
 @app.post('/admin/devices/<identifier>')
@@ -444,6 +465,8 @@ def edit_device(identifier):
             return {'error':'missing'},404
         if set(data)=={'revoke'} and data['revoke'] is True:
             c.execute('DELETE FROM devices WHERE key=?',(keys[0],))
+        elif set(data)=={'mobile_sources'}:
+            mobile_access.authorize(c,keys[0],data['mobile_sources'])
         elif set(data)=={'name'} and isinstance(data['name'],str) and 0<len(data['name'].strip())<=32:
             c.execute('INSERT OR REPLACE INTO device_names VALUES(?,?)',(keys[0],data['name'].strip()))
         else:
@@ -454,6 +477,15 @@ def edit_device(identifier):
 @app.get('/api/v1/session')
 def session_info():
     return {'id':device_id(g.key)}
+
+
+@app.get('/api/v1/mobile-config')
+def mobile_config():
+    # 只向家庭入口已配对的设备下发凭据，管理会话和外网入口均不能换取。
+    if not mobile_gateway.origins()[0]:
+        return {'enabled':False}
+    with db(True) as c:
+        return mobile_access.config(c,g.key,request.headers['Authorization'][7:])
 
 
 @app.get('/health')
@@ -519,9 +551,30 @@ def register_labels(c,*labels):
     c.executemany('INSERT OR IGNORE INTO source_groups VALUES(?)',[(name,) for name in labels if name])
 
 
+@contextmanager
+def reading_db():
+    # 设备和来源在请求期间可能被撤销或换址。用读取正文的同一快照重新确认。
+    with db() as c:
+        if 'mobile' in g:
+            grant=mobile_access.authenticate(c,request.environ['shiye.origin'],request.headers.get('Authorization',''))
+            if not grant:
+                abort(401)
+            g.mobile=mobile_access.selection(c,grant)
+        yield c
+
+
 @app.get('/api/v1/sources')
 def sources():
-    with db() as c:
+    with reading_db() as c:
+        if 'mobile' in g:
+            rows=c.execute("""SELECT s.id,s.name,s.category,s.enabled,s.last_success,
+                coalesce(o.label,'') label,count(i.seq) count FROM sources s
+                LEFT JOIN source_options o ON o.id=s.id LEFT JOIN items i ON s.id=i.source AND i.active
+                WHERE s.id IN ("""+','.join('?' for _ in g.mobile)+') GROUP BY s.id ORDER BY s.id',g.mobile)
+            visible=[expose(r) for r in rows]
+            groups=sorted({r['label'] for r in visible if r['label']})
+            keys={r['label']:r['gid'] for r in c.execute('SELECT label,gid FROM source_group_ids') if r['label'] in groups}
+            return dict(sources=visible,groups=groups,group_ids=keys)
         rows=c.execute("""SELECT s.id,s.name,s.url,s.category,s.enabled,s.last_success,s.error,s.failures,s.due,
             coalesce(o.label,'') label,coalesce(o.version,0) version,coalesce(o.archived,0) archived,
             coalesce(o.method,'') method,count(i.seq) count FROM sources s
@@ -720,6 +773,95 @@ def toggle(sid):
     return {'enabled':enabled}
 
 
+history_pages = {}
+history_slot = threading.Lock()
+
+
+def history_source(c, sid):
+    return c.execute("""SELECT s.id,s.url,s.category,s.failures,s.due,coalesce(o.version,0) version
+        FROM sources s LEFT JOIN source_options o ON o.id=s.id
+        WHERE s.id=? AND s.enabled AND s.category='subscription' AND s.url LIKE 'https://%'
+        AND coalesce(o.archived,0)=0""", (sid,)).fetchone()
+
+
+@app.post('/admin/history')
+def history():
+    """管理页每次只读一页，下一地址仅在服务端短期保存。"""
+    global manual
+    data = payload()
+    sid, cursor = data.get('source'), data.get('cursor','')
+    if type(sid) is not int or sid<=0 or not isinstance(cursor,str) or set(data)-{'source','cursor'}:
+        raise ValueError()
+    if not history_slot.acquire(False):
+        return {'error':'slow_down'},429
+    try:
+        with db() as c:
+            source = history_source(c,sid)
+        if not source:
+            return {'error':'unsupported_history'},400
+        if source['failures'] and source['due']>now():
+            return {'error':'backoff','due':source['due']},429
+        for key in list(history_pages):
+            if history_pages[key]['expires']<=now():
+                del history_pages[key]
+        identity = (sid, source['url'], source['version'], g.admin)
+        if cursor:
+            state = history_pages.get(cursor)
+            if not state or state['owner']!=identity:
+                return {'error':'stale_history'},409
+            if state.get('retry_at',0)>now():
+                return {'error':'slow_down'},429
+            page, seen, size = state['page'],state['seen'],state['size']
+            signatures = state['signatures']
+        else:
+            with lock:
+                if status['running'] or now()-manual<30:
+                    return {'error':'slow_down'},429
+                manual = now()
+            page, seen, size = feeds.public_url(source['url']),set(),0
+            signatures = set()
+        try:
+            raw = feeds.download(page, redirects=0)
+            size += len(raw)
+            if size>4*feeds.LIMIT:
+                history_pages.pop(cursor,None)
+                return {'added':0,'cursor':'','limit':True,'skipped':True}
+            following = feeds.archive_link(raw,page)
+            rows = feeds.parse(raw,page,allow_empty_page=True)
+            # 有些站点忽略页码，重复返回首页，但自指链接和生成时间随请求改变。
+            signature = feeds.digest(json.dumps(sorted(
+                (r['native_id'],r['published'],r['fingerprint']) for r in rows)))
+            repeated = signature in signatures
+            signatures.add(signature)
+        except (OSError,ValueError,UpstreamError,feeds.ElementTree.ParseError) as error:
+            if cursor and isinstance(error,ValueError) and str(error) in ('http_404','http_410'):
+                history_pages.pop(cursor,None)
+                return {'added':0,'cursor':'','limit':False,'skipped':True}
+            if cursor:
+                state['retry_at'] = now()+30
+            return {'error':'feed_unavailable'},422
+        seen.add(page)
+        history_pages.pop(cursor,None)
+        with lock, db(True) as c:
+            if not valid_admin(g.admin):
+                return {'error':'unauthorized'},401
+            current = history_source(c,sid)
+            if not current or (sid,current['url'],current['version'],g.admin)!=identity:
+                return {'error':'stale_history'},409
+            if cursor and (not rows or repeated):
+                return {'added':0,'cursor':'','limit':False,'skipped':True}
+            added = ingest(c,current,rows,history=True) if cursor and rows else 0
+        next_cursor = ''
+        limited = len(seen)>=41 or size>=4*feeds.LIMIT
+        if following and following not in seen and not limited:
+            next_cursor = secrets.token_urlsafe(24)
+            history_pages[next_cursor] = dict(owner=identity,page=following,seen=seen,signatures=signatures,
+                                              size=size,expires=now()+600)
+        return {'added':added,'cursor':next_cursor,'limit':limited}
+    finally:
+        history_slot.release()
+
+
 @app.post('/admin/refresh')
 @app.post('/api/v1/refresh')
 def update():
@@ -751,8 +893,12 @@ def sync():
 
 @app.get('/api/v1/items')
 def index():
-    with db() as c:
-        page=query(c,request.args)
+    with reading_db() as c:
+        page=query(c,request.args,allowed=g.get('mobile'))
+        if 'mobile' in g:
+            for item in page['items']:
+                mobile_access.item(item)
+            return page
         if request.args.get('source'):
             row=c.execute('SELECT * FROM sources WHERE id=?',(int(request.args['source']),)).fetchone()
             if row:
@@ -777,11 +923,13 @@ def current_layout(c,key,revision,*,for_image=False):
 
 @app.get('/api/v1/items/<key>')
 def detail(key):
-    with db() as c:
+    with reading_db() as c:
         row=c.execute('SELECT '+FIELDS+',i.body'+JOIN+' AND i.id=?',(key,)).fetchone()
-        if not row:
+        if not row or ('mobile' in g and row['source'] not in g.mobile):
             return {'error':'missing'},404
         data=expose(row)
+        if 'mobile' in g:
+            mobile_access.item(data)
         if row['category']=='subscription':
             page=current_layout(c,key,row['revision'])
             if page:
@@ -804,7 +952,11 @@ _image_slots=threading.BoundedSemaphore(3)
 def article_image(key,revision,index):
     if request.args or request.method!='GET':
         return {'error':'invalid_image'},400
-    with db() as c:
+    with reading_db() as c:
+        if 'mobile' in g:
+            row=c.execute('SELECT source FROM items WHERE id=?',(key,)).fetchone()
+            if not row or row['source'] not in g.mobile:
+                return {'error':'missing'},404
         page=current_layout(c,key,revision,for_image=True)
     parts=page.get('parts',[]) if page else []
     if index>=len(parts) or not parts[index].get('src'):
@@ -813,6 +965,11 @@ def article_image(key,revision,index):
         return {'error':'busy'},429
     try:
         blob,mime=rss_media.download(parts[index]['src'])
+        if 'mobile' in g:
+            with reading_db() as c:
+                row=c.execute('SELECT source FROM items WHERE id=? AND active=1 AND revision=?',(key,revision)).fetchone()
+                if not row or row['source'] not in g.mobile:
+                    return {'error':'missing'},404
         return app.response_class(blob,mimetype=mime,headers={'X-Content-Type-Options':'nosniff'})
     except (OSError,ValueError,UpstreamError):
         return {'error':'image_unavailable'},502
@@ -839,13 +996,17 @@ def check_cache():
         raise ValueError()
     # 只返回请求过的元数据。null 表示已不可读，网络错误不能推断为撤下。
     states=dict.fromkeys(ids)
-    with db() as c:
+    with reading_db() as c:
         marks=','.join('?' for _ in states)
-        rows=c.execute("""SELECT i.id,i.revision,coalesce(t.read,0) read,
+        rows=c.execute("""SELECT i.id,i.source,i.revision,coalesce(t.read,0) read,
             coalesce(t.starred,0) starred, ("""+store.WIDGET+") widget "+JOIN+" AND i.id IN ("+marks+')',tuple(states))
         for row in rows:
+            if 'mobile' in g and row['source'] not in g.mobile:
+                continue
             states[row['id']]=dict(revision=row['revision'],read=bool(row['read']),
                                     starred=bool(row['starred']),widget=bool(row['widget']))
+    if 'mobile' in g:
+        states={k:v for k,v in states.items() if v is not None}
     return {'states':states}
 
 
@@ -856,7 +1017,14 @@ def state(key):
     if not data or set(data)-{'read','starred'} or not all(isinstance(v,bool) for v in data.values()):
         raise ValueError()
     with db(True) as c:
-        if not c.execute('SELECT 1 FROM items WHERE active AND id=?',(key,)).fetchone():
+        row=c.execute('SELECT source FROM items WHERE active AND id=?',(key,)).fetchone()
+        if 'mobile' in g:
+            grant=mobile_access.authenticate(c,request.environ['shiye.origin'],request.headers.get('Authorization',''))
+            if not grant:
+                return {'error':'unauthorized'},401
+            if not row or row['source'] not in mobile_access.selection(c,grant):
+                return {'error':'missing'},404
+        if not row:
             return {'error':'missing'},404
         c.execute('INSERT OR IGNORE INTO state(id) VALUES(?)',(key,))
         c.execute('UPDATE state SET read=coalesce(?,read),starred=coalesce(?,starred) WHERE id=?',
@@ -874,14 +1042,20 @@ def widget():
     if gid is not None and (not re.fullmatch('[0-9a-f]{32}',gid) or len(request.args.getlist('group_id'))!=1):
         raise ValueError()
     order = 'rank,published DESC,seq DESC' if mode=='picks' else 'published DESC,seq DESC'
-    with db() as c:
+    with reading_db() as c:
         meta={}
         criteria=store.WIDGET
         params=[]
+        if 'mobile' in g:
+            criteria+=' AND s.id IN ('+','.join('?' for _ in g.mobile)+')'
+            params.extend(g.mobile)
         if mode=='latest':
             criteria+=" AND s.category!='hot'"
         elif mode=='group':
             group=c.execute('SELECT label FROM source_group_ids WHERE gid=?',(gid,)).fetchone()
+            if group and 'mobile' in g and not c.execute('SELECT 1 FROM source_options WHERE label=? AND id IN ('+
+                    ','.join('?' for _ in g.mobile)+')',(group[0],*g.mobile)).fetchone():
+                group=None
             meta=dict(group_id=gid,group_name=group[0] if group else '')
             criteria+=' AND s.id IN (SELECT id FROM source_options WHERE label=? AND archived=0)'
             params.append(group[0] if group else None)

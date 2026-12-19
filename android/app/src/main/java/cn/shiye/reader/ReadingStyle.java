@@ -108,10 +108,10 @@ final class ReadingStyle {
         }
         return out.length()>0?out:raw;
     }
-    static int option(Main m,String name,int initial,int size){
+    static int option(ReaderActivity m,String name,int initial,int size){
         return Math.min(size-1,Math.max(0,m.hub.prefs.getInt(name,initial)));
     }
-    static void apply(Main m,TextView view,String raw){
+    static void apply(ReaderActivity m,TextView view,String raw){
         int size=option(m,"readingSize",2,SIZES.length);
         int lines=option(m,"readingHeight",1,HEIGHT.length);
         view.setTextSize(SIZES[size]);
@@ -121,7 +121,7 @@ final class ReadingStyle {
         view.setText(m.hub.prefs.getBoolean("plainText",false)?raw:format(raw,Math.round(view.getTextSize())));
         view.setTextIsSelectable(true);
     }
-    static void panel(Main m,RichArticle article,ScrollView scroll){
+    static void panel(ReaderActivity m,RichArticle article,ScrollView scroll){
         LinearLayout body=m.box(false);m.pad(body,18,8);
         ScrollView scroller=new ScrollView(m);scroller.addView(body);
         TextView preview=m.text("清晨，沿着河岸慢慢走。\n每一段文字，都有自己的节奏。",18,Main.INK,false);

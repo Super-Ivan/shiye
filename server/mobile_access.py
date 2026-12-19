@@ -1,0 +1,93 @@
+"""家庭网内给已配对设备下发独立的外网阅读凭据，外网按设备及来源授权。"""
+import base64
+import hashlib
+import hmac
+import json
+import re
+import secrets
+import feeds
+import mobile_gateway
+import store
+
+LIFETIME=90*86400
+
+# 换过地址的来源可能同时保留前一地址的历史，暂不纳入外部授权。
+def eligible(c):
+    return {row['id']:row for row in c.execute("""
+        SELECT s.id,s.name,s.url FROM sources s LEFT JOIN source_options o ON o.id=s.id
+        WHERE s.enabled=1 AND s.category='subscription' AND coalesce(o.archived,0)=0
+        AND coalesce(o.original,'')='' AND (s.url LIKE 'https://%' OR s.url LIKE 'route:%')
+        ORDER BY s.id""")}
+
+
+def binding(origins):
+    return feeds.digest('\n'.join(origins))
+
+
+def selection(c, grant):
+    if not grant or grant['binding'] != binding(mobile_gateway.origins()):
+        return []
+    allowed=json.loads(grant['sources'])
+    return [sid for sid,row in eligible(c).items() if allowed.get(str(sid))==feeds.digest(row['url'])]
+
+
+def authorize(c,device,ids):
+    if not isinstance(ids,list) or len(ids)>100 or any(type(i) is not int for i in ids):
+        raise ValueError()
+    if not ids:
+        c.execute('DELETE FROM mobile_grants WHERE device=?',(device,))
+        return
+    routes=mobile_gateway.origins()
+    sources=eligible(c)
+    if not routes[0] or len(set(ids))!=len(ids) or not set(ids)<=sources.keys():
+        raise ValueError()
+    scope=json.dumps({i:feeds.digest(sources[i]['url']) for i in ids})
+    # 每次授权都使此前的两枚凭据失效，即使授权范围相同。
+    c.execute("""INSERT OR REPLACE INTO mobile_grants(device,salt,binding,sources)
+                 VALUES(?,?,?,?)""",(device,secrets.token_hex(32),binding(routes),scope))
+
+
+def config(c,device,credential):
+    routes=mobile_gateway.origins()
+    if not routes[0]:
+        return {'enabled':False}
+    grant=c.execute('SELECT * FROM mobile_grants WHERE device=?',(device,)).fetchone()
+    if not selection(c,grant):
+        return {'enabled':False}
+    salt=grant['salt']
+    if grant['expires'] and grant['expires']<=store.now():
+        salt=secrets.token_hex(32)
+        c.execute('UPDATE mobile_grants SET salt=? WHERE device=?',(salt,device))
+    result=dict(enabled=True,direct=routes[0],backup=routes[1])
+    hashes=[]
+    for label,origin in zip(('direct','backup'),routes):
+        if origin:
+            context='\n'.join(('shiye-mobile-v1',salt,label,origin))
+            mac=hmac.digest(credential.encode(),context.encode(),'sha256')
+            token=base64.urlsafe_b64encode(mac).decode().rstrip('=')
+        else:
+            token=''
+        result[label+'_token']=token
+        hashes.append(feeds.digest(token) if token else None)
+    if hashes!=[grant['direct_hash'],grant['backup_hash']] or grant['expires']<store.now()+LIFETIME-86400:
+        c.execute('UPDATE mobile_grants SET direct_hash=?,backup_hash=?,expires=? WHERE device=?',
+                  (*hashes,store.now()+LIFETIME,device))
+    return result
+
+
+def authenticate(c,origin,authorization):
+    routes=mobile_gateway.origins()
+    if not origin or origin not in routes or not re.fullmatch(r'Bearer [A-Za-z0-9_-]{43}',authorization):
+        return None
+    column='direct_hash' if origin==routes[0] else 'backup_hash'
+    grant=c.execute(f"""SELECT g.* FROM mobile_grants g JOIN devices d ON d.key=g.device
+        WHERE g.{column}=? AND g.binding=? AND g.expires>?""",
+        (feeds.digest(authorization[7:]),binding(routes),store.now())).fetchone()
+    return grant if selection(c,grant) else None
+
+
+def item(data):
+    # 原始 GUID 可能含私人地址，远程配图只允许 Hub 按图片序号取回。
+    data.pop('native_id',None)
+    data.pop('image',None)
+    return data

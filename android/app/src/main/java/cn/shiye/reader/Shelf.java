@@ -64,7 +64,13 @@ public class Shelf extends AppWidgetProvider {
     }
     static RemoteViews brief(Context c,JSONObject item){
         RemoteViews row=new RemoteViews(c.getPackageName(),R.layout.brief);
-        row.setTextViewText(R.id.brief_meta,item.optString("source_name")+"     "+Main.stamp(item.optLong("published")));
+        String name=item.optString("source_name");
+        android.text.SpannableString meta=new android.text.SpannableString(name+"   "+Main.stamp(item.optLong("published")));
+        if(!name.isEmpty())meta.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+                0,name.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        meta.setSpan(new android.text.style.ForegroundColorSpan(0xff354f53),name.length(),meta.length(),
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        row.setTextViewText(R.id.brief_meta,meta);
         row.setTextViewText(R.id.brief_title,item.optString("title"));
         row.setOnClickFillInIntent(R.id.brief,new Intent().putExtra("item",item.optString("id")));
         return row;
@@ -77,13 +83,13 @@ public class Shelf extends AppWidgetProvider {
         v.setTextViewText(R.id.mode,name+" ▾");
         v.setContentDescription(R.id.mode,"选择组件内容，当前"+name);
         long fetched=data.optLong("fetched");
-        String sync=fetched>0?new SimpleDateFormat("HH:mm:ss",Locale.CHINA).format(new Date(fetched)):"";
+        String sync=fetched>0?new SimpleDateFormat("HH:mm",Locale.CHINA).format(new Date(fetched)):"";
         String problem=failed?new Hub(c).prefs.getString("failed."+mode,"未连上 Hub"):"";
         String info=!paired?"待配对":pending?"刷新中…":failed?
             (fetched>0?"缓存 "+sync:problem)+"\n打开拾页同步":
-            fetched>0?"同步 "+sync+(stamp.isEmpty()?"":"\n来源 "+stamp):time>0?"更新于 "+stamp:"";
+            fetched>0?"同步 "+sync:time>0?"更新于 "+stamp:"";
         v.setTextViewText(R.id.stamp,info);
-        v.setContentDescription(R.id.stamp,info);
+        v.setContentDescription(R.id.stamp,info+(paired&&!failed&&!stamp.isEmpty()?"，来源更新 "+stamp:""));
         v.setOnClickPendingIntent(R.id.stamp,paired&&failed&&!pending?open(c,"",id*10):null);
         v.setOnClickPendingIntent(R.id.home,open(c,"",id*10));
         v.setOnClickPendingIntent(R.id.mode,paired?picker(c,id):open(c,"",id*10));

@@ -15,7 +15,7 @@ services:
   reader:
     <<: *base
     user: "1000:1001"
-    image: local/hub:reader-review2
+    image: shiye/reader-preview:test-v2
     network_mode: none
     volumes:
       - ./public-data:/public-data:ro
@@ -48,4 +48,3 @@ services:
       start_period: 15s
       start_interval: 2s
       interval: 45s
-

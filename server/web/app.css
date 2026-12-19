@@ -40,6 +40,9 @@ dialog{width:min(92%,720px);overflow-wrap:anywhere}dialog::backdrop{background:#
 #desk details section{padding:12px 0;border-top:1px solid #d9e4dd;overflow-wrap:anywhere}
 #files p,#fingerprint{font:13px/1.6 monospace;overflow-wrap:anywhere}
 #devicesList button{margin:0 8px 4px 0}
+#devicesList .keep{display:flex;align-items:center;gap:10px;min-height:44px;overflow-wrap:anywhere}
+#devicesList .keep input{width:18px;height:18px;flex-shrink:0}
+#devicesList details p{overflow-wrap:anywhere}
 .sourceTools{display:flex;flex-wrap:wrap;gap:8px}
 #addSource:not([hidden]){display:grid;gap:8px;margin-top:14px;background:#f6f8f4;border-radius:10px;padding:14px}
 #addSource input,#addSource select{display:block;width:100%;margin-top:4px}

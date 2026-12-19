@@ -1,0 +1,108 @@
+package cn.shiye.reader;
+
+import java.io.IOException;
+import java.net.*;
+import java.util.Locale;
+import javax.net.ssl.SSLException;
+
+/** 公网只接受已配对 Hub 下发的阅读端点。地址和端点凭据不得混用。 */
+final class RoutePolicy {
+    static final int LAN=0, DIRECT=1, BACKUP=2;
+    private static final String ITEM="items/[0-9a-f]{32}";
+    private static final String DOMAIN="(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}";
+    final String direct,backup,directToken,backupToken;
+
+    RoutePolicy(String direct,String backup,String directToken,String backupToken) throws IOException {
+        this.direct=endpoint(direct);
+        this.backup=backup.isEmpty()?"":endpoint(backup);
+        if(!validToken(directToken)||(backup.isEmpty()?!backupToken.isEmpty():!validToken(backupToken))
+                ||this.direct.equals(this.backup)||directToken.equals(backupToken))throw new IOException();
+        this.directToken=directToken;
+        this.backupToken=backupToken;
+    }
+
+    private static boolean validToken(String token){return token.matches("[a-zA-Z0-9_-]{43}");}
+    private static String endpoint(String raw) throws IOException {
+        try{
+            URI u=new URI(raw).parseServerAuthority();
+            int port=u.getPort();
+            if("https".equalsIgnoreCase(u.getScheme()) && u.getHost()!=null
+                    && u.getRawUserInfo()==null && u.getRawQuery()==null && u.getRawFragment()==null
+                    && ("".equals(u.getRawPath())||"/".equals(u.getRawPath()))
+                    && port!=0 && port<=65535 && !u.getRawAuthority().endsWith(":")){
+                String host=u.getHost().toLowerCase(Locale.ROOT);
+                if(host.matches(DOMAIN))return "https://"+host+(port<0||port==443?"":":"+port);
+            }
+        }catch(URISyntaxException ignored){}
+        throw new IOException();
+    }
+
+    static boolean allowed(String path,String method){
+        if("POST".equals(method))return "cache/check".equals(path);
+        if("PATCH".equals(method))return path.matches(ITEM+"/state");
+        if(!"GET".equals(method)||path.indexOf('#')>=0||path.indexOf('\\')>=0
+                ||path.indexOf('\n')>=0||path.indexOf('\r')>=0)return false;
+        return path.equals("session")||path.equals("sources")||path.equals("items")||path.startsWith("items?")
+                ||path.equals("widget/highlights")||path.startsWith("widget/highlights?")
+                ||path.matches(ITEM+"(/images/[1-9][0-9]{0,9}/(0|[1-9][0-9]{0,3}))?");
+    }
+
+    static boolean publicV6(InetAddress address){
+        if(!(address instanceof Inet6Address))return false;
+        byte[] b=address.getAddress();
+        // 只用全球单播，排除文档、6to4 和 Teredo 网段。
+        return (b[0]&0xe0)==0x20 && !(b[0]==0x20&&(b[1]==2||b[1]==1&&
+                (b[2]==0&&b[3]==0||b[2]==0x0d&&b[3]==(byte)0xb8)));
+    }
+
+    static void requireDirect(InetAddress[] addresses) throws NoRouteToHostException {
+        // 直连域名应只有 AAAA 记录。双栈手机若解析到 IPv4，不向该主机发起 TCP。
+        if(addresses.length==0)throw new NoRouteToHostException();
+        for(InetAddress address:addresses)if(!publicV6(address))throw new NoRouteToHostException();
+    }
+
+    static boolean unreachable(Throwable error){
+        boolean network=false;
+        for(Throwable e=error;e!=null;e=e.getCause()){
+            if(e instanceof SSLException||e instanceof java.security.GeneralSecurityException
+                    ||e instanceof SecurityException||e instanceof ProtocolException)return false;
+            if(e instanceof UnknownHostException||e instanceof NoRouteToHostException
+                    ||e instanceof ConnectException||e instanceof SocketTimeoutException)network=true;
+        }
+        return network;
+    }
+
+    static final class Attempt {
+        final int route;
+        boolean sent;
+        Attempt(int route){this.route=route;}
+    }
+    interface Exchange<T> { T fetch(Attempt attempt) throws Exception; }
+
+    static <T> T run(int first,int last,Exchange<T> exchange) throws Exception {
+        for(int route=first;;route++){
+            Attempt a=new Attempt(route);
+            try{return exchange.fetch(a);}
+            catch(Exception e){
+                if(route>=last||a.sent||!unreachable(e))throw e;
+            }
+        }
+    }
+
+    /** 同次联网中短暂复用成功路线，切换网络、重配或超时后重新尝试家庭入口。 */
+    static final class Recent {
+        private int route;
+        private long network,until;
+        private String binding="";
+        synchronized void remember(int value,String key,long handle,long now){
+            if(value!=route||network!=handle||!key.equals(binding)||now>=until)until=now+25000;
+            binding=key;network=handle;route=value;
+        }
+        synchronized int first(String key,long handle,long now){
+            return key.equals(binding)&&handle==network&&now<until?route:LAN;
+        }
+        synchronized void invalidate(String key,long handle){
+            if(key.equals(binding)&&handle==network)until=0;
+        }
+    }
+}

@@ -15,6 +15,15 @@ LIMIT=512*1024
 WINDOW=300
 ID=re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,95}')
 KEY=re.compile(r'[0-9a-f]{64}')
+LAN_ID=re.compile(r'[a-z][a-z0-9_-]{0,47}')
+LAN_TASKS=('topics','ai-projects')
+
+
+def policy_lan(env):
+    """旧部署默认只接收 Hermes。显式启用时仍按接收机的任务策略授权。"""
+    mode=env.get('LAN_AGENT_MODE','hermes')
+    require(mode in ('hermes','policy'))
+    return mode=='policy'
 
 
 def require(condition):

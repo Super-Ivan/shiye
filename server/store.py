@@ -1,6 +1,7 @@
 import os
 import sqlite3
 import time
+from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 from feeds import BRIDGE, DEFAULTS, digest
@@ -45,6 +46,10 @@ def init():
         CREATE TABLE IF NOT EXISTS state(
           id TEXT PRIMARY KEY REFERENCES items(id), read INTEGER DEFAULT 0, starred INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS devices(key TEXT PRIMARY KEY, created INTEGER);
+        CREATE TABLE IF NOT EXISTS mobile_grants(
+          device TEXT PRIMARY KEY REFERENCES devices(key) ON DELETE CASCADE,
+          salt TEXT NOT NULL, binding TEXT NOT NULL, sources TEXT NOT NULL, expires INTEGER NOT NULL DEFAULT 0,
+          direct_hash TEXT UNIQUE, backup_hash TEXT UNIQUE);
         CREATE TABLE IF NOT EXISTS device_names(
           key TEXT PRIMARY KEY REFERENCES devices(key) ON DELETE CASCADE, name TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS pairing(key TEXT PRIMARY KEY, expires INTEGER, tries INTEGER);
@@ -82,16 +87,63 @@ def init():
             c.executemany('INSERT INTO sources(name,url,category) VALUES(?,?,?)',DEFAULTS)
 
 
-def ingest(c, source, rows, *, revisions_checked=False):
+def _feed_identities(c, sid, namespace, rows):
+    """只在当前来源内解析无 GUID 链接，不修改历史键和用户状态。"""
+    counts = Counter(row['url'] for row in rows if row.get('url'))
+    upgrades = {}
+    for row in rows:
+        if not row.get('fallback_id') or row['native_id'] != row['url'] or counts[row['url']] != 1:
+            continue
+        # 新旧键并存时优先原有 HTTPS 键。旧键还必须指向完全相同的规范地址。
+        old = namespace + row['fallback_id']
+        current = namespace + row['url']
+        found = c.execute('SELECT native_id,url FROM items WHERE source=? AND native_id IN (?,?)',
+                          (sid, old, current)).fetchall()
+        if len(found) == 1 and found[0]['native_id'] == old and found[0]['url'] == row['url']:
+            upgrades[row['url']] = old
+    if upgrades:
+        # 同一地址可能对应多篇文章。每批只核对一次，避免逐篇扫描来源历史。
+        marks = ','.join('?' for _ in upgrades)
+        ambiguous = c.execute(f'''SELECT url FROM items WHERE source=? AND url IN ({marks})
+                                  AND substr(native_id,1,?)=?
+                                  GROUP BY url HAVING count(*)>1''',
+                              (sid, *upgrades, len(namespace), namespace)).fetchall()
+        for item in ambiguous:
+            del upgrades[item['url']]
+
+    for row in reversed(rows):
+        native = namespace + row['native_id']
+        if row.get('fallback_id'):
+            if row['native_id'] == row['url']:
+                native = upgrades.get(row['url'], native)
+            else:
+                # HTTP 旧键已被另一链接占用时，让新文章使用自己的规范地址。
+                prior = c.execute('SELECT url FROM items WHERE source=? AND native_id=?',
+                                  (sid, native)).fetchone()
+                if prior and prior['url'] != row['url']:
+                    native = namespace + row['url']
+        yield dict(row, native_id=native) if native != row['native_id'] else row
+
+
+def ingest(c, source, rows, *, revisions_checked=False, history=False):
     stamp = now()
     sid = source['id']
     entry=c.execute('SELECT original FROM source_options WHERE id=?',(sid,)).fetchone()
     namespace=digest(source['url'])+'/' if entry and entry[0] and entry[0]!=source['url'] else ''
+    added = 0
+    if history:
+        if source['category'] != 'subscription' or not source['url'].startswith('https://'):
+            raise ValueError('unsupported_history')
+        # 旧页可能仍用 HTTP，当前文章已是 HTTPS。历史补取不认领已有地址。
+        links = {r['url'] for r in rows if r.get('fallback_id')}
+        if links:
+            marks = ','.join('?' for _ in links)
+            known = {r[0] for r in c.execute(f'''SELECT url FROM items WHERE source=?
+                AND substr(native_id,1,?)=? AND url IN ({marks})''',(sid,len(namespace),namespace,*links))}
+            rows = [r for r in rows if not r.get('fallback_id') or r['url'] not in known]
     if source['url'] == BRIDGE or source['category']=='hot':
         c.execute('UPDATE items SET active=0 WHERE source=?', (sid,))
-    for row in reversed(rows):
-        if namespace:
-            row=dict(row,native_id=namespace+row['native_id'])
+    for row in _feed_identities(c, sid, namespace, rows):
         key = digest(str(sid)+'\0'+row['native_id'])[:32]
         written = c.execute("""
         INSERT INTO items(id,source,native_id,title,body,url,image,kind,published,collected,updated,fingerprint)
@@ -100,15 +152,19 @@ def ingest(c, source, rows, *, revisions_checked=False):
           active=1, title=excluded.title,body=excluded.body,url=excluded.url,image=excluded.image,
           kind=excluded.kind,updated=excluded.updated,fingerprint=excluded.fingerprint,
           revision=revision+(fingerprint<>excluded.fingerprint)
-        WHERE excluded.updated>=items.updated OR excluded.updated=0 OR :bridge=1
-        """,dict(row,id=key,source=sid,collected=stamp,published=row['published'] or stamp,
+        WHERE :history=0 AND (excluded.updated>=items.updated OR excluded.updated=0 OR :bridge=1)
+        """,dict(row,id=key,source=sid,collected=stamp,published=row['published'] or (0 if history else stamp),
+                 history=int(history),
                  bridge=int(source['url']==BRIDGE or source['category']=='hot' or revisions_checked)))
         if written.rowcount:
+            added += 1
             if row.get('layout'):
                 c.execute('INSERT INTO rss_layouts VALUES(?,?) ON CONFLICT(item) DO UPDATE SET layout=excluded.layout WHERE layout<>excluded.layout',
                           (key,row['layout']))
             else:
                 c.execute('DELETE FROM rss_layouts WHERE item=?',(key,))
+    if history:
+        return added
     c.execute("UPDATE sources SET error='', failures=0,last_success=?,due=? WHERE id=?",
               (stamp,stamp+(300 if source['url']==BRIDGE else 1800),sid))
 
@@ -130,7 +186,7 @@ def expose(row):
     return data
 
 
-def query(c, args):
+def query(c, args, *, allowed=None):
     filters = {'all':'1','video':"i.kind='video'",'knowledge':"s.category='knowledge'",
                'following':"s.category IN ('subscription','agent')",'hot':"s.category='hot'",
                'unread':'coalesce(t.read,0)=0','starred':'t.starred=1'}
@@ -141,6 +197,9 @@ def query(c, args):
     if mode != 'starred':
         sql += ' AND s.enabled=1'
     params = []
+    if allowed is not None:
+        sql += ' AND i.source IN ('+','.join('?' for _ in allowed)+')'
+        params.extend(allowed)
     if args.get('group'):
         sql += ' AND s.id IN (SELECT id FROM source_options WHERE label=?)'
         params.append(args['group'])

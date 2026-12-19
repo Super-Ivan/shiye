@@ -1,5 +1,6 @@
 """RSS/Atom 输入边界。只允许显式的本机快照、内建 RSSHub 路由和公开 HTTPS。"""
 import hashlib
+from html import escape
 import rss_layout
 import http.client
 import ipaddress
@@ -184,7 +185,86 @@ def content_fingerprint(title, body, url, image, layout):
     return digest('\0'.join([title,body,url,image])+('\0'+layout if layout else ''))
 
 
-def parse(data, source):
+def xhtml_body(element, base):
+    """将 Atom 子树转成现有清洗器的输入，保留混排尾文本，不透传原始标记。"""
+    out = []
+    visible = False
+    stack = [(element, False)]
+    while stack:
+        node, closing = stack.pop()
+        tag = node.tag.split('}')[-1].lower()
+        if closing:
+            if tag in rss_layout.Layout.blocks or tag in rss_layout.Layout.style:
+                out.append('</' + tag + '>')
+            if node is not element:
+                out.append(escape(node.tail or '', quote=False))
+                visible |= bool((node.tail or '').strip())
+            continue
+        stack.append((node, True))
+        if tag in rss_layout.Layout.skip or tag == 'math':
+            continue
+        if tag == 'img' and not visible:
+            visible = not any(node.get(k, '').strip() in ('0','1','2') for k in ('width','height')) and any(
+                rss_layout.article_link(node.get(k), base, public_url)[0]
+                for k in ('data-src','data-original','src'))
+        if tag in rss_layout.Layout.blocks or tag in rss_layout.Layout.style or tag in ('img','br','hr'):
+            attrs = ('src','data-src','data-original','alt','width','height') if tag == 'img' else ('href',) if tag == 'a' else ()
+            out.append('<' + tag + ''.join(f' {k}="{escape(node.get(k))}"' for k in attrs if k in node.attrib) + '>')
+        out.append(escape(node.text or '', quote=False))
+        visible |= bool((node.text or '').strip())
+        stack.extend((child, False) for child in reversed(node))
+    return ''.join(out) if visible else ''
+
+
+def _wordpress_next(channel, page):
+    """仅对自指当前页的标准 WordPress RSS 递增页号，不复用其他查询参数。"""
+    generator = (channel.findtext('generator') or '').strip()
+    if not re.fullmatch(r'https://wordpress\.org/(?:\?v=[0-9]+(?:\.[0-9]+){1,3})?', generator):
+        return ''
+    links = channel.findall('{http://www.w3.org/2005/Atom}link')
+    if [link.get('href') for link in links if link.get('rel') == 'self'] != [page]:
+        return ''
+    try:
+        if public_url(page) != page:
+            return ''
+        url = urlsplit(page)
+        if not re.fullmatch(r'/(?:[A-Za-z0-9_~-][A-Za-z0-9_.~-]*/)*feed/', url.path):
+            return ''
+        if url.query and not re.fullmatch(r'paged=[1-9][0-9]{0,3}', url.query):
+            return ''
+        number = int(url.query[6:]) if url.query else 1
+        return public_url(url._replace(query=f'paged={number+1}').geturl())
+    except ValueError:
+        return ''
+
+
+def archive_link(data, page):
+    """优先采用源级的同站历史链接，不使用文章链接。"""
+    root = ElementTree.fromstring(data, forbid_dtd=True)
+    atom = '{http://www.w3.org/2005/Atom}'
+    parent = root.find('channel') if root.tag == 'rss' else root if root.tag == atom+'feed' else None
+    if parent is None:
+        return ''
+    for rel in ('prev-archive','next'):
+        targets = set()
+        for node in parent.findall(atom+'link'):
+            if node.get('rel') != rel or not node.get('href'):
+                continue
+            try:
+                target = public_url(urljoin(page, node.get('href')))
+            except ValueError:
+                return ''
+            if urlsplit(target).netloc != urlsplit(page).netloc:
+                return ''
+            targets.add(target)
+        if targets:
+            return targets.pop() if len(targets)==1 else ''
+    if root.tag=='rss' and root.get('version')=='2.0' and parent.find('item') is not None:
+        return _wordpress_next(parent, page)
+    return ''
+
+
+def parse(data, source, *, allow_empty_page=False):
     root = ElementTree.fromstring(data, forbid_dtd=True)
     if root.tag == 'rss' and root.find('channel') is not None:
         nodes = root.findall('channel/item')
@@ -198,7 +278,14 @@ def parse(data, source):
     for node in nodes[:1000]:
         def field(*tags):
             for tag in tags:
-                value = node.findtext('{*}' + tag)
+                child = node.find('{*}' + tag)
+                if child is None:
+                    continue
+                if (tag in ('content', 'summary') and child.get('type') == 'xhtml'
+                        and child.tag.startswith('{http://www.w3.org/2005/Atom}')):
+                    value = xhtml_body(child, url or base)
+                else:
+                    value = child.text
                 if value and value.strip():
                     return value.strip()
             return ''
@@ -209,15 +296,14 @@ def parse(data, source):
         url = link(href, base)
         if source == BRIDGE:
             url = ''
-        native = field('guid', 'id') or url or digest(title + '\n' + field('pubDate','published'))
+        guid = field('guid', 'id')
+        fallback = '' if guid else digest(title + '\n' + field('pubDate','published'))
+        native = guid or url or fallback
+        http = ''
+        if base and not url:
+            url, http = rss_layout.article_link(href,base,public_url)
         body = field('encoded', 'content', 'description', 'summary') or node.findtext('.//{*}description') or ''
-        layout = ''
-        if base:
-            if not url:
-                url, http = rss_layout.article_link(href,base,public_url)
-            else:
-                http = ''
-            layout = rss_layout.document(body,url or base,http,public_url)
+        layout = rss_layout.document(body,url or base,http,public_url) if base else ''
         text = Text()
         text.feed(body)
         text.close()
@@ -237,12 +323,21 @@ def parse(data, source):
         image = '' if source == BRIDGE else link(image, url or base)
         published = timestamp(field('published', 'pubDate', 'date', 'updated'))
         updated = timestamp(field('updated')) or published
-        if native in result and result[native]['updated'] >= updated:
-            continue
-        result[native] = dict(native_id=native, title=title, body=plain, url=url, image=image,
-                              kind='video' if video else 'article', published=published, updated=updated,
-                              layout=layout, fingerprint=content_fingerprint(title,plain,url,image,layout))
-    if not result and (nodes or source != BRIDGE):
+        # 同标题、同发布时间的 HTTP 文章可能共用旧回退键，不能在入库前丢掉不同链接。
+        key = (native, url) if http and not guid else native
+        if key in result:
+            # 同批 HTTPS 链接对应不同回退键时，仍按原规则选最新正文，但不认领旧记录。
+            if result[key].get('fallback_id') != fallback:
+                result[key].pop('fallback_id', None)
+                fallback = ''
+            if result[key]['updated'] >= updated:
+                continue
+        result[key] = dict(native_id=native, title=title, body=plain, url=url, image=image,
+                           kind='video' if video else 'article', published=published, updated=updated,
+                           layout=layout, fingerprint=content_fingerprint(title,plain,url,image,layout))
+        if fallback and base and url:
+            result[key]['fallback_id'] = fallback
+    if not result and (nodes or (source != BRIDGE and not allow_empty_page)):
         raise ValueError('empty_feed')
     if source == BRIDGE and len(nodes) != len(result):
         raise ValueError('invalid_snapshot')

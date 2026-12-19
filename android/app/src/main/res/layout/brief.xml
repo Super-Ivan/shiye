@@ -4,7 +4,7 @@
     android:paddingVertical="8dp" android:paddingStart="0dp" android:paddingEnd="14dp" android:minHeight="56dp">
     <TextView android:id="@+id/brief_meta" android:layout_width="match_parent"
         android:layout_height="wrap_content" android:singleLine="true" android:ellipsize="end"
-        android:textColor="#006855" android:textSize="12sp" android:textStyle="bold" android:includeFontPadding="false"/>
+        android:textColor="#005144" android:textSize="12sp" android:includeFontPadding="false"/>
     <TextView android:id="@+id/brief_title" android:layout_width="match_parent"
         android:layout_height="wrap_content" android:maxLines="2" android:ellipsize="end"
         android:textColor="#172F3B" android:textSize="15sp" android:includeFontPadding="false" android:paddingTop="3dp"/>

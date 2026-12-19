@@ -10,7 +10,6 @@
     <string name="open_reader">打开拾页</string>
     <string name="picks">精选 ▾</string>
     <string name="app_name">拾页</string>
-    <string name="refresh_symbol">↻</string>
     <string name="refresh">刷新</string>
     <string name="preview_1">从桌面打开一篇文章</string>
     <string name="retry">%1$s，点此重试</string>

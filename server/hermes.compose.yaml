@@ -1,6 +1,6 @@
 name: shiye-hermes
 x-common: &common
-  image: local/hub:hermes-lan1
+  image: shiye/agent-lan:live-p4.62
   pull_policy: never
   restart: unless-stopped
   read_only: true
@@ -19,6 +19,7 @@ services:
     environment:
       INBOX_STORAGE: ${MODE:-fixture}
       HERMES_ONLY: "1"
+      LAN_AGENT_MODE: "${LAN_AGENT_MODE:-hermes}"
     volumes:
       - ${HUB_DB_DIR:-./fixture}:/data
       - ./admin.mask:/data/admin:ro
@@ -43,6 +44,7 @@ services:
       HERMES_BIND: "${HERMES_BIND:-127.0.0.1}"
       HERMES_PORT: "${HERMES_PORT:-19546}"
       HERMES_NETWORK: "${HERMES_NETWORK:-127.0.0.1/32}"
+      LAN_AGENT_MODE: "${LAN_AGENT_MODE:-hermes}"
     ports: ["${HERMES_BIND:-127.0.0.1}:${HERMES_PORT:-19546}:19546"]
     command: ["gunicorn","--no-control-socket","--workers","1","--threads","3","--forwarded-allow-ips=","--bind","0.0.0.0:19546","--certfile","/tls/lan.crt","--keyfile","/tls/lan.key","delivery_edge:hermes()"]
     healthcheck:
@@ -50,4 +52,3 @@ services:
       interval: 30s
       start_period: 15s
       start_interval: 2s
-

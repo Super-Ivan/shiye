@@ -9,6 +9,10 @@
         android:fullBackupContent="false" android:dataExtractionRules="@xml/extraction"
         android:theme="@style/Theme" android:usesCleartextTraffic="false" android:supportsRtl="true">
         <activity android:name=".Original" android:exported="false"/>
+        <activity android:name=".WeeklyArchive" android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"/>
+        <activity android:name=".PublicArchive" android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"/>
         <activity android:name=".SectionEditor" android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden"/>
         <activity android:name=".FeedImport" android:exported="false"

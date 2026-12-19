@@ -9,6 +9,6 @@
             android:gravity="center" android:text="@string/cancel_choice" android:textSize="15sp" android:textColor="#006855"/>
     </LinearLayout>
     <ListView android:id="@+id/choices" android:layout_width="match_parent"
-        android:layout_height="0dp" android:layout_weight="1" android:divider="#DEE7E3"
+        android:layout_height="0dp" android:layout_weight="1" android:divider="#26255055"
         android:dividerHeight="1dp" android:scrollbars="vertical" android:fastScrollEnabled="false"/>
 </LinearLayout>
