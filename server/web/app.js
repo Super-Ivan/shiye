@@ -37,6 +37,7 @@ function reset(){
   account="";owner=adminOnly=privateReader=accountsEnabled=false;appOrigin=location.origin;document.body.hidden=false;
   $("#login").reset();$("#identity").textContent="信息中心";
   window.ShiyeUsers.reset();deadline=0;
+  window.ShiyeGrants.reset();
   clearProfile();$("#profile").open=false;$("#profile").hidden=$("#profileHint").hidden=true;
   $("#accounts").open=false;$("#accounts").hidden=$("#notes").hidden=$("#agentHelp").hidden=true;
   clearMemberForm();$("#memberList").replaceChildren();$("#memberMessage").textContent="";
@@ -73,6 +74,7 @@ function rememberSession(data,expected){
   accountsEnabled=data.accounts_enabled===true;
   $("#exit").textContent=accountsEnabled?"退出 / 切换":"退出";
   $("#profile").hidden=owner;
+  $("#grants").hidden=owner||data.split_admin!==true;
   $("#accounts").hidden=!owner||!accountsEnabled;
   $("#deskTitle").textContent=adminOnly?"系统管理":"我的订阅";
   $("#adminIntro").hidden=!adminOnly;
@@ -135,14 +137,26 @@ async function api(path,data,retry=true){
   if(!r.ok&&path.startsWith("/admin/")){
     const reason=await r.json().catch(()=>({}));
     checkSession();
+    if(path.startsWith("/admin/grants")){
+      if(r.status===403)throw Object.assign(Error("个人投递暂不可用。"),{status:403});
+      const hint={invalid_input:"请核对助手标识、任务标识与栏目名称，或重新展开个人投递。",
+        duplicate_grant:"已有该任务的授权，请核对列表。",grant_limit:"投递授权已达上限。"}[reason.error];
+      if(hint)throw Error(hint);
+    }
+    if(reason.error==="quota_exceeded"){
+      const detail={sources:"启用订阅已满，可先暂停其他来源。",total_sources:"总来源已满。归档仍占名额，可恢复已有来源。",
+        items:"文章数量已满，请导出后联系管理员。",mib:"数据库空间已满，请导出后联系管理员。",
+        fetches:"最近一小时抓取次数已满，请稍后再试。"};
+      throw Object.assign(Error((detail[reason.resource]||"已达到个人资源配额。")+"详见「个人数据与配额」。"),{status:r.status});
+    }
     const message={wrong_current:"当前口令不正确",new_password:"请检查新口令长度，不能与原口令相同或包含首尾空格",
       account_closed:"此账号已注销或恢复期限已过，请重新打开「管理用户」确认。",
-      quota_exceeded:"已达到个人资源配额，请在「个人数据与配额」查看用量或联系管理员。",
       distinct_password:"阅读密码不能与管理密码相同。请使用独立密码。",
       account_changed:"账号状态已变化，本次未修改密码。请重新打开「管理用户」核对后再操作。",
       invite_limit:"待使用的邀请已满，请先撤销旧邀请。",invite_missing:"邀请已使用或失效，请重新打开管理用户。",
       duplicate_account:"此账号已存在，请更换账号名。",account_limit:"已达到可创建的账号上限。",
-      duplicate:"此来源已存在，请在列表中查看或恢复。",limit:"已达 100 个来源的上限。",
+      duplicate:"此来源已存在，请在列表中查看或恢复。",
+      source_limit:"来源总名额已满。暂停或归档仍会占用名额。",limit:"来源总名额已满。暂停或归档仍会占用名额。",
       invalid_input:path.startsWith("/admin/accounts")?"请检查账号和密码格式，或重新打开「管理用户」确认账号状态。":"请检查来源类型、名称和地址或账号格式。",feed_unavailable:"暂时无法读取该来源，请检查地址或稍后重试。",
       unsupported_history:"只支持启用中的 HTTPS 订阅。",
       stale_history:"来源已改变或补取进度已过期，请重新开始。",
@@ -331,7 +345,7 @@ function editPassword(username,initial,recover=false){
   $("#cancelReset").hidden=false;
   $("#accountHint").textContent=recover?"请先核实用户身份，再为此账号设置新密码。旧设备需要重新登录。":initial?
     "首次使用，请在可信内网为主阅读账号设置独立密码。原订阅、阅读记录和手机配对都会保留。":
-    "重置会退出此账号的所有浏览器，并撤销其手机配对。";
+    "重置会退出此账号的所有浏览器，并撤销其手机配对和个人投递授权。";
 }
 $("#cancelReset").onclick=()=>{clearMemberForm();$("#memberMessage").textContent=""};
 function renderMembers(accounts,firstLoad){
@@ -374,7 +388,7 @@ function renderMembers(accounts,firstLoad){
     }
     toggle.textContent=enabled?"停用":"启用";
     toggle.onclick=memberTask(async()=>{
-      if(enabled&&!confirm("停用 "+username+" 并退出其所有浏览器、撤销全部配对？订阅和阅读记录会保留。"))return;
+      if(enabled&&!confirm("停用 "+username+" 并退出其所有浏览器、撤销全部配对和投递授权？订阅和阅读记录会保留。"))return;
       await api("/admin/accounts/"+encodeURIComponent(username),{enabled:!enabled});
       return (enabled?"已停用 ":"已启用 ")+username;
     });
@@ -430,7 +444,7 @@ $("#memberForm").onsubmit=memberTask(async()=>{
     await api("/admin/accounts/"+encodeURIComponent(username),{restore:true,password});
     return "已恢复 "+username+"，请使用新密码登录。";
   }
-  if(updating&&!initial&&!confirm("重置 "+username+" 的密码并退出其所有浏览器、撤销全部配对？"))return;
+  if(updating&&!initial&&!confirm("重置 "+username+" 的密码并退出其所有浏览器、撤销全部配对和投递授权？"))return;
   $("#memberPassword").value="";
   if(initial){
     await api("/admin/accounts/"+encodeURIComponent(username),{password,initial:true});
@@ -438,7 +452,7 @@ $("#memberForm").onsubmit=memberTask(async()=>{
   }
   if(updating)await api("/admin/accounts/"+encodeURIComponent(username),{password});
   else await api("/admin/accounts",{username,password});
-  return updating?"已重置 "+username+" 的密码，请重新配对手机。":"已创建 "+username;
+  return updating?"已重置 "+username+" 的密码，手机请重新登录或配对。":"已创建 "+username;
 });
 function populateSources(rows,selected){
   renderSources(rows);
@@ -554,7 +568,7 @@ async function devices(){
           if([...name].length>32)throw Error("设备备注最多 32 字");
           change={name};
         }else{
-          if(!confirm("撤销 "+title.textContent+"（"+d.id+"）的授权？此设备需要重新配对。"))return;
+          if(!confirm("撤销 "+title.textContent+"（"+d.id+"）的授权？此设备需要重新登录或配对。"))return;
           change={revoke:true};
         }
         await api("/admin/devices/"+d.id,change);
@@ -1037,6 +1051,7 @@ $("#addSource").onsubmit=sourceTask(async active=>{
   if(active===token)sourceMessage("已添加 "+name+"，下方已切换到该来源。");
 });
 
+window.ShiyeGrants.bind(api);
 document.addEventListener("visibilitychange",async()=>{
   if(!token)return;
   // 后台标签可能错过切换通知。核对同一身份后才重新展示。

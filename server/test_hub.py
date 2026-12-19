@@ -296,10 +296,8 @@ class Contract(unittest.TestCase):
             lab='Shiye-Lab-0.6.0.apk'
             (store.DATA/lab).write_bytes(b'lab')
             self.assertEqual(self.api.get(path+lab,headers=self.headers).status_code,401)
-            self.assertIn('体验版',hub.package_label(lab))
-            with self.api.get(path+lab,headers=auth) as response:
-                self.assertEqual(response.data,b'lab')
-            (store.DATA/lab).unlink()
+            self.assertIsNone(hub.package_label(lab))
+            self.assertEqual(self.api.get(path+lab,headers=auth).status_code,404)
             window='FeedBridge-1.1.4-window-x86.fpk'
             (store.DATA/window).write_bytes(b'window')
             self.assertEqual(self.api.get(path+window,headers=self.headers).status_code,401)

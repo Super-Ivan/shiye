@@ -1,5 +1,8 @@
 """默认回环。使用独立的直连或 Access 配置发送获准任务，核对签名回执。"""
 import argparse
+import base64
+import ipaddress
+from urllib.parse import urlsplit
 import http.client
 import hashlib
 import hmac
@@ -91,6 +94,47 @@ def private_json(path):
     if path.is_symlink() or (os.name!='nt' and path.stat().st_mode & 0o077):
         raise ValueError()
     return wire.loads(path.read_bytes())
+
+
+def personal_transport(profile,config):
+    # 用独立核验过的连接配置限制目标，授权文件不能自行指定新主机、证书或队列。
+    wire.require(set(profile)=={'kind','agent','task','grant','endpoint','key'}
+                 and profile['kind']=='shiye-personal-v1' and config['format']=='shiye-1')
+    agent,task=profile['agent'],profile['task']
+    wire.require(wire.LAN_ID.fullmatch(agent) and wire.LAN_ID.fullmatch(task)
+                 and re.fullmatch('[0-9a-f]{32}',profile['grant']) and wire.KEY.fullmatch(profile['key']))
+    origin=config['origin']
+    target=urlsplit(origin)
+    address=ipaddress.IPv4Address(target.hostname)
+    port=target.port or 443
+    wire.require(origin=='https://'+str(address)+(':'+str(port) if target.port else '')
+                 and profile['endpoint']==origin+wire.PATH and any(address in ipaddress.ip_network(network)
+                 for network in ('127.0.0.1/32','10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')))
+    der=base64.b64decode(config['certificate'],validate=True)
+    wire.require(hmac.compare_digest(hashlib.sha256(der).hexdigest(),config['sha256']))
+    context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version=ssl.TLSVersion.TLSv1_2
+    context.load_verify_locations(cadata=der)
+
+    def send(raw,headers):
+        packet=wire.loads(raw)
+        if packet.get('agent_id')!=agent or packet.get('task_id')!=task:
+            return 403,b''
+        conn=http.client.HTTPSConnection(str(address),port,timeout=15,context=context)
+        try:
+            conn.connect()
+            if not hmac.compare_digest(conn.sock.getpeercert(binary_form=True),der):
+                raise ssl.SSLError('unexpected endpoint certificate')
+            conn.request('POST',wire.PATH,raw,{**headers,'X-Shiye-Grant':profile['grant']})
+            response=conn.getresponse()
+            return response.status,response.read(8192)
+        finally:
+            conn.close()
+    return send
+
+
+def personal_scope(profile,config):
+    return ['personal-v1',config['origin'],config['sha256'],profile['grant'],profile['agent'],profile['task']]
 
 
 def access_transport(profile,agent):
@@ -245,6 +289,8 @@ if __name__=='__main__':
     channel=p.add_mutually_exclusive_group()
     channel.add_argument('--access-profile',type=Path)
     channel.add_argument('--lan-profile',type=Path)
+    channel.add_argument('--personal-profile',type=Path)
+    p.add_argument('--hub-config',type=Path)
     args=p.parse_args()
     try:
         if args.status or args.retry is not None:
@@ -255,19 +301,28 @@ if __name__=='__main__':
             review(db)
             db.close()
             sys.exit(0)
-        wire.require(args.identity is not None)
-        identity=private_json(args.identity)
-        wire.require(wire.ID.fullmatch(identity['agent_id']) and wire.KEY.fullmatch(identity['key']))
-        access=private_json(args.access_profile) if args.access_profile else None
-        if args.lan_profile:
-            access=lan_profile(args.lan_profile)
-            wire.require(identity.get('origin')==LAN_TARGET)
-            transport=lan_transport(access,identity['agent_id'])
-            destination=LAN_TARGET
+        if args.personal_profile:
+            wire.require(args.hub_config and not args.identity)
+            profile=private_json(args.personal_profile)
+            config=lan_profile(args.hub_config)
+            transport=personal_transport(profile,config)
+            identity=dict(agent_id=profile['agent'],key=profile['key'])
+            access=dict(tasks=[profile['task']])
         else:
-            transport=access_transport(access,identity['agent_id']) if args.access_profile else post
-            destination=access['host'] if access else 'loopback'
-        wire.require(identity.get('origin',destination)==destination)
+            wire.require(not args.hub_config)
+            wire.require(args.identity is not None)
+            identity=private_json(args.identity)
+            wire.require(wire.ID.fullmatch(identity['agent_id']) and wire.KEY.fullmatch(identity['key']))
+            access=private_json(args.access_profile) if args.access_profile else None
+            if args.lan_profile:
+                access=lan_profile(args.lan_profile)
+                wire.require(identity.get('origin')==LAN_TARGET)
+                transport=lan_transport(access,identity['agent_id'])
+                destination=LAN_TARGET
+            else:
+                transport=access_transport(access,identity['agent_id']) if args.access_profile else post
+                destination=access['host'] if access else 'loopback'
+            wire.require(identity.get('origin',destination)==destination)
         raw=None
         if args.input:
             if args.input.stat().st_size>wire.LIMIT:
@@ -278,7 +333,9 @@ if __name__=='__main__':
             wire.require(packet['agent_id']==identity['agent_id'])
             wire.require(not access or packet['task_id'] in access['tasks'])
         db=queue(args.queue)
-        if args.lan_profile:
+        if args.personal_profile:
+            bind(db,'submit',personal_scope(profile,config))
+        elif args.lan_profile:
             bind_lan(db,access)
         else:
             bind(db,'submit',[identity['agent_id'],destination])

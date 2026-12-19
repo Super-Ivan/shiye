@@ -78,7 +78,30 @@ def can_manage(c,device,grant):
                 and c.execute('SELECT 1 FROM account_logins WHERE device=?',(device,)).fetchone())
 
 
-def personal_device(c,origin,credential):
+def route_info(c,device):
+    routes=mobile_gateway.origins()
+    row=c.execute('SELECT * FROM mobile_grants WHERE device=?',(device,)).fetchone()
+    if not routes[0]:
+        state='unconfigured'
+    elif not row:
+        state='pending'
+    elif not json.loads(row['sources']):
+        state='disabled'
+    elif row['binding']!=binding(routes):
+        state='changed'
+    elif row['expires'] and row['expires']<=store.now():
+        state='expired'
+    else:
+        state='follow' if following(row) else 'custom'
+    return dict(route_state=state,route_expires=row['expires'] if row else 0,
+                route_logout=public_logout())
+
+
+def public_logout():
+    return mobile_gateway.public_login() and mobile_gateway.proxy_http()
+
+
+def personal_device(c,origin,credential,*,logout=False):
     # 凭据只在 Hub 内层 TLS 中接收，不能把外层代理的请求头当作管理凭据。
     routes=mobile_gateway.origins()
     if not origin or origin not in routes or not isinstance(credential,str) or not re.fullmatch(r'[a-zA-Z0-9_-]{43}',credential):
@@ -87,6 +110,8 @@ def personal_device(c,origin,credential):
     row=c.execute(f"""SELECT g.* FROM mobile_grants g JOIN devices d ON d.key=g.device
                       WHERE g.{column}=? AND g.binding=? AND g.expires>?""",
                   (feeds.digest(credential),binding(routes),store.now())).fetchone()
+    if row and logout and public_logout() and (following(row) or selection(c,row)):
+        return row['device']
     if row and can_manage(c,row['device'],row):
         return row['device']
 

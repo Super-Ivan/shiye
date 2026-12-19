@@ -46,6 +46,42 @@ class MobileGateway(unittest.TestCase):
                                 base_url=origin, headers={'Authorization':TOKEN, **(headers or {})},
                                 environ_overrides={**extra, **(env or {})}, **kwargs)
 
+    def test_backup_chunked(self):
+        import io
+        with patch.dict(os.environ,HUB_MOBILE_HTTP='1',HUB_PUBLIC_LOGIN='1',HUB_LOGIN_LAN='https://127.0.0.1:18443',
+                        HUB_PAIRED_ROAM='1',HUB_PRIMARY_USER='fixture'):
+            def upstream(env,start):
+                self.assertNotIn('HTTP_TRANSFER_ENCODING',env)
+                self.assertEqual(int(env['CONTENT_LENGTH']),len(env['wsgi.input'].read()))
+                return Response('ok')(env,start)
+            client=Client(mobile_gateway.wrap(upstream),use_cookies=False)
+            def call(body=b'',post=False,host=BACKUP,**extra):
+                env={'gunicorn.socket':Listener(8444),'wsgi.input_terminated':True,
+                     'HTTP_TRANSFER_ENCODING':'chunked','wsgi.input':io.BytesIO(body),**extra}
+                return client.open(PREFIX+('connect' if post else 'entry'),method='POST' if post else 'GET',
+                    base_url=host.replace('https:','http:'),content_type='application/json',
+                    environ_overrides=env).status_code
+            self.assertEqual(call(),200)
+            self.assertEqual(call(b'x'),400)
+            self.assertEqual(call(b'{}',True),200)
+            self.assertEqual(call(b'x'*8193,True),413)
+            self.assertEqual(call(host=DIRECT),403)
+            self.assertEqual(call(CONTENT_LENGTH='0'),403)
+            self.assertEqual(call(HTTP_TRANSFER_ENCODING='unknown'),403)
+            self.assertEqual(call(HTTP_COOKIE='test'),403)
+            self.assertEqual(call(**{'wsgi.input_terminated':False}),403)
+
+    def test_reason_only_once(self):
+        with self.assertLogs(level='WARNING') as logs:
+            for _ in range(2):
+                r=self.call(origin=BACKUP,headers={'Cookie':'private_fixture'})
+                self.assertEqual(r.status_code,403)
+                self.assertEqual(r.json,{'error':'mobile_denied'})
+        self.assertEqual(len(logs.output),1)
+        self.assertTrue(logs.output[0].endswith('category=cookie'))
+        self.assertNotIn('private_fixture',repr(logs.output))
+        self.assertNotIn(BACKUP,repr(logs.output))
+
     def test_config(self):
         self.assertEqual(mobile_gateway.origins(), (DIRECT, BACKUP))
         with patch.dict(os.environ, HUB_MOBILE_DIRECT='', HUB_MOBILE_BACKUP=''):

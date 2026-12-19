@@ -32,16 +32,17 @@ def limits(task):
     return reports,items
 
 
-def capacity(c,sid,task,items):
+def capacity(c,sid,task,items,prefix=''):
     # 事务内校验，重签同一已提交批次不占用额外名额。
     max_reports,max_items=limits(task)
-    if shutil.disk_usage(store.DATA).free<256*1024*1024:
+    directory=store.account_root() if prefix and not store.original_space() else store.DATA
+    if shutil.disk_usage(directory).free<256*1024*1024:
         raise Conflict('storage_low')
     if c.execute('SELECT count(*) FROM inbox_reports WHERE source=?',(sid,)).fetchone()[0]>=max_reports:
         raise Conflict('report_limit')
     total=c.execute('SELECT count(*) FROM items WHERE source=?',(sid,)).fetchone()[0]
     if total+len(items)>max_items:
-        ids=[i['id'] for i in items]
+        ids=[prefix+i['id'] for i in items]
         placeholders=','.join('?' for _ in ids)
         existing=c.execute('SELECT count(*) FROM items WHERE source=? AND native_id IN ('+placeholders+')',
                            (sid,*ids)).fetchone()[0]
@@ -59,58 +60,65 @@ def body(item):
 
 
 def receive(data,task,published,*,lan_agent=False):
-    report=wire.receipt_id(data)
-    digest=wire.digest(wire.encode(data))
     # 同名的其他接收通道不能借助新 LAN 授权改写已有文章或取回其回执。
     url=('local:agent:lan:' if lan_agent else 'local:agent:')+data['agent_id']+':'+data['task_id']
     with store.db(True) as c:
-        prior=c.execute('''SELECT r.digest,r.receipt,s.url FROM inbox_reports r
-                           JOIN sources s ON s.id=r.source WHERE r.id=?''',(report,)).fetchone()
-        if prior:
-            if prior['digest']!=digest or prior['url']!=url:
-                raise Conflict('batch_conflict')
-            return json.loads(prior['receipt']),200
+        return receive_in(c,data,task,published,url)
+
+
+def receive_in(c,data,task,published,url,*,scope=''):
+    """调用方先验证身份和授权，在同一事务内写入。旧通道保留原始身份。"""
+    receipt=wire.receipt_id(data)
+    report=wire.digest(wire.encode([scope,receipt]))[:32] if scope else receipt
+    prefix=scope+'/' if scope else ''
+    digest=wire.digest(wire.encode(data))
+    prior=c.execute('''SELECT r.digest,r.receipt,s.url FROM inbox_reports r
+                       JOIN sources s ON s.id=r.source WHERE r.id=?''',(report,)).fetchone()
+    if prior:
+        if prior['digest']!=digest or prior['url']!=url:
+            raise Conflict('batch_conflict')
+        return json.loads(prior['receipt']),200
+    source=c.execute('SELECT * FROM sources WHERE url=?',(url,)).fetchone()
+    if not source:
+        if c.execute('SELECT count(*) FROM sources').fetchone()[0]>=100:
+            raise Conflict('source_limit')
+        c.execute("INSERT INTO sources(name,url,category) VALUES(?,?,'agent')",(task['name'],url))
         source=c.execute('SELECT * FROM sources WHERE url=?',(url,)).fetchone()
-        if not source:
-            if c.execute('SELECT count(*) FROM sources').fetchone()[0]>=100:
-                raise Conflict('source_limit')
-            c.execute("INSERT INTO sources(name,url,category) VALUES(?,?,'agent')",(task['name'],url))
-            source=c.execute('SELECT * FROM sources WHERE url=?',(url,)).fetchone()
-        if source['category']!='agent' or not source['enabled']:
-            raise Conflict('source_paused')
-        sid=source['id']
-        capacity(c,sid,task,data['items'])
-        counts=dict(created=0,updated=0,unchanged=0,older=0)
-        members=[]
-        # 同一批次使用相同发布时间，Hub 以写入序号倒序分页。
-        for item in reversed(data['items']):
-            native=item['id']
-            rev=item['revision']
-            fp=wire.digest(wire.encode(item))
-            prior=c.execute('SELECT id,revision,fingerprint FROM items WHERE source=? AND native_id=?',
-                            (sid,native)).fetchone()
-            if prior and rev<=prior['revision']:
-                if rev==prior['revision'] and fp!=prior['fingerprint']:
-                    raise Conflict('revision_conflict')
-                counts['unchanged' if rev==prior['revision'] else 'older']+=1
-                members.append((report,prior['id'],rev))
-                continue
-            store.ingest(c,source,[dict(native_id=native,title=item['title'],body=body(item),
-                url=item.get('url',''),image='',kind='article',published=published,updated=0,fingerprint=fp)])
-            row=c.execute('SELECT id FROM items WHERE source=? AND native_id=?',(sid,native)).fetchone()
-            key=row['id']
-            c.execute('UPDATE items SET revision=?,updated=? WHERE id=?',(rev,store.now(),key))
-            c.execute('DELETE FROM inbox_allowed WHERE item=?',(key,))
-            if task.get('widget') is True and item.get('widget') is True:
-                c.execute('INSERT INTO inbox_allowed VALUES(?)',(key,))
-            counts['updated' if prior else 'created']+=1
-            members.append((report,key,rev))
-        result=dict(receipt_id=report,batch_id=data['batch_id'],sha256=digest,counts=counts)
-        c.execute('INSERT INTO inbox_reports(id,source,batch,title,markdown,published,digest,receipt) VALUES(?,?,?,?,?,?,?,?)',
-                  (report,sid,data['batch_id'],data['title'],data.get('markdown',''),published,digest,wire.encode(result).decode()))
-        c.executemany('INSERT INTO inbox_members VALUES(?,?,?)',reversed(members))
-        c.execute('UPDATE sources SET last_success=?,due=0 WHERE id=?',(store.now(),sid))
-        return result,201
+    if source['category']!='agent' or not source['enabled']:
+        raise Conflict('source_paused')
+    sid=source['id']
+    capacity(c,sid,task,data['items'],prefix)
+    counts=dict(created=0,updated=0,unchanged=0,older=0)
+    members=[]
+    # 同一批次使用相同发布时间，Hub 以写入序号倒序分页。
+    for item in reversed(data['items']):
+        native=prefix+item['id']
+        rev=item['revision']
+        fp=wire.digest(wire.encode(item))
+        prior=c.execute('SELECT id,revision,fingerprint FROM items WHERE source=? AND native_id=?',
+                        (sid,native)).fetchone()
+        if prior and rev<=prior['revision']:
+            if rev==prior['revision'] and fp!=prior['fingerprint']:
+                raise Conflict('revision_conflict')
+            counts['unchanged' if rev==prior['revision'] else 'older']+=1
+            members.append((report,prior['id'],rev))
+            continue
+        store.ingest(c,source,[dict(native_id=native,title=item['title'],body=body(item),
+            url=item.get('url',''),image='',kind='article',published=published,updated=0,fingerprint=fp)])
+        row=c.execute('SELECT id FROM items WHERE source=? AND native_id=?',(sid,native)).fetchone()
+        key=row['id']
+        c.execute('UPDATE items SET revision=?,updated=? WHERE id=?',(rev,store.now(),key))
+        c.execute('DELETE FROM inbox_allowed WHERE item=?',(key,))
+        if task.get('widget') is True and (scope or item.get('widget') is True):
+            c.execute('INSERT INTO inbox_allowed VALUES(?)',(key,))
+        counts['updated' if prior else 'created']+=1
+        members.append((report,key,rev))
+    result=dict(receipt_id=receipt,batch_id=data['batch_id'],sha256=digest,counts=counts)
+    c.execute('INSERT INTO inbox_reports(id,source,batch,title,markdown,published,digest,receipt) VALUES(?,?,?,?,?,?,?,?)',
+              (report,sid,data['batch_id'],data['title'],data.get('markdown',''),published,digest,wire.encode(result).decode()))
+    c.executemany('INSERT INTO inbox_members VALUES(?,?,?)',reversed(members))
+    c.execute('UPDATE sources SET last_success=?,due=0 WHERE id=?',(store.now(),sid))
+    return result,201
 
 
 def configuration(path):

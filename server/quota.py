@@ -62,7 +62,11 @@ def info(c):
     used = _storage(c)
     blocked = any(value > limits[key] for key, value in used.items())
     used['fetches'], reset_at = _fetches(c, store.now())
-    return dict(limits=limits, used=used, reset_at=reset_at,
+    total=c.execute('SELECT count(*) FROM sources').fetchone()[0]
+    full=[k for k,v in used.items() if v>=limits[k]]
+    if total>=100:
+        full.append('total_sources')
+    return dict(limits=limits, used=used, reset_at=reset_at,full=full,total_sources=total,source_cap=100,
                 blocked=blocked or used['fetches'] >= limits['fetches'])
 
 

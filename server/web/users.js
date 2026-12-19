@@ -21,33 +21,46 @@ window.ShiyeUsers=(()=>{
     ["fetches","每小时抓取",3600]
   ];
   function quotaPanel(quota,save){
-    const {used,limits,blocked,reset_at}=quota;
+    const {used,limits,blocked,reset_at,total_sources,source_cap}=quota;
+    const full=new Set(quota.full||[]),rows=resources.map(([key,name])=>[key,name,used[key],limits[key]]);
+    if(Number.isInteger(total_sources)&&Number.isInteger(source_cap)){
+      rows.splice(1,0,["total_sources","来源总名额",total_sources,source_cap]);
+    }
+    for(const [key,,count,cap] of rows)if(count>=cap)full.add(key);
     const panel=document.createElement(save?"details":"div");
     if(save){
       panel.className="limits";
       const summary=document.createElement("summary");
-      summary.textContent=blocked?"查看与调整配额 · 已达上限":"查看与调整配额";
-      if(blocked)summary.className="quotaWarning";
+      summary.textContent=blocked||full.size?"查看与调整配额 · 已达上限":"查看与调整配额";
+      if(blocked||full.size)summary.className="quotaWarning";
       panel.append(summary);
     }
     const grid=document.createElement("div");
     grid.className="quotaGrid";panel.append(grid);
-    for(const [key,name] of resources){
+    for(const [key,name,count,cap] of rows){
       const cell=document.createElement("div"),value=document.createElement("b"),bar=document.createElement("meter");
       cell.append(name,value,bar);
-      value.textContent=used[key].toLocaleString("zh-CN")+" / "+limits[key].toLocaleString("zh-CN");
-      bar.max=limits[key];bar.value=used[key];bar.setAttribute("aria-label",name);
-      if(used[key]>=limits[key])value.className="quotaWarning";
+      value.textContent=count.toLocaleString("zh-CN")+" / "+cap.toLocaleString("zh-CN");
+      bar.max=cap;bar.value=count;bar.setAttribute("aria-label",name);
+      if(full.has(key))value.className="quotaWarning";
       grid.append(cell);
     }
     const note=document.createElement("p");
-    note.textContent="文章含历史记录，空间按库内已用页计算，抓取按最近一小时统计。";
-    if(reset_at>Date.now()/1000)note.textContent+="下次释放额度约在 "+new Date(reset_at*1000).toLocaleTimeString("zh-CN")+"。";
-    if(blocked){
-      note.className="quotaWarning";
-      note.textContent+="已达配额上限。仍可阅读和导出已有数据。";
-    }
+    note.textContent="暂停或归档可释放启用名额，仍占来源总名额。历史文章和收藏保留，空间按库内已用页计算。";
     panel.append(note);
+    function warn(text){
+      const message=document.createElement("p");message.className="quotaWarning";
+      message.textContent=text;panel.append(message);
+    }
+    if(full.has("total_sources"))warn("来源总名额已满，无法增加新来源。可恢复已有来源，或先导出数据并联系管理员。");
+    else if(full.has("sources"))warn("启用订阅已满。请暂停不用的订阅，或联系管理员调整。");
+    if(full.has("items")||full.has("mib"))
+      warn("文章或空间已满，新内容可能无法保存。请先导出数据，再联系管理员调整配额。");
+    if(full.has("fetches")){
+      const when=reset_at>Date.now()/1000?"，约 "+new Date(reset_at*1000).toLocaleTimeString("zh-CN")+" 开始释放抓取额度":"";
+      warn("最近一小时抓取已达上限"+when+"。请稍后再试。");
+    }
+    if(blocked||full.size)note.textContent+="已保存的数据仍可阅读和导出。";
     if(save){
       const form=document.createElement("form"),inputs=document.createElement("div");
       const fields={},apply=document.createElement("button"),help=document.createElement("p");
@@ -158,4 +171,139 @@ window.ShiyeUsers=(()=>{
     renderList();
   }
   return {render,reset,formatUsage,quotaPanel};
+})();
+
+// 授权页面只保留可公开给当前用户的行数据。密钥只存在于本次返回和限时展示节点。
+window.ShiyeGrants=(()=>{
+  const el=id=>document.getElementById(id);
+  const panel=el("grants"),form=el("grantForm"),result=el("grantResult"),config=el("grantConfig");
+  const list=el("grantList"),note=el("grantNote"),create=el("grantNew"),fields=el("grantFields");
+  let generation=0,timer,selected,endpoint="",api;
+  const actions={
+    create:["创建授权","仅将投递配置交给可信助手。改密、停用或注销账号会撤销授权。"],
+    rotate:["更换密钥","旧密钥立即失效。请将新配置交给助手，并核对桌面展示开关。"],
+    revoke:["撤销授权","立即停止此任务的新投递并关闭桌面展示。已有文章保留，离线副本不会被远程删除。"],
+    widget_on:["允许桌面展示","桌面组件会展示此任务的私人标题或简讯，旁人可能看到。"],
+    widget_off:["关闭桌面展示","不影响接收新投递。已下载的副本可能保留至设备下次同步。"]
+  };
+  function message(text="",error=false){
+    note.setAttribute("role",error?"alert":"status");note.textContent=text;
+  }
+  function hide(){
+    clearTimeout(timer);result.hidden=true;config.textContent="";
+  }
+  function cancel(){
+    form.hidden=true;form.reset();selected=null;
+    el("grantTitle").textContent=el("grantWarning").textContent="";
+  }
+  function clear(){
+    generation++;hide();cancel();message();
+    endpoint="";create.disabled=true;list.replaceChildren();
+  }
+  function reset(){clear();panel.open=false;panel.hidden=true}
+  function edit(action,row,section){
+    hide();cancel();message();
+    const adding=action==="create";
+    selected={action,id:row?.id,section};
+    fields.hidden=!adding;
+    for(const input of fields.querySelectorAll("input"))input.disabled=!adding;
+    el("grantTitle").textContent=adding?"新建个人栏目":row.name+" · "+row.agent+" / "+row.task;
+    el("grantWarning").textContent=actions[action][1];
+    el("grantSubmit").textContent=actions[action][0];
+    form.hidden=false;
+    el(adding?"grantName":"grantPassword").focus();
+  }
+  function render(row){
+    const section=document.createElement("section"),title=document.createElement("b");
+    const meta=document.createElement("small"),tools=document.createElement("div");
+    title.textContent=row.name;
+    meta.textContent=row.agent+" / "+row.task+" · "+
+      (!row.active?"已撤销":row.widget?"可在桌面显示":"桌面不显示");
+    section.append(title,meta);
+    if(row.active){
+      tools.className="sourceTools";
+      for(const action of [row.widget?"widget_off":"widget_on","rotate","revoke"]){
+        const button=document.createElement("button");
+        button.textContent=actions[action][0];
+        if(action==="revoke")button.className="danger";
+        button.onclick=()=>edit(action,row,section);tools.append(button);
+      }
+      section.append(tools);
+    }
+    return section;
+  }
+  function busy(value){
+    create.disabled=value;
+    for(const button of panel.querySelectorAll("#grantList button,#grantForm button"))button.disabled=value;
+  }
+  // 复制配置后转到别的页面，避免再回本页时凭据仍然可见。
+  document.addEventListener("visibilitychange",()=>{
+    if(document.hidden){hide();el("grantPassword").value=""}
+  });
+  panel.ontoggle=async()=>{
+    clear();
+    if(panel.hidden||!panel.open)return;
+    const id=generation;
+    message("正在读取授权…");
+    try{
+      const data=await api("/admin/grants");
+      if(id!==generation||!panel.open)return;
+      endpoint=data.endpoint;
+      list.replaceChildren(...data.grants.map(render));
+      message(data.grants.length?"":"还没有投递授权。");
+      busy(false);
+    }catch(e){
+      if(id!==generation)return;
+      if(e.status===403){reset();return}
+      message(e.message,true);
+    }
+  };
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(!selected||panel.hidden||!panel.open||create.disabled)return;
+    const id=generation,{action,id:key,section}=selected,adding=action==="create";
+    const password=el("grantPassword").value;
+    el("grantPassword").value="";
+    const data=adding?{agent:el("grantAgent").value.trim(),task:el("grantTask").value.trim(),
+      name:el("grantName").value.trim(),password}:{action,password};
+    if(adding&&(!data.name||![data.agent,data.task].every(value=>/^[a-z][a-z0-9_-]{0,47}$/.test(value)))){
+      message("请输入栏目名称和有效的助手、任务标识。",true);return;
+    }
+    busy(true);message("正在保存…");
+    try{
+      const row=await api("/admin/grants"+(adding?"":"/"+encodeURIComponent(key)),data);
+      if(id!==generation||!panel.open)return;
+      cancel();
+      const {id:grant,agent,task,name,widget,active}=row;
+      const node=render({id:grant,agent,task,name,widget,active});
+      section?.remove();
+      list.prepend(node);message("已保存。");
+      if(adding||action==="rotate"){
+        if(!endpoint||!row.key)throw Error("未取得完整配置，请重新展开列表并更换密钥。");
+        config.textContent=JSON.stringify({kind:"shiye-personal-v1",endpoint,grant,agent,task,key:row.key});
+        if(document.hidden){hide();message("已保存。如需新配置，请更换密钥。");return}
+        result.hidden=false;timer=setTimeout(hide,60000);
+        el("grantCopy").focus();
+      }
+    }catch(e){if(id===generation)message(e.message,true)}
+    finally{if(id===generation)busy(false)}
+  };
+  create.onclick=()=>edit("create");
+  el("grantCancel").onclick=()=>{cancel();message()};
+  el("grantHide").onclick=()=>{hide();message()};
+  el("grantCopy").onclick=async()=>{
+    const value=config.textContent;
+    if(!value)return;
+    try{
+      if(navigator.clipboard)await navigator.clipboard.writeText(value);
+      else{
+        config.focus();window.getSelection().selectAllChildren(config);
+        if(!document.execCommand("copy"))throw Error();
+      }
+      if(value===config.textContent)message("已复制投递配置。");
+    }catch{
+      if(value===config.textContent)message("请手动选中上方配置并复制。",true);
+    }
+  };
+  return {reset,bind:client=>{api=client}};
 })();

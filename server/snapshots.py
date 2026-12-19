@@ -97,6 +97,8 @@ def prepare(bundle,dest):
                     c.execute("UPDATE profile SET enabled=0,password=''")
                 elif c.execute("SELECT 1 FROM sqlite_master WHERE name='profile'").fetchone():
                     raise ValueError('unexpected member database')
+                import agent_grants
+                agent_grants.revoke_all(c)
                 c.execute('DELETE FROM devices')
                 c.execute('DELETE FROM pairing')
                 c.commit()

@@ -81,6 +81,8 @@ def change_primary(changes):
         if not initial:
             browser.password_record(changes['password'],True)
             with store.db(True) as c:
+                import agent_grants
+                agent_grants.revoke_all(c)
                 c.execute('DELETE FROM devices')
                 c.execute('DELETE FROM pairing')
         browser.replace(changes['password'])
@@ -130,6 +132,8 @@ def update(name,changes):
                     raise ValueError()
                 c.execute('UPDATE profile SET enabled=? WHERE username=?',(changes['enabled'],name))
             if reset or not changes['enabled']:
+                import agent_grants
+                agent_grants.revoke_all(c)
                 c.execute('DELETE FROM devices')
                 c.execute('DELETE FROM pairing')
         if reset or not changes['enabled']:

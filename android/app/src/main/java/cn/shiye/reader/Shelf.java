@@ -255,7 +255,8 @@ public class Shelf extends AppWidgetProvider {
         for(int i=0;i<list.length();i++)seen.add(list.getJSONObject(i).getString("id"));
         for(int i=0;i<extra.length()&&list.length()<LIMIT;i++){
             JSONObject row=extra.getJSONObject(i);
-            if(!"subscription".equals(row.optString("category"))||!seen.add(row.getString("id")))continue;
+            if(!"subscription".equals(row.optString("category"))||row.optBoolean("private_agent")||
+                    row.has("widget")&&!row.optBoolean("widget")||!seen.add(row.getString("id")))continue;
             list.put(new JSONObject(row,new String[]{"id","source","source_name","revision","published","title"}));
         }
     }
@@ -264,7 +265,7 @@ public class Shelf extends AppWidgetProvider {
         if(e instanceof java.net.SocketTimeoutException)return "连接超时";
         if(e instanceof Hub.Problem p)return switch(p.status){
             case 400,404->"请核对 Hub 版本";
-            case 401->"请重新配对";
+            case 401->"请重新登录";
             case 403->"访问受限";
             case 429->"请求过多";
             default->"服务暂不可用";
@@ -279,21 +280,39 @@ public class Shelf extends AppWidgetProvider {
                 network.getRestrictBackgroundStatus()==android.net.ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED;
         }catch(RuntimeException ignored){return false;}
     }
+    static void enforcePolicy(JSONArray rows,boolean scoped) throws JSONException {
+        for(int i=rows.length()-1;i>=0;i--){
+            JSONObject row=rows.getJSONObject(i);
+            if((scoped||row.optBoolean("private_agent"))&&!Boolean.TRUE.equals(row.opt("widget")))rows.remove(i);
+        }
+    }
     private static JSONObject request(Hub h,String mode,String session) throws Exception {
         String query=group(mode)?"group&group_id="+mode.substring(2):mode;
         JSONObject result=h.call("widget/highlights?mode="+query+"&limit="+LIMIT,"GET",null,session);
         JSONArray rows=result.getJSONArray("items");
+        boolean scoped=result.optInt("widget_policy")>=2;
+        enforcePolicy(rows,scoped);
         if(group(mode)&&(!mode.substring(2).equals(result.optString("group_id"))||
             !result.has("group_name")||result.optString("group_name").isEmpty()&&rows.length()!=0))
             throw new JSONException("group");
-        if(!group(mode)&&!result.has("limit")&&rows.length()==5&&session.equals(h.generation())){
+        if(!scoped&&!group(mode)&&!result.has("limit")&&rows.length()==5&&session.equals(h.generation())){
             try{
                 expand(result,h.call("items?filter=following&limit="+LIMIT,"GET",null,session).getJSONArray("items"));
             }catch(Exception unavailable){
-                if(!h.paired()||!session.equals(h.generation()))throw unavailable;
+                if(!h.paired()||!session.equals(h.generation())||unavailable instanceof Hub.Problem p&&p.denied())
+                    throw unavailable;
             }
         }
         return result;
+    }
+    // 明确拒绝时删除本模式的快照，断网、超时或旧账号的迟到响应不影响离线内容。
+    static void discardIfDenied(Hub h,String mode,String session,Exception failure){
+        if(!(failure instanceof Hub.Problem p)||!p.remote||!p.denied())return;
+        synchronized(Hub.class){
+            if(session.isEmpty()||!session.equals(h.generation()))return;
+            epoch++;
+            h.prefs.edit().remove("shelf."+mode).remove("shelf."+mode+".at").apply();
+        }
     }
     // 网络成功但快照在途中被停订或换组作废时重取一次，绝不把旧内容写回。
     private static boolean fetch(Hub h,String mode,boolean active,String session){
@@ -313,6 +332,7 @@ public class Shelf extends AppWidgetProvider {
                 return true;
             }catch(Exception e){
                 synchronized(Hub.class){
+                    discardIfDenied(h,mode,session,e);
                     if(active&&session.equals(h.generation())){
                         String phase=onScreen?"前台":"后台";
                         String error=reason(e);

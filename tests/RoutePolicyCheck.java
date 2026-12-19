@@ -28,6 +28,16 @@ public final class RoutePolicyCheck {
     public static void main(String[] args) throws Exception {
         check(!RoutePolicy.canSwitch("cache/check","POST"));
         check(RoutePolicy.canSwitch("items?filter=all","GET"));
+        // 只允许内层已认证请求撤销自身，禁止裸 DELETE 或指定其他设备。
+        check(RoutePolicy.personal("session","DELETE"));
+        for(String path:new String[]{"session/alice","session?id=2","devices","admin/devices","sources"})
+            check(!RoutePolicy.personal(path,"DELETE"));
+        check(!RoutePolicy.personal("session","POST"));
+        check(RoutePolicy.samePageScope(10,10,true,true));
+        check(RoutePolicy.samePageScope(10,10,false,false));
+        check(!RoutePolicy.samePageScope(10,11,false,false));
+        check(!RoutePolicy.samePageScope(10,10,false,true));
+        check(!RoutePolicy.samePageScope(10,10,true,false));
         String stamp="1710000000."+"0".repeat(32);
         check(RoutePolicy.proof(A,stamp,V6,"GET","items?q=x",new byte[0]).equals(
                 "Shiye1 "+stamp+".f4d276f09551b94961ae0955d9fbdd18188c4ed1c6bc6b9050db2905e3170834"));

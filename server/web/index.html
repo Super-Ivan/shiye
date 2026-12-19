@@ -24,13 +24,13 @@
 <div hidden id="profileTools">
 <form id="exportForm" method="post">
 <b>导出我的数据</b>
-<p>ZIP 内有订阅与分组清单（JSON）、文章文字与阅读记录（JSONL），可用 OPML 导入已启用的 HTTPS 订阅。文件不含配图、密码和设备授权，可能包含私人链接，请妥善保管。</p>
+<p>ZIP 内有订阅与分组清单（JSON）、文章文字与阅读记录（JSONL），可用 OPML 导入已启用的 HTTPS 订阅。已停订来源、已撤下但仍保存在库中的笔记和私人投递正文也会导出。文件可能含私人链接，不含配图、密码和授权密钥，请妥善保管。</p>
 <label>当前密码<input id="exportPassword" type="password" autocomplete="current-password" required></label>
 <button type="submit">下载 ZIP</button>
 <p id="exportStatus" role="status"></p>
 </form>
 <details hidden id="closeAccount"><summary>注销账号</summary>
-<p>请先导出需要的数据。注销会立即退出所有设备。7 天内可联系管理员恢复，期满后清理个人数据。已有备份按原计划轮换，设备上下载的文件不会远程删除。</p>
+<p>请先导出需要的数据。注销会立即退出所有设备并撤销个人投递授权。7 天内可联系管理员恢复，期满后清理个人数据。已有备份按原计划轮换，设备上下载的文件不会远程删除。</p>
 <form id="closeForm" method="post">
 <label>输入当前账号确认<input id="closeUsername" autocapitalize="none" spellcheck="false" autocomplete="off" maxlength="24" required></label>
 <label>当前密码<input id="closePassword" type="password" autocomplete="current-password" required></label>
@@ -46,7 +46,7 @@
 <label>当前口令<input id="currentPassword" type="password" autocomplete="current-password" required></label>
 <label>新口令<input id="newPassword" type="password" autocomplete="new-password" placeholder="至少 6 个字符，建议使用长口令" required></label>
 <label>再次输入新口令<input id="confirmPassword" type="password" autocomplete="new-password" required></label>
-<p>更改后此账号的所有浏览器需要重新登录。<span id="pairEffect">未使用的配对码失效，已配对的手机不受影响。</span></p>
+<p>更改后此账号的所有浏览器需要重新登录。<span id="pairEffect">个人投递授权和未使用的配对码失效，已配对的手机不受影响。</span></p>
 <button class="primary">修改口令</button>
 </form>
 <button id="revokeBrowsers">退出所有浏览器</button>
@@ -95,8 +95,34 @@
 <button class="primary">验证并添加</button>
 </form>
 <p id="sourceMessage" role="status"></p><div id="sourceRows"></div></details>
+<details hidden id="grants"><summary>个人投递 · Agent</summary>
+<p>公开内容可在「管理订阅源」添加 RSS 或 Atom。私人日报可为指定助手授权一个任务，仅通过内网 HTTPS 投递。助手不能读取你的订阅和文章。</p>
+<button type="button" id="grantNew" disabled>新建投递授权</button>
+<form id="grantForm" method="post" autocomplete="off" hidden>
+<b id="grantTitle"></b>
+<div id="grantFields">
+<label>栏目名称<input id="grantName" placeholder="例如 每日书讯" maxlength="60" required></label>
+<div class="grantNames">
+<label>助手标识<input id="grantAgent" placeholder="bookbot" maxlength="48" required spellcheck="false" autocapitalize="none" aria-describedby="grantHint"></label>
+<label>任务标识<input id="grantTask" placeholder="daily" maxlength="48" required spellcheck="false" autocapitalize="none" aria-describedby="grantHint"></label>
+</div>
+<p id="grantHint">标识以小写字母开头，限 48 位，可含数字、下划线或连字符。新授权默认不在桌面组件展示。</p>
+</div>
+<p id="grantWarning"></p>
+<label>当前阅读账号密码<input type="password" id="grantPassword" autocomplete="off" required></label>
+<div class="sourceTools"><button class="primary" id="grantSubmit"></button><button type="button" id="grantCancel">取消</button></div>
+</form>
+<div id="grantResult" hidden>
+<b>保存投递配置</b>
+<p>配置含密钥，仅显示这一次，1 分钟后自动隐藏。请私下交给指定助手，通过内网 HTTPS 投递。复制后注意清理剪贴板。</p>
+<code id="grantConfig" tabindex="0" aria-label="投递配置"></code>
+<div class="sourceTools"><button type="button" id="grantCopy">复制配置</button><button type="button" id="grantHide">立即隐藏</button></div>
+</div>
+<p id="grantNote" role="status"></p>
+<div id="grantList"></div>
+</details>
 <details id="devices"><summary>管理已配对设备</summary>
-<p>在手机的「订阅源 → 更多 → 阅读设置」核对设备编号。撤销设备授权会停止内网和远程同步，无法抹除手机上已有的离线内容。</p>
+<p>在手机的「连接」中核对设备编号。撤销设备授权会停止内网和远程同步，无法抹除手机上已有的离线内容。</p>
 <div id="devicesList"></div><button id="reloadDevices">刷新设备</button></details>
 <details id="connection"><summary>导出服务器配置</summary>
 <p>预配置版请核对预填地址，通用版请填写 Hub 的 HTTPS 地址和端口。手机尚未信任自签名证书时，可在 App 中导入下方配置，再通过独立渠道核对证书指纹。文件不含配对码。</p>
@@ -128,7 +154,7 @@
 <div hidden id="agentHelp">
 <p><strong>接入 Agent</strong></p>
 <p>公开文章优先用 RSS 或 Atom，在「管理订阅源」添加公开 HTTPS 地址。不要把私人报告或含密钥的链接公开。</p>
-<p>私人日报需要签收时，管理员可给每个发送者分配独立身份和任务。例如让示例助手 bookbot 只投递 daily 书讯。发送工具自动签名、核对回执，网络中断可按原批次重试。签收仅表示 Hub 已收件。请勿在网页粘贴密钥。</p>
+<p>私人日报请按任务独立授权。授权只允许助手投递并获取回执。暂停栏目会停止接收，关闭桌面展示不影响投递，撤销授权可让旧密钥失效。已下载的副本无法远程抹除。</p>
 </div></details>
 <div id="readingContent">
 <form id="search" autocomplete="off"><select id="source" aria-label="订阅源"></select><input id="query" type="search" placeholder="搜索标题或正文" maxlength="100" aria-label="搜索"><button>查找</button></form>

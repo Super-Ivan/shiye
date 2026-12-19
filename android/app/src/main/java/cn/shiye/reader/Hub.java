@@ -162,7 +162,7 @@ final class Hub {
     private String binding(){return prefs.getString("routeIv","");}
     boolean routesDisabled(){return prefs.getBoolean("lanOnly",false);}
     boolean routesEnabled(){return paired()&&!routesDisabled()&&!binding().isEmpty();}
-    private long network(){
+    long network(){
         android.net.ConnectivityManager cm=ctx.getSystemService(android.net.ConnectivityManager.class);
         android.net.Network net=cm==null?null:cm.getActiveNetwork();
         return net==null?0:net.getNetworkHandle();
@@ -390,7 +390,7 @@ final class Hub {
         try{
             reply=receive(target,imported,"session","GET",null,previous,null,profile);
         }catch(Problem denied){
-            if(denied.status==401){
+            if(denied.status==401&&!denied.remote){
                 saved.remove(id,profile.getString("savedEntry"));
                 throw new Problem(401,"该设备授权已失效，请重新登录");
             }
@@ -475,7 +475,37 @@ final class Hub {
 
     static class Problem extends IOException {
         final int status;
-        Problem(int s,String msg){super(msg);status=s;}
+        final boolean remote;
+        Problem(int s,String msg){this(s,msg,false);}
+        Problem(int s,String msg,boolean remote){super(msg);status=s;this.remote=remote;}
+        boolean denied(){return status==401||status==403||status==404||status==410||status==412;}
+    }
+
+    // 仅识别协议约定的错误码。不把代理返回的正文、地址或授权信息显示给用户。
+    static Problem specificProblem(int status,HttpsURLConnection connection){
+        if(status!=409&&status!=429)return null;
+        try(InputStream in=connection.getErrorStream()){
+            if(in==null)return null;
+            byte[] buffer=new byte[1024];
+            int size=0,n;
+            while(size<buffer.length&&(n=in.read(buffer,size,buffer.length-size))!=-1)size+=n;
+            return specificProblem(status,new JSONObject(new String(buffer,0,size,StandardCharsets.UTF_8)));
+        }catch(Exception ignored){return null;}
+    }
+    static Problem specificProblem(int status,JSONObject result){
+        String message=switch(result.optString("error")){
+            case "device_limit" -> "设备授权已满，请先在网页撤销旧设备";
+            case "source_limit","limit" -> "来源总数已满，归档仍占名额。可查看或恢复已有订阅";
+            case "quota_exceeded" -> switch(result.optString("resource")){
+                case "fetches" -> "近一小时抓取已达上限，请稍后重试";
+                case "items" -> "入库文章已达上限，请联系管理员调整配额";
+                case "mib" -> "存储已达上限，请联系管理员调整配额";
+                case "sources" -> "启用订阅已达上限，请先暂停其他订阅或联系管理员";
+                default -> "已达个人配额，请在「连接」查看用量";
+            };
+            default -> null;
+        };
+        return message==null?null:new Problem(status,message);
     }
 
     // 将来源标记留在内存里，异步回调保存结果时不依赖可能已改变的当前线路。
@@ -483,6 +513,18 @@ final class Hub {
         RemoteResult(String raw) throws JSONException {super(raw);}
     }
     static boolean remoteResult(JSONObject result){return result instanceof RemoteResult;}
+
+    // 内网快照可能含私人报告。不能因为 25 秒选路缓存到期就恢复旧标题。
+    boolean canReadLocalList(){
+        return !prefs.getBoolean("localListBlocked",false);
+    }
+
+    private void allowLocalList(String session,boolean allowed){
+        synchronized(Hub.class){
+            if(session.equals(generation())&&canReadLocalList()!=allowed)
+                prefs.edit().putBoolean("localListBlocked",!allowed).apply();
+        }
+    }
 
     JSONObject get(String path) throws Exception {
         String session=generation();
@@ -516,6 +558,8 @@ final class Hub {
     private JSONObject request(String target,String imported,String path,String method,JSONObject data,String session) throws Exception {
         Reply reply=receive(target,imported,path,method,data,session);
         String text=new String(reply.bytes,StandardCharsets.UTF_8);
+        if("session".equals(path)&&"DELETE".equals(method)&&!Boolean.TRUE.equals(new JSONObject(text).opt("ok")))
+            throw new Problem(0,"服务器未确认退出");
         if(!reply.remote)return new JSONObject(text);
         RemoteResult result=new RemoteResult(text);
         // 普通远程阅读响应不能授予编辑权限。
@@ -547,6 +591,8 @@ final class Hub {
         if(jobSession.get()!=null&&!session.equals(jobSession.get()))throw new IOException();
         if(path.equals("pair")||path.equals("login")||path.equals("register"))throw new IOException();
         boolean checking=candidate!=null;
+        boolean logout=path.equals("session")&&method.equals("DELETE");
+        if(logout&&data!=null)throw new IOException();
         boolean personal=RoutePolicy.personal(path,method);
         if(checking&&(!path.equals("session")||!method.equals("GET")))throw new IOException();
         RoutePolicy savedRoutes=checking&&candidate.has("routes")?routes(candidate.getJSONObject("routes")):null;
@@ -573,8 +619,10 @@ final class Hub {
                 boolean signed=false,manage=false;
                 String endpoint=target,credential="";
                 if(remote){
+                    if(path.startsWith("items?")||path.equals("session")&&!checking)allowLocalList(session,false);
                     RoutePolicy policy=checking?savedRoutes:decryptRoutes(target,session,iv);
-                    manage=policy.manage&&personal;
+                    // 注销只撤销当前线路凭据所属设备。旧式 Bearer 线路不发送此类请求。
+                    manage=personal&&(logout?policy.signed:policy.manage);
                     if(!manage&&!RoutePolicy.allowed(path,method))
                         throw new Problem(403,"此设备只可远程阅读，管理订阅请连接内网");
                     signed=policy.signed;
@@ -610,6 +658,7 @@ final class Hub {
                 }else if(!credential.isEmpty())conn.setRequestProperty("Authorization","Bearer "+credential);
                 byte[] bytes=exchange(conn,path,method,payload,session,attempt,switching,target,imported,iv,checking);
                 if(!checking)checkSession(target,imported,session,remote?iv:null);
+                if(!checking&&!remote&&path.startsWith("items?"))allowLocalList(session,true);
                 if(!checking&&switching)recent.remember(attempt.route,iv,handle,android.os.SystemClock.elapsedRealtime());
                 return new Reply(bytes,attempt.route,false);
             }catch(Exception failed){
@@ -644,11 +693,22 @@ final class Hub {
             attempt.sent=true;
             try(OutputStream out=conn.getOutputStream()){out.write(payload);}
         }
+        if("DELETE".equals(method)){
+            conn.connect();
+            attempt.sent=true;
+        }
         int status=conn.getResponseCode();
         if(status<200 || status>=300){
             if(config&&status!=401)throw new Problem(status,"无法获取远程阅读配置，请连接内网后重试");
             if(remote&&(status==401||status==403||status==404||status==410||status==412))
-                throw new Problem(403,"远程阅读未获授权或内容不可用，请回到内网核对");
+                throw new Problem(status,switch(status){
+                    case 401 -> "当前线路授权无效或已过期，请重新登录或在内网更新配置";
+                    case 403 -> "此入口拒绝访问（403），请核对权限或代理配置";
+                    case 404,410 -> "当前线路找不到此内容";
+                    default -> "内容已变化，请重新读取";
+                },true);
+            Problem specific=specificProblem(status,conn);
+            if(specific!=null)throw specific;
             if(status==401&&!checking){
                 synchronized(Hub.class){if(session.equals(generation()))forget();}
             }

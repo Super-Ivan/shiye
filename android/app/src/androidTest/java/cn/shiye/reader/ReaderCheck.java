@@ -598,6 +598,18 @@ public final class ReaderCheck extends Instrumentation {
         final String secret=sample;
         if(secret==null||secret.length()<16||routeCert.contains(secret))throw new AssertionError("invalid test data");
         checkSavedServers(h);
+        String scope=h.generation();
+        for(int status:new int[]{401,403,410}){
+            JSONObject cached=new JSONObject().put("items",new org.json.JSONArray().put(
+                    new JSONObject().put("private_agent",true).put("title","private-fixture")));
+            h.save("shelf.picks",cached);
+            Shelf.discardIfDenied(h,"picks",scope,new java.net.SocketTimeoutException());
+            Shelf.discardIfDenied(h,"picks","other-session",new Hub.Problem(status,"denied",true));
+            if(!h.prefs.contains("shelf.picks"))throw new AssertionError("offline snapshot lost");
+            Shelf.discardIfDenied(h,"picks",scope,new Hub.Problem(status,"denied",true));
+            if(h.prefs.contains("shelf.picks")||h.prefs.contains("shelf.picks.at"))
+                throw new AssertionError("denied widget retained private titles");
+        }
         JSONObject login=new JSONObject().put("username","alice").put("password",secret);
         JSONObject remote=PublicLogin.remote("https://read.example.org:19093",login,routeCert,packet->{
             if(packet.toString().contains(secret))throw new AssertionError("plaintext credential");
@@ -623,6 +635,16 @@ public final class ReaderCheck extends Instrumentation {
                         result.getJSONArray("sources").length()!=1))throw new AssertionError("remote management");
             }
             probeResult+="; encrypted source add and list";
+            JSONObject exit=new JSONObject().put("method","DELETE").put("path","session")
+                    .put("body",new JSONObject()).put("credential",credential);
+            String endpoint="https://read.example.org:19093";
+            JSONObject receipt=PublicLogin.remote(endpoint,exit,routeCert,transport,new RoutePolicy.Attempt(RoutePolicy.DIRECT));
+            if(!receipt.getBoolean("ok"))throw new AssertionError("missing logout receipt");
+            try{
+                PublicLogin.remote(endpoint,exit,routeCert,transport,new RoutePolicy.Attempt(RoutePolicy.DIRECT));
+                throw new AssertionError("revoked credential accepted");
+            }catch(Hub.Problem denied){if(denied.status!=401)throw denied;}
+            probeResult+="; revoke own device";
         }
         String primary=h.account();
         if(!"admin".equals(primary)&&!"reader_fixture".equals(primary))throw new AssertionError("pair account");
@@ -758,6 +780,25 @@ public final class ReaderCheck extends Instrumentation {
         throw new AssertionError("saved profile missing");
     }
     private static void checkLoginRules() throws Exception {
+        if(!ConnectionPage.routeNotice("follow",false,Hub.AUTO,true).isEmpty())
+            throw new AssertionError("normal account should not require manual sync");
+        for(String state:new String[]{"pending","custom","disabled","expired","unconfigured","changed"})
+            if(ConnectionPage.routeNotice(state,false,Hub.AUTO,true).isEmpty())
+                throw new AssertionError("missing route state");
+        if(!ConnectionPage.routeNotice("",true,RoutePolicy.LAN,false).contains("恢复自动")||
+                !ConnectionPage.routeNotice("follow",false,RoutePolicy.LAN,true).contains("固定"))
+            throw new AssertionError("local preference");
+        JSONObject caps=new JSONObject().put("sources",2).put("items",10).put("mib",128).put("fetches",120);
+        String warning=ConnectionPage.describeQuota(new JSONObject().put("limits",caps).put("used",caps)
+                .put("total_sources",100).put("source_cap",100));
+        if(!warning.contains("归档")||!warning.contains("文章或空间")||!warning.contains("抓取次数"))
+            throw new AssertionError("quota messages");
+        org.json.JSONArray rows=new org.json.JSONArray().put(new JSONObject().put("widget",true))
+                .put(new JSONObject().put("widget",false)).put(new JSONObject().put("private_agent",true))
+                .put(new JSONObject());
+        Shelf.enforcePolicy(rows,true);
+        if(rows.length()!=1||!rows.getJSONObject(0).getBoolean("widget"))
+            throw new AssertionError("widget policy");
         String shortPass="x2345678",longPass=new String(new char[128]).replace('\0','x');
         if(!LoginPage.registrationError("a_1",shortPass,shortPass).isEmpty()||
                 !LoginPage.registrationError("a23456789012345678901234",longPass,longPass).isEmpty())
@@ -795,11 +836,16 @@ public final class ReaderCheck extends Instrumentation {
                 feed.hub=h;
                 View entry=find(feed.screen,"连接");
                 if(entry==null||!entry.performClick())throw new AssertionError("connection entry");
-                if(find(feed.screen,"与账号订阅保持一致")==null)throw new AssertionError("follow mode");
+                if(find(feed.screen,"外出阅读")!=null||find(feed.screen,"同步线路")!=null)
+                    throw new AssertionError("obsolete access panel");
             });
             Hub.IO.submit(()->{}).get(20,java.util.concurrent.TimeUnit.SECONDS);
             waitForIdleSync();
             runOnMainSync(()->{
+                View info=find(feed.screen,"连接详情");
+                if(find(feed.screen,"已连接 · 自动")==null||find(feed.screen,"切换线路").isShown()||
+                        info==null||!info.performClick()||!find(feed.screen,"切换线路").isShown())
+                    throw new AssertionError("route details");
                 if(!find(feed.screen,"切换线路").performClick())throw new AssertionError("route menu");
             });
             // 等地址解密及 UI 回调完成，再核对实际弹窗中的条目。无障碍焦点可能仍在背后的页面。
@@ -898,10 +944,10 @@ public final class ReaderCheck extends Instrumentation {
         org.json.JSONArray extra=new org.json.JSONArray();
         for(int i=0;i<40;i++)extra.put(new JSONObject().put("id","sample"+i).put("title","简讯 "+i)
                 .put("source_name","测试频道").put("published",1700000000).put("excerpt","不应缓存")
-                .put("category",i==0?"knowledge":"subscription"));
+                .put("category",i==0?"knowledge":i==1?"agent":"subscription").put("private_agent",i==2));
         Shelf.expand(data,extra);
         if(data.getJSONArray("items").length()!=30||data.toString().contains("excerpt")||
-                data.getJSONArray("items").getJSONObject(0).getString("id").equals("sample0"))
+                !data.getJSONArray("items").getJSONObject(0).getString("id").equals("sample3"))
             throw new AssertionError("brief scope");
         SampleFeed feed=(SampleFeed)startActivitySync(new Intent(getTargetContext(),Main.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

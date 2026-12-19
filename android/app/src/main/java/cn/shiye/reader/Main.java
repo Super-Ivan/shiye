@@ -55,6 +55,8 @@ public class Main extends ReaderActivity {
     static final int OPEN_PROFILE=92,IMPORT_RSS=93,EDIT_SECTIONS=94;
     JSONObject sourceStatus;
     boolean offline;
+    private long feedNetwork=-1;
+    private boolean feedRemote;
     boolean checkingCache;
     long lastCheck;
     JSONObject opened;
@@ -193,6 +195,10 @@ public class Main extends ReaderActivity {
         if("connections".equals(page))connections();
         else if("checks".equals(page))checks();
         else if(!loading){
+            if("feed".equals(page)&&pager!=null&&hub.routesEnabled()&&feedNetwork!=hub.network()){
+                showFeed(false);
+                return;
+            }
             // 已缓存的 ID 无法覆盖其他设备刚加入收藏或改回未读的文章。
             if("feed".equals(page)&&pager==null&&stateFilter()&&(!searching||!query.isEmpty())&&
                     list.getFirstVisiblePosition()==0&&
@@ -311,6 +317,7 @@ public class Main extends ReaderActivity {
     void showFeed(boolean restore){
         begin("feed");
         historyLink=null;
+        if(restore&&hub.routesEnabled()&&feedNetwork!=hub.network())restore=false;
         if(!restore){items.clear();cursor="";savedIndex=savedTop=0;sourceStatus=null;offline=false;}
         if(searching){
             LinearLayout bar=box(true);pad(bar,6,4);screen.addView(bar);
@@ -359,7 +366,7 @@ public class Main extends ReaderActivity {
             else if(offline)offlineHint();
             else pageHint();
         }else if(pager!=null&&pager.resumeColumn()){
-            // 返回已有栏目时保持快照和锚点，显式刷新才重排。
+            // 仅内网栏目可直接恢复。自动选路时先确认当前可见范围，再恢复锚点。
         }else if(!searching||!query.isEmpty())load(false);
         else hint("输入关键词，查找文章、视频和笔记",null);
     }
@@ -410,31 +417,9 @@ public class Main extends ReaderActivity {
         if(loading)return;
         Shelf.syncVisible(hub,true);
         lastCheck=0;
-        if(hub.remoteActive()){load(false);return;}
-        if(stateFilter()||source<0||personalColumn()){hint("正在刷新…",null);load(false);return;}
-        if(!offline && sourceStatus!=null && sourceStatus.optInt("failures")>0 &&
-                sourceStatus.optLong("due")*1000L>System.currentTimeMillis()){
-            toast(retryTime(sourceStatus));
-            load(false);
-            return;
-        }
-        hint("正在同步订阅…",null);loading=true;
-        int sid=source;
-        async(()->hub.call("refresh","POST",sid>0?new JSONObject().put("source",sid):new JSONObject()),
-            r->pollSync(30),e->{loading=false;toast(Hub.message(e));load(false);});
-    }
-    void pollSync(int remaining){
-        int current=version;
-        screen.postDelayed(()->{
-            if(current!=version||isDestroyed())return;
-            async(()->hub.get("sync"),r->{
-                if(r.optBoolean("running")){
-                    if(remaining>1){pollSync(remaining-1);return;}
-                    toast("仍在后台同步，请稍后查看");
-                }
-                loading=false;Shelf.refresh(this);load(false);
-            },e->{loading=false;load(false);});
-        },1000);
+        // 下拉和列表刷新只取 Hub 已有内容。作者端抓取由 Hub 定时执行。
+        hint("正在刷新…",null);
+        load(false);
     }
     boolean personalColumn(){
         return tab==0&&source==0&&!searching&&sections!=null&&ReadingSections.group(sections.visible.get(section));
@@ -445,9 +430,19 @@ public class Main extends ReaderActivity {
         return sections==null?FILTERS[section]:sections.visible.get(section);
     }
     boolean stateFilter(){return "starred".equals(filter())||"unread".equals(filter());}
+    private void restartList(){
+        sourceStatus=null;offline=false;
+        applyPage(new JSONObject(),false);
+        load(false);
+    }
     void load(boolean more){
         if(loading)return;
+        long requestNetwork=hub.network();
+        if(more&&feedNetwork!=requestNetwork){restartList();return;}
         loading=true;
+        if(!more){feedNetwork=requestNetwork;feedRemote=false;}
+        boolean resume=!more&&pager!=null&&pager.restoreSpot;
+        if(pager!=null)pager.restoreSpot=false;
         String group=personalColumn()?sections.visible.get(section):null;
         String route=group!=null?ReadingSections.route(group):"items?filter="+filter()+(source>0?"&source="+source:source<0?"&group="+Uri.encode(sourceName):"")+(query.isEmpty()?"":"&q="+Uri.encode(query));
         cacheKey=route;
@@ -455,15 +450,27 @@ public class Main extends ReaderActivity {
         if(items.isEmpty())hint("正在读取…",null);
         async(()->group==null?hub.get(route+suffix):ReadingSections.readGroup(hub,group,suffix),result->{
             loading=false;
+            boolean remote=Hub.remoteResult(result);
+            if(more&&!RoutePolicy.samePageScope(feedNetwork,hub.network(),feedRemote,remote)){
+                restartList();return;
+            }
+            if(!more){
+                if(requestNetwork!=hub.network()){
+                    applyPage(new JSONObject(),false);
+                    hint("网络已切换，点此重新读取",()->load(false));return;
+                }
+                feedRemote=remote;
+            }
             if(group!=null&&pager!=null){
                 sections.titles.put(group,result.getString("sectionName"));
                 pager.rename(section);
             }
             if(!more&&!searching){
                 hub.save(route,result);
-                if(pager!=null)hub.prefs.edit().remove("columnSpot."+sections.visible.get(section)).apply();
+                if(pager!=null&&!resume)hub.prefs.edit().remove("columnSpot."+sections.visible.get(section)).apply();
             }
             applyPage(result,more);
+            if(resume)restoreListSpot();
             if(more&&pager!=null)hub.save(route,result.put("items",new JSONArray(items)));
             offline=false;
             sourceStatus=result.optJSONObject("source_status");
@@ -471,7 +478,8 @@ public class Main extends ReaderActivity {
             if(!more)checkCache(false);
         },err->{
             loading=false;
-            if(err instanceof Hub.Problem refused&&refused.status==403){
+            if(err instanceof Hub.Problem refused&&(refused.status==403||refused.status==401||
+                    refused.remote&&refused.denied())){
                 applyPage(new JSONObject(),false);
                 hint(Hub.message(err),()->load(false));return;
             }
@@ -483,7 +491,11 @@ public class Main extends ReaderActivity {
                 applyPage(new JSONObject(),false);
                 hint(Hub.message(err),()->load(false));return;
             }
-            if(!more&&!searching&&items.isEmpty()){
+            if(more&&(feedNetwork!=hub.network()||!feedRemote&&!hub.canReadLocalList())){
+                applyPage(new JSONObject(),false);
+                hint("连接范围已变化，点此重新读取",()->load(false));return;
+            }
+            if(!more&&!searching&&items.isEmpty()&&hub.canReadLocalList()){
                 if(route.equals("items?filter=starred")){
                     loading=true;
                     async(()->LocalCache.page(hub,route),snapshot->{
@@ -493,11 +505,17 @@ public class Main extends ReaderActivity {
                     return;
                 }
                 applyPage(hub.cached(route),false);
+                if(resume)restoreListSpot();
             }
             offline=true;
             if(items.isEmpty()||more)hint(Hub.message(err)+"，点此重试",()->load(more));
             else offlineHint();
         });
+    }
+    private void restoreListSpot(){
+        if(items.isEmpty()||pager==null)return;
+        JSONObject spot=hub.cached("columnSpot."+sections.visible.get(section));
+        if(spot.has("id"))list.setSelectionFromTop(ReadingPager.position(items,spot),spot.optInt("top"));
     }
     void applyPage(JSONObject obj,boolean more){
         if(!more)items.clear();
@@ -682,7 +700,7 @@ public class Main extends ReaderActivity {
                     if(key.equals("starred"))toast(value?"已加入收藏":"已取消收藏");
                 });
             }catch(Exception e){
-                boolean gone=e instanceof Hub.Problem && ((Hub.Problem)e).status==404;
+                boolean gone=e instanceof Hub.Problem p&&!p.remote&&p.status==404;
                 if(gone)purge(id,session);
                 runOnUiThread(()->{
                     if(isDestroyed())return;
@@ -752,7 +770,7 @@ public class Main extends ReaderActivity {
         String session=hub.generation();
         async(()->{
             try{return hub.get("items/"+key);}
-            catch(Hub.Problem e){if(e.status==404)purge(key,session);throw e;}
+            catch(Hub.Problem e){if(e.status==404&&!e.remote)purge(key,session);throw e;}
         },article->{
             screen.removeView(msg);
             hub.save("article."+key,article);
@@ -761,7 +779,7 @@ public class Main extends ReaderActivity {
             if(!article.optBoolean("read"))change(article,"read",true);
         },e->{
             JSONObject cached=hub.cached("article."+key);
-            if(e instanceof Hub.Problem p&&(p.status==404||p.status==403)){
+            if(e instanceof Hub.Problem p&&p.denied()){
                 msg.setText(Hub.message(e));return;
             }
             if(cached.has("body")){
@@ -1172,34 +1190,24 @@ public class Main extends ReaderActivity {
         sessionDialog=new AlertDialog.Builder(this).setTitle("退出并清除本机缓存？")
                     .setMessage("服务器保留订阅、已读和收藏。本机会清除当前账号的登录凭据、缓存和正文位置。其他已记住的账号仍可登录，X 登录需在 X 页单独清除。")
                     .setNegativeButton("取消",null).setPositiveButton("退出",(d,k)->async(()->hub.call("session","DELETE",null),
-                        r->forget(),e->sessionDialog=new AlertDialog.Builder(this).setTitle("无法从服务器退出")
-                            .setMessage("只清除本机后，服务器上的设备授权可能仍有效。请在管理页撤销旧设备。")
+                        r->forget(),e->sessionDialog=new AlertDialog.Builder(this).setTitle("未确认服务器已退出")
+                            .setMessage(Hub.message(e)+"\n只清除本机后，服务器仍可能保留设备授权。请用原账号在网页撤销旧设备。")
                             .setNegativeButton("取消",null).setPositiveButton("只清除本机",(a,b)->forget()).show())).show();
     }
     void settings(){
         boolean[] options={hub.prefs.getBoolean("images",true)};
         LinearLayout title=box(false);pad(title,24,16);
         title.addView(text("阅读设置",20,INK,true));
-        title.addView(text(hub.server(),14,MUTED,false));
-        TextView device=text("正在核对设备编号…",14,MUTED,false);title.addView(device);
         title.addView(action("连接与设备",()->{readingSettings.dismiss();connections();}));
         title.addView(action("X 推荐 · 打开方式与入口",()->{readingSettings.dismiss();XPage.settings(this);}));
         readingSettings=new AlertDialog.Builder(this).setCustomTitle(title)
                 .setMultiChoiceItems(new String[]{"从原站加载配图"},options,(d,i,on)->hub.prefs.edit().putBoolean("images",on).apply())
                 .setPositiveButton("完成",null)
                 .show();
-        async(()->hub.get("session"),r->{
-            String id=r.getString("id");
-            hub.prefs.edit().putString("deviceId",id).apply();
-            device.setText(getString(R.string.device_id,id));
-        },e->{
-            String id=hub.prefs.getString("deviceId","");
-            device.setText(id.isEmpty()?"暂时无法获取设备编号":getString(R.string.device_id,id));
-        });
     }
     void checks(){
         begin("checks");
-        header("连接与桌面检查",true);line(screen);
+        header("桌面组件与离线检查",true);line(screen);
         ScrollView scroll=new ScrollView(this);
         LinearLayout body=box(false);pad(body,20,16);scroll.addView(body);add(screen,scroll,MATCH,0,1);
         String appVersion="";
@@ -1207,11 +1215,6 @@ public class Main extends ReaderActivity {
         catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
         body.addView(text(getString(R.string.app_name)+" "+appVersion+"   ·   Android "+Build.VERSION.RELEASE,14,MUTED,false));
         gap(body,16);
-        TextView connection=text("正在连接…",18,INK,true);body.addView(connection);
-        gap(body,12);
-        TextView retry=action("重新检查",this::checks);
-        retry.setEnabled(false);body.addView(retry);line(body);gap(body,16);
-        body.addView(action("切换线路与管理设备",this::connections));line(body);gap(body,16);
         int[] ids=AppWidgetManager.getInstance(this).getAppWidgetIds(new ComponentName(this,Shelf.class));
         body.addView(text("桌面组件   "+ids.length+" 个",18,INK,true));gap(body,8);
         if(ids.length==0){
@@ -1265,10 +1268,6 @@ public class Main extends ReaderActivity {
             if(info!=null)provider="系统 WebView "+info.versionName+"。请从文章详情打开原文验证加载。";
         }catch(RuntimeException|LinkageError ignored){}
         body.addView(text(provider,14,MUTED,false));
-        async(()->hub.inspectRoute(hub.preference(),false),result->{
-            result.getString("id");connection.setText("已连接 · "+hub.routeLabel());connection.setTextColor(GREEN);
-            retry.setEnabled(true);
-        },e->{connection.setText(Hub.message(e));connection.setTextColor(RED);retry.setEnabled(true);});
     }
     TextView snapshot(String label,String mode,int count){
         long at=hub.prefs.getLong("shelf."+mode+".at",0);

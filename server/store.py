@@ -231,8 +231,10 @@ FIELDS = """i.id,i.source,s.name source_name,i.native_id,i.title,substr(i.body,1
             i.kind,s.category,i.url,i.image,i.published,i.collected,i.revision,
             coalesce(t.read,0) read,coalesce(t.starred,0) starred"""
 JOIN = ' FROM items i JOIN sources s ON s.id=i.source LEFT JOIN state t ON t.id=i.id WHERE i.active=1 '
-# 个人桌面直接展示启用来源的简讯。旧投递端的 widget 标记不影响历史或新增条目。
-WIDGET = "s.enabled=1 AND s.url NOT LIKE 'local:manual:%'"
+# 保留旧任务的桌面规则。个人 Agent 只有收件人明确允许的条目才进入组件。
+WIDGET = """s.enabled=1 AND s.url NOT LIKE 'local:manual:%'
+            AND (s.url NOT LIKE 'local:personal-agent:%' OR EXISTS(
+            SELECT 1 FROM inbox_allowed a WHERE a.item=i.id))"""
 
 
 def expose(row):

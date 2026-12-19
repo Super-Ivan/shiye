@@ -30,6 +30,9 @@ import store
 import accounts
 import login_transport
 import registration
+import agent_grants
+import inbox
+import inbox_protocol as wire
 import lifecycle
 import personal_data
 import quota
@@ -85,7 +88,6 @@ fetch_pool=ThreadPoolExecutor(3,thread_name_prefix='feed')
 releases=Path('/releases')
 public_cert=Path('/tls/hub.crt')
 packages={
-    r'Shiye-Lab-[0-9]+\.[0-9]+\.[0-9]+\.apk':'拾页体验版 · X 浏览与订阅管理（独立安装）',
     r'Shiye-[0-9]+\.[0-9]+\.[0-9]+\.apk':'拾页 · Android 8+',
     r'FeedBridge-[0-9]+\.[0-9]+\.[0-9]+-window-x86\.fpk':'FeedBridge · 飞牛窗口版 x86 未签名调试包',
     r'FeedBridge-[0-9]+\.[0-9]+\.[0-9]+-x86\.fpk':'FeedBridge · 飞牛 x86 未签名调试包',
@@ -302,6 +304,12 @@ def auth():
         if (request.endpoint=='pair' or request.headers.get('Authorization','').startswith('Bearer ')
                 or (request.method not in ('GET','HEAD') and request.headers.get('Origin')!='http://'+request.host)):
             return {'error':'denied'},403
+    if request.endpoint=='personal_inbox':
+        if not request.headers.get('X-Shiye-Grant') or store.primary_user()==accounts.OWNER:
+            abort(404)
+        if not request.is_secure or request.environ.get('shiye.web') or ipaddress.ip_address(request.remote_addr) not in lan:
+            abort(403)
+        return
     if request.endpoint in ('health','pair','portal','login','resume','phone_login','entry'):
         return
     value = request.headers.get('Authorization','')
@@ -519,6 +527,10 @@ def change_password():
                 if browser.check(secret,browser.credential()):
                     return {'error':'distinct_password'},400
         try:
+            if store.space.get()!=accounts.OWNER:
+                browser.password_record(secret,True)
+                with store.db(True) as c:
+                    agent_grants.revoke_all(c)
             browser.replace(secret)
         except (ValueError,UnicodeError):
             return {'error':'new_password'},400
@@ -717,6 +729,62 @@ def change_account(username):
     return {'ok':True}
 
 
+@app.post(wire.PATH,provide_automatic_options=False)
+def personal_inbox():
+    # 此路由只接收独立凭据，既不复用网页授权也不接收指定账号。反代端口先行拒绝。
+    if (request.query_string or request.environ.get('RAW_URI')!=wire.PATH or
+            request.mimetype!='application/json' or request.content_length is None or
+            any(h in request.headers for h in ('Cookie','Origin','Authorization','Content-Encoding','Transfer-Encoding'))):
+        abort(400)
+    request.max_content_length=wire.LIMIT
+    if request.content_length>wire.LIMIT:
+        abort(413)
+    if not throttle.allow('site','personal_inbox',180):
+        return {'error':'slow_down'},429
+    return agent_grants.submit(request.headers.get('X-Shiye-Grant',''),request.headers,request.get_data())
+
+
+def _inbox_endpoint():
+    origin=os.getenv('HUB_LOGIN_LAN')
+    if not origin:
+        host=os.getenv('HUB_WEB_HOST','').split(':')[0] or request.host.split(':')[0]
+        if host=='localhost':
+            host='127.0.0.1'
+        if ipaddress.IPv4Address(host) not in lan:
+            raise ValueError()
+        origin='https://'+host+':'+os.getenv('HUB_PORT','18443')
+    return origin+wire.PATH
+
+
+@app.route('/admin/grants',methods=['GET','POST'])
+@app.post('/admin/grants/<gid>')
+def personal_grants(gid=None):
+    name=store.space.get()
+    if name==accounts.OWNER or store.primary_user()==accounts.OWNER:
+        abort(403)
+    if request.method in ('GET','HEAD'):
+        with db() as c:
+            return dict(grants=agent_grants.list_grants(c),endpoint=_inbox_endpoint())
+    data=payload()
+    if set(data)!=({'agent','task','name','password'} if not gid else {'action','password'}):
+        raise ValueError()
+    with lock:
+        if not valid_admin(g.admin):
+            abort(401)
+        if limited(name) or not throttle.allow(name,'grants',20):
+            return {'error':'slow_down'},429
+        if not browser.check(data['password'],browser.credential()):
+            limited(name,True)
+            return {'error':'wrong_current'},400
+        try:
+            with db(True) as c:
+                if gid:
+                    return agent_grants.change(c,gid,data['action'])
+                return agent_grants.create(c,data['agent'],data['task'],data['name'])
+        except inbox.Conflict as exc:
+            return {'error':str(exc)},409
+
+
 @app.get('/admin/profile')
 def my_profile():
     with db() as c:
@@ -815,11 +883,11 @@ def edit_device(identifier):
 @app.get('/api/v1/session')
 def session_info():
     result={'id':device_id(g.key),'account':store.space.get()}
-    if not store.original_space():
-        with reading_db() as c:
-            if 'mobile' not in g or mobile_access.can_manage(c,g.key,
-                    c.execute('SELECT * FROM mobile_grants WHERE device=?',(g.key,)).fetchone()):
-                result['quota']=quota.info(c)
+    with reading_db() as c:
+        result.update(mobile_access.route_info(c,g.key))
+        if not store.original_space() and ('mobile' not in g or mobile_access.can_manage(
+                c,g.key,c.execute('SELECT * FROM mobile_grants WHERE device=?',(g.key,)).fetchone())):
+            result['quota']=quota.info(c)
     if store.original_space() and store.space.get()!=accounts.OWNER:
         result['previous_account']=accounts.OWNER
     if 'mobile' not in g and os.getenv('HUB_WEB_HOST'):
@@ -890,6 +958,15 @@ def remote_request(data):
     path,method,body=data['path'],data['method'],data['body']
     if not isinstance(path,str) or not isinstance(method,str) or not isinstance(body,dict):
         raise ValueError()
+    if path=='session' and method=='DELETE' and not body:
+        # 仅在内层 TLS 中用当前线路凭据定位设备，不接收目标账号或设备编号。
+        for name in accounts.readers():
+            with store.use(name),store.db(True) as c:
+                device=mobile_access.personal_device(c,request.environ['shiye.origin'],data['credential'],logout=True)
+                if device and accounts.enabled(c):
+                    if c.execute('DELETE FROM devices WHERE key=?',(device,)).rowcount==1:
+                        return {'ok':True}
+        return {'status':401,'error':'unauthorized'}
     action={('GET','sources'):sources,('POST','sources'):add,
             ('POST','source-groups/edit'):edit_group,('POST','source-groups/rename'):rename_group}.get((method,path))
     match=re.fullmatch(r'sources/([1-9][0-9]{0,9})(/edit)?',path)
@@ -1106,7 +1183,7 @@ def add():
         if c.execute('SELECT 1 FROM sources WHERE '+match,(url,)).fetchone():
             return {'error':'duplicate'},409
         if c.execute('SELECT count(*) FROM sources').fetchone()[0]>=100:
-            return {'error':'limit'},409
+            return {'error':'source_limit','resource':'total_sources'},409
     reserve_fetch(adding=True)
     try:
         rows=feeds.parse(feeds.download(url),url)
@@ -1120,7 +1197,7 @@ def add():
         if label and label not in groups and len(set(groups)|private_groups(c))>=100:
             return {'error':'group_limit'},409
         if c.execute('SELECT count(*) FROM sources').fetchone()[0]>=100:
-            return {'error':'limit'},409
+            return {'error':'source_limit','resource':'total_sources'},409
         try:
             sid=c.execute("INSERT INTO sources(name,url,category) VALUES(?,?,'subscription')",(name,url)).lastrowid
         except sqlite3.IntegrityError:
@@ -1413,6 +1490,11 @@ def sync():
 def index():
     with reading_db() as c:
         page=query(c,request.args,allowed=g.get('mobile'))
+        if 'mobile' not in g:
+            private={r[0] for r in c.execute("SELECT id FROM sources WHERE url LIKE 'local:personal-agent:%'")}
+            for item in page['items']:
+                if item['source'] in private:
+                    item['private_agent']=True
         if 'mobile' in g:
             for item in page['items']:
                 mobile_access.item(item)
@@ -1446,6 +1528,9 @@ def detail(key):
         if not row or ('mobile' in g and row['source'] not in g.mobile):
             return {'error':'missing'},404
         data=expose(row)
+        if row['category']=='agent' and c.execute(
+                "SELECT 1 FROM sources WHERE id=? AND url LIKE 'local:personal-agent:%'",(row['source'],)).fetchone():
+            data['private_agent']=True
         if 'mobile' in g:
             mobile_access.item(data)
         if row['category']=='subscription':
@@ -1584,7 +1669,7 @@ def widget():
         +100000*coalesce(t.read,0) rank""" + JOIN + " AND "+criteria+" ) ORDER BY "+order+' LIMIT ?'
         rows=c.execute(sql,(*params,limit)).fetchall()
         updated=max((r['last_success'] for r in rows),default=0)
-        return {'items':[dict(r) for r in rows],'updated':updated,'limit':limit,**meta}
+        return {'items':[dict(r,widget=True) for r in rows],'widget_policy':2,'updated':updated,'limit':limit,**meta}
 
 
 if __name__ != '__main__' and os.getenv('HUB_SCHEDULE') == '1':

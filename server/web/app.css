@@ -115,3 +115,16 @@ dialog.pairing h2{color:#006855;letter-spacing:.1em;font:700 clamp(24px,7vw,36px
 .quotaGrid meter{width:100%;height:12px}
 #profile button:disabled,#accounts button:disabled{opacity:.55;cursor:wait}
 #profileHint{margin:10px 0;color:#9a361c}
+
+#grants p{margin:8px 0 12px}
+#grants label,#grantList small{font-size:14px}
+#grantList small{display:block;letter-spacing:0;font-weight:400;color:#536965}
+#grantForm,#grantResult{margin:12px 0;padding:14px;border-radius:10px;background:#f6f8f4;overflow-wrap:anywhere}
+#grantResult{background:#ebf6ef}
+#grantForm input{display:block;width:100%;margin:4px 0 10px}
+.grantNames{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:0 12px}
+#grantConfig{display:block;white-space:pre-wrap;user-select:all;font:14px/1.5 monospace}
+#grantNote:not([role=alert]){color:#006855}
+#grantNote:empty,#grantWarning:empty{display:none}
+#grants .danger,#grantNote[role=alert]{color:#9a361c}
+#grants button:disabled{opacity:.55;cursor:wait}

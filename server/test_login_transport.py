@@ -178,6 +178,10 @@ class Split(unittest.TestCase):
         self.assertEqual(call('source-groups/rename','POST',before='mixed',after='other')['status'],403)
         self.assertEqual(call()['group_ids'],catalog['group_ids'])
         self.assertEqual(call(credential=config['direct_token'])['status'],401)
+        self.assertEqual(call('session','DELETE',device=device)['status'],403)
+        self.assertEqual(call('session','DELETE',credential=config['direct_token']),{'ok':True})
+        self.assertEqual(call('session','DELETE',credential=config['direct_token'])['status'],401)
+        self.assertTrue(call()['manage'])
         self.api.post('/admin/accounts/second',headers=self.auth,json={'password':secrets.token_urlsafe()})
         self.assertEqual(call()['status'],401)
 

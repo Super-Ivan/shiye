@@ -31,6 +31,8 @@ def _profile(c,name):
 
 
 def _revoke(c):
+    import agent_grants
+    agent_grants.revoke_all(c)
     c.execute('DELETE FROM devices')  # 外键级联清除线路、设备名及账号登录关联。
     c.execute('DELETE FROM pairing')
     browser.save({})
@@ -102,6 +104,8 @@ def purge_due(name):
                                  WHERE id=1 AND purged=0 AND deadline<=?""",(now,now)).rowcount:
                 return False
             _revoke(c)
+            import agent_grants
+            agent_grants.purge(c)
             for table in ('inbox_members','inbox_reports','inbox_allowed','inbox_nonces',
                           'state','items','sources','source_groups','source_group_ids'):
                 c.execute('DELETE FROM '+table)

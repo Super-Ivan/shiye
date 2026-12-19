@@ -1,6 +1,8 @@
 """Hub 的独立手机 TLS 监听口。仅由 Gunicorn 的实际套接字决定入口。"""
 from collections import deque
 import ipaddress
+import io
+import logging
 import os
 import re
 import threading
@@ -109,6 +111,7 @@ def wrap(app):
                 or not 1<=int(port)<=65535 or not 1<=tls_port<=65535 or int(port)==tls_port):
             raise ValueError('invalid LAN web endpoint')
         app_origin=f'https://{addr}:{tls_port}'
+    backup=origins()[1]
     allowed = {}
     for key,origin in zip(('DIRECT','BACKUP'),origins()):
         if origin:
@@ -119,6 +122,16 @@ def wrap(app):
             allowed[origin[8:]]=(origin,str(peer))
     recent = deque()
     lock = threading.Lock()
+
+    # 只记录固定原因类别，不记录地址、路径、请求头值或凭据。每类每分钟最多一次。
+    warned={}
+    def reject(env,start,reason):
+        with lock:
+            tick=time.monotonic()
+            if tick>=warned.get(reason,0):
+                logging.warning('mobile_denied category=%s',reason)
+                warned[reason]=tick+60
+        return _error(403)(env,start)
 
     def gateway(env, start):
         env.pop('shiye.mobile',None)
@@ -145,13 +158,17 @@ def wrap(app):
             env['shiye.web']=app_origin
             return app(env,start)
         origin,peer = allowed.get(env.get('HTTP_HOST'),(None,None))
-        if port!=8444 or not origin or env.get('wsgi.url_scheme')!=('http' if plain else 'https'):
-            return _error(403)(env,start)
+        if port!=8444:
+            return reject(env,start,'listener')
+        if not origin:
+            return reject(env,start,'host')
+        if env.get('wsgi.url_scheme')!=('http' if plain else 'https'):
+            return reject(env,start,'transport')
         try:
             if sock.getpeername()[0]!=peer:
-                return _error(403)(env,start)
+                return reject(env,start,'peer')
         except (AttributeError,OSError,TypeError,IndexError):
-            return _error(403)(env,start)
+            return reject(env,start,'peer_unknown')
         with lock:
             tick = time.monotonic()
             while recent and recent[0]<=tick-60:
@@ -164,16 +181,35 @@ def wrap(app):
         target = path + ('?' + query if query else '')
         opening=public_login() and (method,path) in {
             ('GET','/api/v1/entry'),('POST','/api/v1/connect')}
-        if ((not opening and (method not in _ROUTES or not _ROUTES[method].fullmatch(path)))
-                or env.get('SCRIPT_NAME') or env.get('RAW_URI')!=target or not _DENIED.isdisjoint(env)):
-            return _error(403)(env,start)
+        if not opening and (method not in _ROUTES or not _ROUTES[method].fullmatch(path)):
+            return reject(env,start,'route')
+        if env.get('SCRIPT_NAME') or env.get('RAW_URI')!=target:
+            return reject(env,start,'target')
+        # cloudflared 可能为没有正文的 GET 也使用分块回源。只信监听器已解码且
+        # 有确定结束标志的输入流。禁止双重长度声明，直连入口仍拒绝传输编码。
+        chunked=('HTTP_TRANSFER_ENCODING' in env and origin==backup and plain
+                 and env['HTTP_TRANSFER_ENCODING'].lower()=='chunked'
+                 and 'CONTENT_LENGTH' not in env and env.get('wsgi.input_terminated') is True)
+        for header in sorted(_DENIED):
+            if header in env and not (chunked and header=='HTTP_TRANSFER_ENCODING'):
+                return reject(env,start,header[5:].lower())
         auth_pattern=r'Shiye1 [0-9]{10}\.[a-f0-9]{32}\.[a-f0-9]{64}' if plain else r'Bearer [A-Za-z0-9._~-]{1,256}'
         if opening and ('HTTP_AUTHORIZATION' in env or query):
-            return _error(403)(env,start)
+            return reject(env,start,'entry_fields')
         if not _query(path,query):
             return _error(400)(env,start)
         if not opening and not re.fullmatch(auth_pattern,env.get('HTTP_AUTHORIZATION','')):
             return _error(401)(env,start)
+        if chunked:
+            try:
+                raw=env['wsgi.input'].read(1 if method=='GET' else 8193)
+            except (OSError,ValueError):
+                return _error(400)(env,start)
+            if len(raw)>8192:
+                return _error(413)(env,start)
+            env['wsgi.input']=io.BytesIO(raw)
+            env['CONTENT_LENGTH']=str(len(raw))
+            env.pop('wsgi.input_terminated',None)
         length = env.get('CONTENT_LENGTH') or '0'
         if not re.fullmatch(r'[0-9]{1,4}',length) or int(length)>8192:
             return _error(413)(env,start)

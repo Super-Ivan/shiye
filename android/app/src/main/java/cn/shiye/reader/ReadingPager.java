@@ -23,6 +23,7 @@ final class ReadingPager {
     private int from,target=-1;
     private float offset;
     private boolean accepted;
+    boolean restoreSpot;
     private final TextView pullHint;
 
     final class Pane {
@@ -50,6 +51,8 @@ final class ReadingPager {
             m.cacheKey=ReadingSections.route(key);
         }
         void restore(){
+            // 只有内网单线路可直接显示旧快照。自动选择与远程都先按当前权限查询。
+            if(m.hub.routesEnabled()||!m.hub.canReadLocalList())return;
             JSONObject snapshot=m.hub.cached(ReadingSections.route(key));
             JSONArray data=snapshot.optJSONArray("items");
             if(data==null)return;
@@ -104,7 +107,7 @@ final class ReadingPager {
     // 仅空闲时预取尚无快照的相邻内置栏目。禁止用预取重排已读过的页面。
     private void warmAdjacent(){
         int version=m.version;
-        if(session.isEmpty())return;
+        if(session.isEmpty()||m.hub.routesEnabled())return;
         host.postDelayed(()->{
             if(m.isDestroyed()||m.pager!=this||m.version!=version||m.loading)return;
             for(int index:new int[]{m.section+1,m.section-1}){
@@ -199,6 +202,7 @@ final class ReadingPager {
             m.sourceStatus=null;m.offline=false;m.cursor=neighbor.next;m.savedIndex=m.savedTop=0;
             neighbor.attach();
             m.list.announceForAccessibility(m.sections.name(target));
+            restoreSpot=!neighbor.cached;
             if(!neighbor.cached)m.load(false);
         }
         float distance=Math.abs(end-offset);
@@ -242,7 +246,7 @@ final class ReadingPager {
     boolean resumeColumn(){
         if(!m.hub.prefs.contains("columnSpot."+current.key))return false;
         current.restore();
-        if(!current.cached)return false;
+        if(!current.cached){restoreSpot=true;return false;}
         m.cursor=current.next;m.pageHint();m.checkCache(false);return true;
     }
     void pull(float distance){

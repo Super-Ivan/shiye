@@ -46,6 +46,11 @@ final class RoutePolicy {
         return value.toString();
     }
 
+    // 游标只在同一网络及同一可见范围内接续，绝不混合内网、远程列表。
+    static boolean samePageScope(long firstNetwork,long network,boolean firstRemote,boolean remote){
+        return firstNetwork==network&&firstRemote==remote;
+    }
+
     static boolean canSwitch(String path,String method){
         // 旧 Hub 兼容 cache/check，但其批次可能含仅在内网可见的文章编号。
         return !path.equals("cache/check")&&allowed(path,method);
@@ -69,7 +74,8 @@ final class RoutePolicy {
 
     // 仅可通过单次端到端加密会话执行，不增加普通远程 HTTP 路由。
     static boolean personal(String path,String method){
-        return ("sources".equals(path)&&("GET".equals(method)||"POST".equals(method)))
+        return ("session".equals(path)&&"DELETE".equals(method))
+                ||("sources".equals(path)&&("GET".equals(method)||"POST".equals(method)))
                 ||("PATCH".equals(method)&&path.matches("sources/[1-9][0-9]{0,9}"))
                 ||("POST".equals(method)&&path.matches("sources/[1-9][0-9]{0,9}/edit|source-groups/(edit|rename)"));
     }

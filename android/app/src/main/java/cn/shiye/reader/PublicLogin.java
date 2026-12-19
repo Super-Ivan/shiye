@@ -80,6 +80,10 @@ final class PublicLogin {
     }
 
     private static Hub.Problem problem(int code,String action){
+        if("logout".equals(action))return new Hub.Problem(code,
+                "服务器未确认退出，请在本人的设备管理页核对");
+        if(("entry".equals(action)||"connect".equals(action))&&code==403)
+            return new Hub.Problem(403,"入口拒绝连接（403），请核对服务器地址和代理配置");
         if("register".equals(action))return new Hub.Problem(code,switch(code){
             case 400 -> "请检查账号和密码格式";
             case 401 -> "邀请码无效、已使用或过期，请向管理员获取新邀请";
@@ -127,7 +131,11 @@ final class PublicLogin {
                 try(OutputStream out=c.getOutputStream()){out.write(bytes);}
             }
             int code=c.getResponseCode();
-            if(code!=200)throw problem(code,path);
+            if(code!=200){
+                Hub.Problem specific=Hub.specificProblem(code,c);
+                if(specific!=null)throw specific;
+                throw problem(code,path);
+            }
             if(c.getContentType()==null||!c.getContentType().startsWith("application/json"))throw problem(404,path);
             try(InputStream in=c.getInputStream()){
                 ByteArrayOutputStream out=new ByteArrayOutputStream();
@@ -211,8 +219,13 @@ final class PublicLogin {
                         continue;
                     }
                     if(!channel.isEmpty())throw new IOException();
-                    if(response.has("error"))throw problem(response.optInt("status",401),
-                            attempt!=null?"subscriptions":login.has("invite")?"register":"login");
+                    if(response.has("error")){
+                        int code=response.optInt("status",401);
+                        Hub.Problem specific=Hub.specificProblem(code,response);
+                        if(specific!=null)throw specific;
+                        throw problem(code,"DELETE".equals(login.optString("method"))?"logout":
+                                attempt!=null?"subscriptions":login.has("invite")?"register":"login");
+                    }
                     if(attempt!=null)return response;
                     String lan=Hub.origin(response.getString("lan"));
                     JSONObject routes=response.getJSONObject("routes");
