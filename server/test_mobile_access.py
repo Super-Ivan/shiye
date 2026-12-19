@@ -1,5 +1,8 @@
 """双入口合同。虚构设备、临时数据库与模拟 Gunicorn 监听端口。"""
 import os
+import hashlib
+import hmac
+import secrets
 import unittest
 from unittest.mock import patch
 from flask import Flask
@@ -40,6 +43,46 @@ class MobileAccess(unittest.TestCase):
         return self.api.open('/api/v1/'+path,method=method,base_url=origin,
             environ_overrides={'gunicorn.socket':Listener(8444)},json=data,
             headers={'Authorization':'Bearer '+token,'X-Forwarded-For':'203.0.113.7'})
+
+    def test_proxy_http_is_opt_in_and_signed(self):
+        def phone():
+            return self.api.get('/api/v1/mobile-config',headers={**self.headers,'X-Shiye-Mobile':'1'}).json
+        def send(path,auth,method='GET',body=b'',host=DIRECT[8:]):
+            return self.api.open('/api/v1/'+path,base_url='http://'+host,method=method,data=body,
+                content_type='application/json',environ_overrides={'gunicorn.socket':Listener(8444)},
+                headers={'Authorization':auth,'X-Forwarded-Proto':'https'})
+        self.assertEqual(send('session','Bearer test').status_code,403)
+        with patch.dict(os.environ,HUB_MOBILE_HTTP='1'):
+            self.enterContext(patch.object(hub.app,'wsgi_app',mobile_gateway.wrap(Flask.wsgi_app.__get__(hub.app))))
+            self.grant([2])
+            self.assertFalse(self.call('mobile-config').json['enabled'])
+            cfg=phone()
+            self.assertTrue(cfg['signed'])
+            key=hashlib.sha256(cfg['direct_token'].encode()).digest()
+            def sign(path='session',method='GET',body=b'',offset=0):
+                stamp=str(store.now()+offset)+'.'+secrets.token_hex(16)
+                msg=f'{stamp}\n{DIRECT}\n{method}\n/api/v1/{path}\n'.encode()+body
+                return 'Shiye1 '+stamp+'.'+hmac.digest(key,msg,'sha256').hex()
+            auth=sign()
+            self.assertEqual(send('session','Bearer '+cfg['direct_token']).status_code,401)
+            self.assertEqual(send('session',sign(offset=-3600)).status_code,401)
+            self.assertEqual(send('session',auth,host=BACKUP[8:]).status_code,401)
+            self.assertEqual(send('items',auth).status_code,401)
+            self.assertEqual(send('session',auth).status_code,200)
+            self.assertEqual(send('session',auth).status_code,401)
+            path='items/'+self.keys[2]+'/state'
+            body=b'{"read":true}'
+            proof=sign(path,'PATCH',body)
+            self.assertEqual(send(path,proof,'PATCH',b'{"read":false}').status_code,401)
+            self.assertEqual(send(path,proof,'PATCH',body).status_code,200)
+            self.assertEqual(send('items?q=x',sign('items?q=y')).status_code,401)
+            self.assertEqual(send('items?q=x',sign('items?q=x')).status_code,200)
+            self.assertEqual(send('session',sign(),host='wrong.example.org').status_code,403)
+            self.assertEqual(send('pair',sign('pair')).status_code,403)
+            with patch.object(Listener,'getpeername',return_value=('10.0.0.7',1000)):
+                self.assertEqual(send('session',sign()).status_code,403)
+            self.grant([])
+            self.assertEqual(send('session',sign()).status_code,401)
 
     def test_grants_and_revoke(self):
         self.assertFalse(self.call('mobile-config').json['enabled'])

@@ -33,6 +33,14 @@ class Compose(unittest.TestCase):
                              {('10.47.0.9','18443',8443),('10.47.0.9','18444',8444)})
             self.assertEqual(hub['environment']['HUB_MOBILE_DIRECT_PEER'],'10.47.0.1')
             self.assertEqual(hub['environment']['HUB_MOBILE_BACKUP'],'')
+            self.assertEqual(hub['environment']['HUB_MOBILE_HTTP'],'0')
+            self.assertIn('mobile_worker.MobileWorker',hub['command'])
+            with env.open('a') as f:
+                f.write('HUB_MOBILE_HTTP=1\n')
+            plain=config(env,'compose.yaml','compose.mobile.yaml')['hub']
+            self.assertEqual(plain['environment']['HUB_MOBILE_HTTP'],'1')
+            self.assertEqual(plain['ports'],hub['ports'])
+            self.assertIn('--certfile',plain['command'])
             self.assertEqual(hub['command'].count('--bind'),2)
             self.assertEqual(hub['command'][hub['command'].index('--workers')+1],'1')
             self.assertEqual(hub['volumes'],base['volumes'])
@@ -79,7 +87,7 @@ class Compose(unittest.TestCase):
         self.assertEqual(hub['ports'][0]['host_ip'],'10.47.0.20')
         self.assertEqual(str(hub['ports'][0]['published']),'27443')
         self.assertEqual(hub['environment']['HUB_NETWORK'],'10.47.0.0/24')
-        self.assertEqual(hub['image'],'shiye/reader-hub:live-0.13.0')
+        self.assertEqual(hub['image'],'shiye/reader-hub:live-0.13.1')
         tls=next(v for v in hub['volumes'] if v['target']=='/tls')
         self.assertTrue(tls['read_only'])
         self.assertEqual(Path(tls['source']).name,'fixture-tls')

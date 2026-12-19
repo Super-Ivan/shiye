@@ -5,6 +5,8 @@ import hmac
 import json
 import re
 import secrets
+import threading
+from flask import request
 import feeds
 import mobile_gateway
 import store
@@ -21,7 +23,8 @@ def eligible(c):
 
 
 def binding(origins):
-    return feeds.digest('\n'.join(origins))
+    prefix='signed-v1\n' if mobile_gateway.proxy_http() else ''
+    return feeds.digest(prefix+'\n'.join(origins))
 
 
 def selection(c, grant):
@@ -59,6 +62,8 @@ def config(c,device,credential):
         salt=secrets.token_hex(32)
         c.execute('UPDATE mobile_grants SET salt=? WHERE device=?',(salt,device))
     result=dict(enabled=True,direct=routes[0],backup=routes[1])
+    if mobile_gateway.proxy_http():
+        result['signed']=True
     hashes=[]
     for label,origin in zip(('direct','backup'),routes):
         if origin:
@@ -75,11 +80,47 @@ def config(c,device,credential):
     return result
 
 
+_used={}
+_nonce_lock=threading.Lock()
+
+
+def _signed(c,origin,column,authorization,routes):
+    # 网关已经限制方法、原始路径及请求体大小。签名覆盖完整目标，代理不能改写。
+    if not re.fullmatch(r'Shiye1 [0-9]{10}\.[a-f0-9]{32}\.[a-f0-9]{64}',authorization):
+        return None
+    stamp,nonce,mac=authorization[7:].split('.')
+    now=store.now()
+    if abs(now-int(stamp))>90:
+        return None
+    target=request.environ['RAW_URI']
+    msg=f'{stamp}.{nonce}\n{origin}\n{request.method}\n{target}\n'.encode()+request.get_data()
+    for row in c.execute('''SELECT g.* FROM mobile_grants g JOIN devices d ON d.key=g.device
+                            WHERE g.binding=? AND g.expires>?''',(binding(routes),now)):
+        key=row[column]
+        if not key or not hmac.compare_digest(hmac.digest(bytes.fromhex(key),msg,'sha256').hex(),mac):
+            continue
+        # 同一请求在读事务、图片返回或写事务中会重验授权，只登记一次。
+        if request.environ.get('shiye.verified')!=mac:
+            with _nonce_lock:
+                for code in [k for k,end in _used.items() if end<now]:
+                    del _used[code]
+                if mac in _used or len(_used)>=2048:
+                    return None
+                _used[mac]=int(stamp)+90
+                request.environ['shiye.verified']=mac
+        return row if selection(c,row) else None
+    return None
+
+
 def authenticate(c,origin,authorization):
     routes=mobile_gateway.origins()
-    if not origin or origin not in routes or not re.fullmatch(r'Bearer [A-Za-z0-9_-]{43}',authorization):
+    if not origin or origin not in routes:
         return None
     column='direct_hash' if origin==routes[0] else 'backup_hash'
+    if mobile_gateway.proxy_http():
+        return _signed(c,origin,column,authorization,routes)
+    if not re.fullmatch(r'Bearer [A-Za-z0-9_-]{43}',authorization):
+        return None
     grant=c.execute(f"""SELECT g.* FROM mobile_grants g JOIN devices d ON d.key=g.device
         WHERE g.{column}=? AND g.binding=? AND g.expires>?""",
         (feeds.digest(authorization[7:]),binding(routes),store.now())).fetchone()

@@ -66,7 +66,8 @@ final class LocalCache {
     }
 
     static JSONObject verify(Hub hub,String session,Set<String> visible) throws Exception {
-        Set<String> all=hub.remoteActive()?new HashSet<>():ids(hub);
+        if(hub.remoteActive())return new JSONObject();
+        Set<String> all=ids(hub);
         all.addAll(visible);
         List<String> keys=new ArrayList<>(all);
         JSONObject changes=new JSONObject();

@@ -26,6 +26,11 @@ public final class RoutePolicyCheck {
         }catch(Exception e){check(e==error);}
     }
     public static void main(String[] args) throws Exception {
+        check(!RoutePolicy.canSwitch("cache/check","POST"));
+        check(RoutePolicy.canSwitch("items?filter=all","GET"));
+        String stamp="1710000000."+"0".repeat(32);
+        check(RoutePolicy.proof(A,stamp,V6,"GET","items?q=x",new byte[0]).equals(
+                "Shiye1 "+stamp+".f4d276f09551b94961ae0955d9fbdd18188c4ed1c6bc6b9050db2905e3170834"));
         for(String line:java.nio.file.Files.readAllLines(java.nio.file.Path.of("tests/mobile_routes.tsv"))){
             String[] spec=line.split(" ",3);
             check(RoutePolicy.allowed(spec[2],spec[1])==spec[0].equals("1"));

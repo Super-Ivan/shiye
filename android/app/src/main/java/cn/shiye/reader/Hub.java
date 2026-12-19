@@ -148,7 +148,7 @@ final class Hub {
 
     private static RoutePolicy routes(JSONObject data) throws Exception {
         return new RoutePolicy(data.getString("direct"),data.getString("backup"),
-                data.getString("direct_token"),data.getString("backup_token"));
+                data.getString("direct_token"),data.getString("backup_token"),data.optBoolean("signed",false));
     }
     private static byte[] routeContext(String target,String session){
         return ("shiye.routes.v1\n"+target+"\n"+session).getBytes(StandardCharsets.UTF_8);
@@ -175,7 +175,7 @@ final class Hub {
         if(!current.isEmpty()){
             try{
                 RoutePolicy old=decryptRoutes(target,session,current);
-                if(old.direct.equals(checked.direct)&&old.backup.equals(checked.backup)&&
+                if(old.signed==checked.signed&&old.direct.equals(checked.direct)&&old.backup.equals(checked.backup)&&
                    old.directToken.equals(checked.directToken)&&old.backupToken.equals(checked.backupToken))return;
             }catch(Exception unavailable){/* 已认证的内网响应可替换损坏的远程配置。 */}
         }
@@ -265,15 +265,7 @@ final class Hub {
     private JSONObject request(String target,String imported,String path,String method,JSONObject data,String session) throws Exception {
         Reply reply=receive(target,imported,path,method,data,session);
         String text=new String(reply.bytes,StandardCharsets.UTF_8);
-        if(!reply.remote)return new JSONObject(text);
-        JSONObject result=new RemoteResult(text);
-        if("cache/check".equals(path)){
-            // 远程看不到的来源不等于已撤回，保留原有本机缓存和阅读位置。
-            JSONObject states=result.getJSONObject("states");
-            java.util.Iterator<String> ids=states.keys();
-            while(ids.hasNext())if(states.isNull(ids.next()))ids.remove();
-        }
-        return result;
+        return reply.remote?new RemoteResult(text):new JSONObject(text);
     }
     byte[] picture(String path,String session) throws Exception {
         if(!path.matches("items/[0-9a-f]{32}/images/[0-9]+/[0-9]+")||session.isEmpty())throw new IOException();
@@ -289,42 +281,51 @@ final class Hub {
     private Reply receive(String target,String imported,String path,String method,JSONObject data,String session) throws Exception {
         String iv=binding();
         int last=RoutePolicy.LAN;
-        if(!iv.isEmpty()&&routesEnabled()&&RoutePolicy.allowed(path,method))
+        if(!iv.isEmpty()&&routesEnabled()&&RoutePolicy.canSwitch(path,method))
             last=prefs.getBoolean("routeBackup",false)?RoutePolicy.BACKUP:RoutePolicy.DIRECT;
         long handle=last==RoutePolicy.LAN?0:network();
         int first=last==RoutePolicy.LAN?RoutePolicy.LAN:recent.first(iv,handle,android.os.SystemClock.elapsedRealtime());
         boolean switching=last!=RoutePolicy.LAN;
+        byte[] payload=data==null?null:data.toString().getBytes(StandardCharsets.UTF_8);
         return RoutePolicy.run(first,last,attempt->{
             boolean remote=attempt.route!=RoutePolicy.LAN;
-            String endpoint=target,credential="";
-            if(!path.equals("pair")){
-                if(remote){
-                    RoutePolicy policy=decryptRoutes(target,session,iv);
-                    boolean direct=attempt.route==RoutePolicy.DIRECT;
-                    endpoint=direct?policy.direct:policy.backup;
-                    credential=direct?policy.directToken:policy.backupToken;
-                }else credential=token();
-                checkSession(target,imported,session,remote?iv:null);
-            }
-            URL url=new URL(endpoint+"/api/v1/"+path);
-            if(attempt.route==RoutePolicy.DIRECT){
-                RoutePolicy.requireDirect(InetAddress.getAllByName(url.getHost()));
-                checkSession(target,imported,session,iv);
-            }
-            HttpsURLConnection conn=(HttpsURLConnection)(remote?url.openConnection(Proxy.NO_PROXY):url.openConnection());
+            HttpsURLConnection conn=null;
             try{
+                boolean signed=false;
+                String endpoint=target,credential="";
+                if(!path.equals("pair")){
+                    if(remote){
+                        RoutePolicy policy=decryptRoutes(target,session,iv);
+                        signed=policy.signed;
+                        boolean direct=attempt.route==RoutePolicy.DIRECT;
+                        endpoint=direct?policy.direct:policy.backup;
+                        credential=direct?policy.directToken:policy.backupToken;
+                    }else credential=token();
+                    checkSession(target,imported,session,remote?iv:null);
+                }
+                URL url=new URL(endpoint+"/api/v1/"+path);
+                if(attempt.route==RoutePolicy.DIRECT){
+                    RoutePolicy.requireDirect(InetAddress.getAllByName(url.getHost()));
+                    checkSession(target,imported,session,iv);
+                }
+                conn=(HttpsURLConnection)(remote?url.openConnection(Proxy.NO_PROXY):url.openConnection());
                 if(attempt.route==RoutePolicy.DIRECT)
                     conn.setSSLSocketFactory(new RouteSocketFactory(conn.getSSLSocketFactory()));
                 if(!remote&&(DEFAULT.equals(target)||!imported.isEmpty()))conn.setSSLSocketFactory(factory(imported));
-                if(!credential.isEmpty())conn.setRequestProperty("Authorization","Bearer "+credential);
-                byte[] bytes=exchange(conn,path,method,data,session,attempt,switching,target,imported,iv);
+                if(path.equals("mobile-config"))conn.setRequestProperty("X-Shiye-Mobile","1");
+                if(signed){
+                    String stamp=System.currentTimeMillis()/1000+"."+java.util.UUID.randomUUID().toString().replace("-","");
+                    conn.setRequestProperty("Authorization",RoutePolicy.proof(credential,stamp,endpoint,method,path,
+                            payload==null?new byte[0]:payload));
+                }else if(!credential.isEmpty())conn.setRequestProperty("Authorization","Bearer "+credential);
+                byte[] bytes=exchange(conn,path,method,payload,session,attempt,switching,target,imported,iv);
                 if(!path.equals("pair"))checkSession(target,imported,session,remote?iv:null);
                 if(switching)recent.remember(attempt.route,iv,handle,android.os.SystemClock.elapsedRealtime());
                 return new Reply(bytes,remote);
             }catch(Exception failed){
                 if(remote)recent.invalidate(iv,handle);
                 throw failed;
-            }finally{conn.disconnect();}
+            }finally{if(conn!=null)conn.disconnect();}
         });
     }
 
@@ -334,17 +335,16 @@ final class Hub {
                 ||iv!=null&&(!iv.equals(binding())||!routesEnabled()))throw new IOException();
     }
 
-    private byte[] exchange(HttpsURLConnection conn,String path,String method,JSONObject data,String session,
+    private byte[] exchange(HttpsURLConnection conn,String path,String method,byte[] payload,String session,
                             RoutePolicy.Attempt attempt,boolean switching,String target,String imported,String iv) throws Exception {
         boolean config=path.equals("mobile-config"),remote=attempt.route!=RoutePolicy.LAN;
         conn.setUseCaches(false);
         conn.setInstanceFollowRedirects(false);
         conn.setConnectTimeout(config?1200:switching?(remote?3200:1400):4500);
-        boolean mutation=data!=null&&(path.equals("sources")||path.endsWith("/edit"));
+        boolean mutation=payload!=null&&(path.equals("sources")||path.endsWith("/edit"));
         conn.setReadTimeout(config?1800:path.contains("/images/")?15000:mutation?30000:6500);
         conn.setRequestMethod(method);
-        if(data!=null){
-            byte[] payload=data.toString().getBytes(StandardCharsets.UTF_8);
+        if(payload!=null){
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type","application/json");
             conn.setFixedLengthStreamingMode(payload.length);

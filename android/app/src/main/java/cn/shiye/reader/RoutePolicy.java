@@ -3,6 +3,10 @@ package cn.shiye.reader;
 import java.io.IOException;
 import java.net.*;
 import java.util.Locale;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import javax.net.ssl.SSLException;
 
 /** 公网只接受已配对 Hub 下发的阅读端点。地址和端点凭据不得混用。 */
@@ -11,14 +15,36 @@ final class RoutePolicy {
     private static final String ITEM="items/[0-9a-f]{32}";
     private static final String DOMAIN="(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}";
     final String direct,backup,directToken,backupToken;
+    final boolean signed;
 
     RoutePolicy(String direct,String backup,String directToken,String backupToken) throws IOException {
+        this(direct,backup,directToken,backupToken,false);
+    }
+    RoutePolicy(String direct,String backup,String directToken,String backupToken,boolean signed) throws IOException {
+        this.signed=signed;
         this.direct=endpoint(direct);
         this.backup=backup.isEmpty()?"":endpoint(backup);
         if(!validToken(directToken)||(backup.isEmpty()?!backupToken.isEmpty():!validToken(backupToken))
                 ||this.direct.equals(this.backup)||directToken.equals(backupToken))throw new IOException();
         this.directToken=directToken;
         this.backupToken=backupToken;
+    }
+
+    // 家庭反代走 HTTP 时不发送长期口令。使用最终传输的路径和正文原始字节。
+    static String proof(String token,String stamp,String origin,String method,String path,byte[] body)
+            throws java.security.GeneralSecurityException {
+        Mac mac=Mac.getInstance("HmacSHA256");
+        byte[] key=MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8));
+        mac.init(new SecretKeySpec(key,"HmacSHA256"));
+        mac.update((stamp+"\n"+origin+"\n"+method+"\n/api/v1/"+path+"\n").getBytes(StandardCharsets.UTF_8));
+        StringBuilder value=new StringBuilder("Shiye1 ").append(stamp).append('.');
+        for(byte b:mac.doFinal(body))value.append(Character.forDigit((b&255)>>>4,16)).append(Character.forDigit(b&15,16));
+        return value.toString();
+    }
+
+    static boolean canSwitch(String path,String method){
+        // 旧 Hub 兼容 cache/check，但其批次可能含仅在内网可见的文章编号。
+        return !path.equals("cache/check")&&allowed(path,method);
     }
 
     private static boolean validToken(String token){return token.matches("[a-zA-Z0-9_-]{43}");}

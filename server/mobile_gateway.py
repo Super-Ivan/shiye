@@ -77,7 +77,15 @@ def _error(code):
     return Response('{"error":"mobile_denied"}', status=code, headers=_SECURE, mimetype='application/json')
 
 
+def proxy_http():
+    mode=os.getenv('HUB_MOBILE_HTTP','0')
+    if mode not in ('0','1'):
+        raise ValueError('invalid mobile transport')
+    return mode=='1'
+
+
 def wrap(app):
+    plain=proxy_http()
     allowed = {}
     for key,origin in zip(('DIRECT','BACKUP'),origins()):
         if origin:
@@ -103,7 +111,7 @@ def wrap(app):
         if port==8443:
             return app(env,start)
         origin,peer = allowed.get(env.get('HTTP_HOST'),(None,None))
-        if port!=8444 or not origin or env.get('wsgi.url_scheme')!='https':
+        if port!=8444 or not origin or env.get('wsgi.url_scheme')!=('http' if plain else 'https'):
             return _error(403)(env,start)
         try:
             if sock.getpeername()[0]!=peer:
@@ -125,7 +133,8 @@ def wrap(app):
             return _error(403)(env,start)
         if not _query(path,query):
             return _error(400)(env,start)
-        if not re.fullmatch(r'Bearer [A-Za-z0-9._~-]{1,256}',env.get('HTTP_AUTHORIZATION','')):
+        auth_pattern=r'Shiye1 [0-9]{10}\.[a-f0-9]{32}\.[a-f0-9]{64}' if plain else r'Bearer [A-Za-z0-9._~-]{1,256}'
+        if not re.fullmatch(auth_pattern,env.get('HTTP_AUTHORIZATION','')):
             return _error(401)(env,start)
         length = env.get('CONTENT_LENGTH') or '0'
         if not re.fullmatch(r'[0-9]{1,4}',length) or int(length)>8192:

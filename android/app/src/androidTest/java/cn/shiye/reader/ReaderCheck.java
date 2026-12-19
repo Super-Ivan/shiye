@@ -111,6 +111,8 @@ public final class ReaderCheck extends Instrumentation {
     private boolean telegramLayout;
     private boolean publicArchives;
     private String routeCert;
+    private boolean routeProbe;
+    private String probeResult="";
     private String publicShare;
     @Override public void onCreate(Bundle args){
         videosOnly=args!=null&&"1".equals(args.getString("videos"));
@@ -118,6 +120,7 @@ public final class ReaderCheck extends Instrumentation {
         telegramLayout=args!=null&&"1".equals(args.getString("telegramLayout"));
         publicArchives=args!=null&&"1".equals(args.getString("publicArchives"));
         routeCert=args==null?null:args.getString("routeCert");
+        routeProbe=args!=null&&"1".equals(args.getString("routeProbe"));
         publicShare=args==null?null:args.getString("publicShare");
         start();
     }
@@ -404,6 +407,28 @@ public final class ReaderCheck extends Instrumentation {
             h.syncRoutes();
             if(!iv.equals(h.prefs.getString("routeIv","")))throw new AssertionError("repeated grant");
             if(h.get("items?filter=following").getJSONArray("items").length()!=1)throw new AssertionError("LAN");
+            if(routeProbe){
+                // 独立模拟器撤掉虚构内网端口，实际请求由手机选路。只在合成库中写入状态。
+                try(java.net.Socket trigger=new java.net.Socket("127.0.0.1",19247)){
+                    trigger.setSoTimeout(6000);
+                    if(trigger.getInputStream().read()!=1)throw new AssertionError("fixture offline");
+                }
+                JSONObject list=h.get("items?filter=following");
+                if(!Hub.remoteResult(list)||list.getJSONArray("items").length()!=1)throw new AssertionError("route");
+                JSONObject row=list.getJSONArray("items").getJSONObject(0);
+                if(!"Fixture-2".equals(row.getString("title")))throw new AssertionError("fixture");
+                String item="items/"+row.getString("id");
+                h.call(item+"/state","PATCH",new JSONObject().put("read",false));
+                if(h.get(item).getBoolean("read"))throw new AssertionError("state");
+                probeResult=" "+h.routeLabel();
+                try(java.net.Socket trigger=new java.net.Socket("127.0.0.1",19247)){
+                    trigger.setSoTimeout(6000);
+                    if(trigger.getInputStream().read()!=1)throw new AssertionError("fixture online");
+                }
+                android.os.SystemClock.sleep(25500);
+                if(Hub.remoteResult(h.get("session"))||!h.paired())throw new AssertionError("return LAN");
+                probeResult+=" -> LAN";
+            }
             h.disableRoutes();
             h.syncRoutes();
             if(h.routesEnabled()||!h.paired())throw new AssertionError("local disable");
@@ -806,7 +831,7 @@ public final class ReaderCheck extends Instrumentation {
         try{
             if(!getTargetContext().getPackageName().equals("cn.shiye.reader.lab"))throw new AssertionError("debug only");
             if(routeCert!=null){
-                pairedRoutes();result.putString("result","PASS mobile enrollment, encrypted storage and LAN preference");
+                pairedRoutes();result.putString("result","PASS mobile enrollment, encrypted storage and LAN preference"+probeResult);
                 finish(Activity.RESULT_OK,result);return;
             }
             if(telegramLayout){

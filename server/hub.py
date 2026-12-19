@@ -482,7 +482,7 @@ def session_info():
 @app.get('/api/v1/mobile-config')
 def mobile_config():
     # 只向家庭入口已配对的设备下发凭据，管理会话和外网入口均不能换取。
-    if not mobile_gateway.origins()[0]:
+    if not mobile_gateway.origins()[0] or (mobile_gateway.proxy_http() and request.headers.get('X-Shiye-Mobile')!='1'):
         return {'enabled':False}
     with db(True) as c:
         return mobile_access.config(c,g.key,request.headers['Authorization'][7:])
