@@ -10,7 +10,7 @@ import org.json.JSONObject;
 
 /** 当前 Hub 的已验证线路与新的配对地址分开管理。 */
 final class ConnectionPage {
-    private static final String[] LABELS={"家庭内网","IPv6 直连","Cloudflare 备用"};
+    private static final String[] LABELS={"内网","IPv6 直连","Cloudflare 备用"};
     private final Main m;
     private final Hub hub;
     private TextView status,address,device,mode,description,account;
@@ -30,7 +30,7 @@ final class ConnectionPage {
         if(!"http".equals(url.getScheme())||url.getHost()==null||!url.getHost().equals(base.getHost())||
                 url.getUserInfo()!=null||url.getQuery()!=null||url.getFragment()!=null||
                 !"".equals(url.getPath())||url.getPort()<1||url.getPort()>65535)return;
-        parent.addView(m.action("打开家庭管理页",()->{
+        parent.addView(m.action("打开内网管理页",()->{
             try{m.startActivity(new Intent(Intent.ACTION_VIEW,url.buildUpon().path("/").build()).addCategory(Intent.CATEGORY_BROWSABLE));}
             catch(RuntimeException e){m.toast("请用浏览器打开 "+url);}
         }));
@@ -55,12 +55,22 @@ final class ConnectionPage {
         info.setBackground(m.round(Main.MINT,18));
         status=m.text("正在检查连接…",19,Main.GREEN,true);
         String id=hub.prefs.getString("deviceId","");
-        device=m.text(id.isEmpty()?"已配对":"设备编号  "+id,13,Main.MUTED,false);
+        device=m.text(id.isEmpty()?"已登录":"设备编号  "+id,13,Main.MUTED,false);
         address=m.text(hub.server(),15,Main.INK,false);
         m.gap(info,5);info.addView(status);m.gap(info,7);info.addView(address);m.gap(info,5);
         account=m.text("",16,Main.INK,true);
         info.addView(account);m.gap(info,5);info.addView(device);m.gap(info,6);
-        row(info,"切换账号",()->m.pair(true));
+        row(info,"切换账号",m::pair);
+        CheckBox remember=new CheckBox(m);
+        remember.setText("切换时记住本账号，免输密码");remember.setTextColor(Main.INK);
+        remember.setChecked(hub.remember());
+        String session=hub.generation();
+        remember.setOnCheckedChangeListener((button,checked)->{
+            synchronized(Hub.class){
+                if(session.equals(hub.generation()))hub.prefs.edit().putBoolean("remember",checked).apply();
+            }
+        });
+        info.addView(remember);
         LinearLayout routes=card(body);
         mode=row(routes,"切换线路",this::choose);
         description=m.text("",14,Main.MUTED,false);
@@ -70,14 +80,14 @@ final class ConnectionPage {
         int count=hub.prefs.getInt("routeCount",-1);
         access.addView(m.text("外出阅读",17,Main.INK,true));m.gap(access,7);
         boolean follow=hub.routesEnabled()&&hub.prefs.getBoolean("followAll",false);
-        String text=follow?"与家庭订阅保持一致，新增订阅也会同步。":hub.routesEnabled()?
+        String text=follow?"与账号订阅保持一致，新增订阅也会同步。":hub.routesEnabled()?
                 (count<0?"已开通":"已开通 "+count+" 个订阅")+"，当前使用自定义范围。":
-                "请在家同步一次连接。管理员明确关闭的设备需在家庭管理页恢复。";
+                "请连接内网后同步一次。管理员明确关闭的设备需在内网管理页恢复。";
         access.addView(m.text(text,14,Main.MUTED,false));m.gap(access,10);
-        TextView sync=m.action(hub.routesDisabled()?"恢复自动切换":"同步家庭连接",this::sync);
+        TextView sync=m.action(hub.routesDisabled()?"恢复自动切换":"同步线路",this::sync);
         access.addView(sync);controls.add(sync);
         LinearLayout manage=card(body);
-        row(manage,"更换服务器或重新配对",m::pair);
+        row(manage,"更换服务器或重新配对",()->m.pair(false));
         m.line(manage);
         row(manage,"连接与桌面检查",m::checks);
         m.line(manage);
@@ -91,7 +101,7 @@ final class ConnectionPage {
         account.setText("当前账号  "+(hub.account().isEmpty()?"旧配对，待服务器确认":hub.account()));
         int value=hub.preference();
         mode.setText("切换线路   ·   "+(value==Hub.AUTO?"自动选择":LABELS[value]));
-        description.setText(value==Hub.AUTO?(hub.routesEnabled()?"家庭内网优先，其次 IPv6，最后使用备用域名。":"当前仅连接家庭内网。"):
+        description.setText(value==Hub.AUTO?(hub.routesEnabled()?"内网优先，其次 IPv6，最后使用备用域名。":"当前仅连接内网。"):
                 "已固定线路。选择「自动选择」可恢复自动切换。");
     }
     private void choose(){
@@ -107,7 +117,7 @@ final class ConnectionPage {
                         else test(which-1,true);
                     }).setNegativeButton("取消",null)
                     .setNeutralButton("其他地址", (d,i)->m.pair()).show();
-        },e->m.toast("请在家庭网络重新同步授权"));
+        },e->m.toast("请在内网重新同步授权"));
     }
     private void busy(boolean value){for(View v:controls)v.setEnabled(!value);}
     private void test(int choice,boolean save){
@@ -123,7 +133,7 @@ final class ConnectionPage {
             status.setText("已连接 · "+LABELS[line]);status.setTextColor(Main.GREEN);
             address.setText(r.getString("address"));
             device.setText("设备编号  "+r.getString("id"));
-            if(save) m.toast("已切换，配对与阅读记录保留");
+            if(save) m.toast("已切换，账号与阅读记录保留");
         },e->{
             busy(false);update();status.setTextColor(Main.RED);
             status.setText(save?"未切换，已保留原设置":"连接暂不可用");
@@ -142,10 +152,10 @@ final class ConnectionPage {
             }
             return new JSONObject();
         },r->{
-            m.toast(hub.routesEnabled()?"已同步家庭连接":"远程阅读已关闭，请在家庭管理页核对");
+            m.toast(hub.routesEnabled()?"已同步线路":"远程阅读已关闭，请在内网管理页核对");
             show(m);
         },e->{
-            busy(false);m.toast("请在家庭网络下重试");
+            busy(false);m.toast("请在内网下重试");
         });
     }
 }

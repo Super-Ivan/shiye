@@ -27,13 +27,18 @@ if __name__ == '__main__':
         value=getpass.getpass('新管理口令（至少 6 个字符） ')
         if value!=getpass.getpass('请再次输入 '):
             sys.exit('两次输入不一致。')
+        if store.primary_user()!='admin':
+            with store.use(store.primary_user()):
+                if browser_auth.check(value,browser_auth.credential()):
+                    sys.exit('管理密码须与阅读密码不同。')
         try:
             browser_auth.replace(value)
         except ValueError:
             sys.exit('请输入 6 至 256 个字符，首尾不要留空格。')
         browser_auth.save({})
-        with db(True) as c:
-            c.execute('DELETE FROM pairing')
+        if store.primary_user()=='admin':
+            with db(True) as c:
+                c.execute('DELETE FROM pairing')
         print('已重置管理口令，已配对设备保留。')
     elif task=='show-initial':
         import browser_auth

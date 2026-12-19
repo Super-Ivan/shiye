@@ -4,36 +4,37 @@
 <header><strong><span>拾</span> 拾页</strong><small id="identity">信息中心</small><button hidden id="exit">退出 / 切换</button></header>
 <main>
 <form id="login" method="post">
-<small>INFORMATION HUB</small><h1>登录拾页</h1><p>查看订阅内容，为手机生成配对码。</p>
-<label>账号<input id="username" value="admin" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="24"></label>
-<label>密码<input id="password" type="password" required autocomplete="current-password" placeholder="admin 使用原管理密码"></label>
+<h1>登录拾页</h1><p>用阅读账号查看订阅、配对手机。admin 仅用于内网系统管理。</p>
+<label>账号<input id="username" required autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="24"></label>
+<label>密码<input id="password" type="password" required autocomplete="current-password"></label>
 <label class="keep"><input id="remember" type="checkbox" checked>记住这台设备</label>
 <small>个人设备保留 90 天，经常使用自动续期。共用设备请取消勾选。</small>
-<button class="primary">进入信息中心</button>
-<details><summary>如何登录或找回密码？</summary><p>管理员使用 admin 和原管理密码。成员请向管理员领取账号或重置密码。手机配对码只能用于连接 App。</p></details>
+<button class="primary">登录</button>
+<details><summary>如何获取账号或找回密码？</summary><p>请联系管理员创建账号或重置密码。管理员首次用 admin 和管理密码登录，按提示为主阅读账号设置密码。</p></details>
 </form>
 <p id="error" role="alert"></p>
 <section hidden id="desk">
-<div class="top"><h1>我的订阅</h1><button class="primary" id="pair">配对手机</button></div>
+<div class="top"><h1 id="deskTitle">我的订阅</h1><button class="primary" id="pair">配对手机</button></div>
+<p hidden id="adminIntro">admin 仅管理系统。阅读或配对手机，请退出后登录阅读账号。</p>
 <details id="security"><summary>登录与安全</summary>
 <p id="retention"></p>
 <form id="changePassword" method="post">
 <label>当前口令<input id="currentPassword" type="password" autocomplete="current-password" required></label>
 <label>新口令<input id="newPassword" type="password" autocomplete="new-password" placeholder="至少 6 个字符，建议使用长口令" required></label>
 <label>再次输入新口令<input id="confirmPassword" type="password" autocomplete="new-password" required></label>
-<p>更改后此账号的所有浏览器需要重新登录，未使用的手机配对码失效。已配对的拾页 App 不受影响。</p>
+<p>更改后此账号的所有浏览器需要重新登录。<span id="pairEffect">未使用的配对码失效，已配对的手机不受影响。</span></p>
 <button class="primary">修改口令</button>
 </form>
 <button id="revokeBrowsers">退出所有浏览器</button>
 <p id="securityNote" role="status"></p></details>
-<details hidden id="accounts"><summary>管理家庭成员</summary>
-<p>每个账号单独管理订阅、设备和阅读记录。这里仅显示成员账号和启用状态。</p>
+<details hidden id="accounts"><summary>管理用户</summary>
+<p id="accountHint">每个阅读账号有独立的订阅、设备和阅读记录。</p>
 <form id="memberForm" method="post" autocomplete="off">
-<label>成员账号<input id="memberName" required pattern="[a-z][a-z0-9_]{2,23}" maxlength="24" autocapitalize="none" spellcheck="false" aria-describedby="nameHint"></label>
+<label>阅读账号<input id="memberName" required pattern="[a-z][a-z0-9_]{2,23}" maxlength="24" autocapitalize="none" spellcheck="false" aria-describedby="nameHint"></label>
 <small id="nameHint">3 至 24 位，小写字母开头，可含数字和下划线。</small>
 <label>新密码<input id="memberPassword" type="password" autocomplete="new-password" required placeholder="8 至 128 个字符，首尾不留空格"></label>
-<div class="sourceTools"><button class="primary" id="saveMember">创建成员</button>
-<button type="button" hidden id="cancelReset">取消重置</button></div>
+<div class="sourceTools"><button class="primary" id="saveMember">创建用户</button>
+<button type="button" hidden id="cancelReset">取消</button></div>
 </form>
 <p id="memberMessage" role="status"></p><div id="memberList"></div>
 </details>
@@ -55,14 +56,14 @@
 <details id="devices"><summary>管理已配对设备</summary>
 <p>在手机的「订阅源 → 更多 → 阅读设置」核对设备编号。撤销设备授权会停止内网和远程同步，无法抹除手机上已有的离线内容。</p>
 <div id="devicesList"></div><button id="reloadDevices">刷新设备</button></details>
-<details id="connection"><summary>连接其他自签名服务器</summary>
-<p>家庭预配置版请先核对预填地址。通用版请填写 Hub 的 HTTPS 地址和端口。使用自签名证书且手机尚未信任时，请从这台服务器下载配置，在拾页配对页选「导入服务器配置」，通过独立渠道核对证书指纹后再配对。文件不含配对码。</p>
+<details id="connection"><summary>导出服务器配置</summary>
+<p>预配置版请核对预填地址，通用版请填写 Hub 的 HTTPS 地址和端口。手机尚未信任自签名证书时，可在 App 中导入下方配置，再通过独立渠道核对证书指纹。文件不含配对码。</p>
 <button id="exportServer">下载服务器配置</button><p id="fingerprint"></p></details>
 <details id="downloads"><summary>下载安装包</summary>
 <p>手机安装请选择拾页 APK。先核对版本号和 SHA-256，确认与可信发布记录一致。已有正式版请用相同签名的新版覆盖安装。FeedBridge 供服务器使用，Docker 版和 FPK 任选其一。未签名 FPK 仅限本地调试。</p>
 <div id="files"></div></details>
 <details hidden id="notes"><summary>从 FeedBridge 导入笔记</summary>
-<p>仅选择自己手动导出的 RSS 文件。预览会把文件发送到本机 Hub，确认后所有配对设备都能在「知识」中阅读。不会出现在桌面组件，也不会发送给电台。</p>
+<p>仅选择自己手动导出的 RSS 文件。预览会把文件发送到本机 Hub，确认后此账号的所有配对设备都能在「知识」中阅读。不会出现在桌面组件，也不会发送给电台。</p>
 <input id="noteFile" type="file" accept=".xml,.rss,application/xml,application/rss+xml,text/xml" aria-label="FeedBridge 手动导出的 RSS">
 <button id="previewNotes" disabled>预览文件</button>
 <p id="noteMessage" role="status"></p><div id="noteList"></div>
@@ -72,17 +73,22 @@
 <button hidden id="confirmNotes" class="primary">确认导入</button>
 </details>
 <details id="adminHelp"><summary>使用帮助</summary>
+<div id="readerHelp">
 <p><strong>配对和撤权</strong></p>
-<p>手机连上家庭网络后，点「配对手机」，将 8 位配对码输入 App。配对码 10 分钟内只能用一次。丢失手机或离线退出后，请按设备编号撤销旧授权。</p>
+<p>手机连上内网后，点「配对手机」，将 8 位配对码输入 App。配对码 10 分钟内只能用一次。丢失手机或离线退出后，请按设备编号撤销旧授权。</p>
 <p><strong>远程阅读</strong></p>
-<p>开启配对同步的 Hub 会在新版 App 在家连接时自动同步当前和新增订阅。旧版或自定义设备可在「管理已配对设备」点「与家庭订阅保持一致」。也可单独限制范围或关闭远程阅读，内网配对会保留。</p>
+<p>开启配对同步后，新版 App 连接内网时会自动同步当前和新增订阅。旧版或自定义设备可在「管理已配对设备」点「同步全部订阅」。也可单独限制范围或关闭远程阅读，内网配对会保留。</p>
+</div>
+<div id="backupHelp">
 <p><strong>备份和恢复</strong></p>
 <p>升级或迁移前请管理员生成数据库快照，把配置和证书另存到受限目录。先在隔离副本中确认订阅、正文、已读和收藏。正式恢复前暂停写入，再备份当前数据，避免覆盖新内容。</p>
+</div>
 <div hidden id="agentHelp">
 <p><strong>接入 Agent</strong></p>
 <p>公开文章优先用 RSS 或 Atom，在「管理订阅源」添加公开 HTTPS 地址。不要把私人报告或含密钥的链接公开。</p>
 <p>私人日报需要签收时，管理员可给每个发送者分配独立身份和任务。例如让示例助手 bookbot 只投递 daily 书讯。发送工具自动签名、核对回执，网络中断可按原批次重试。签收仅表示 Hub 已收件。请勿在网页粘贴密钥。</p>
 </div></details>
+<div id="readingContent">
 <form id="search" autocomplete="off"><select id="source" aria-label="订阅源"></select><input id="query" type="search" placeholder="搜索标题或正文" maxlength="100" aria-label="搜索"><button>查找</button></form>
 <div id="readingFilters" role="group" aria-label="阅读状态">
 <button data-mode="all" aria-pressed="true">全部</button>
@@ -91,6 +97,7 @@
 </div>
 <aside id="sourceIssue" hidden role="status"></aside>
 <p id="status" role="status"></p><div id="articles"></div><button id="more" hidden>继续加载</button>
+</div>
 </section>
 </main>
 <dialog><button id="close">关闭</button><small id="meta"></small><h2></h2>

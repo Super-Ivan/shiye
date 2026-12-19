@@ -1,4 +1,4 @@
-"""家庭网页管理认证。浏览器授权与移动设备令牌分开，外部读取实例不加载此模块。"""
+"""网页认证。浏览器授权与移动设备令牌分开，外部读取实例不加载此模块。"""
 import hashlib
 import hmac
 import json
@@ -19,6 +19,14 @@ MEMBER_PREFIX='shiye-scrypt-v2$'
 
 
 def credential():
+    if store.space.get()!='admin' and store.original_space():
+        path=store.account_root()/'primary.json'
+        if not path.exists():
+            return ''
+        data=json.loads(path.read_text(encoding='utf8'))
+        if data['username']!=store.primary_user() or not data['password'].startswith(MEMBER_PREFIX):
+            raise RuntimeError('primary identity mismatch')
+        return data['password']
     if store.space.get()!='admin':
         with store.db() as c:
             row=c.execute('SELECT password FROM profile WHERE username=? AND enabled=1',(store.space.get(),)).fetchone()
@@ -69,6 +77,10 @@ def password_record(secret,member=False):
 def replace(secret):
     if store.space.get()=='admin':
         atomic(store.DATA/'admin',password_record(secret)+'\n')
+    elif store.original_space():
+        record=password_record(secret,True)
+        atomic(store.account_root()/'primary.json',
+               json.dumps(dict(username=store.primary_user(),password=record)))
     else:
         record=password_record(secret,True)
         with store.db(True) as c:
@@ -82,6 +94,8 @@ def file():
     folder=Path(override) if override else store.DATA/'browsers'
     if store.space.get()!='admin':
         folder=folder/('member-'+store.space.get())
+    elif store.primary_user()!='admin':
+        folder=folder/'system-admin'
     folder.mkdir(mode=0o700,exist_ok=True,parents=True)
     return folder/'sessions.json'
 

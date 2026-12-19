@@ -38,6 +38,18 @@ def member_path(name):
     return path
 
 
+def primary_user():
+    """现有数据库的阅读身份由部署指定，不从 HTTP 请求或设备名称推断。"""
+    name=os.getenv('HUB_PRIMARY_USER','')
+    if name and (not member_name(name) or account_root() is None or member_path(name).exists()):
+        raise RuntimeError('invalid primary user or account conflict')
+    return name or 'admin'
+
+
+def original_space():
+    return space.get() in ('admin',primary_user())
+
+
 @contextmanager
 def use(name):
     if name!='admin' and not member_name(name):
@@ -57,7 +69,7 @@ def now():
 def db(write=False, *, creating=None):
     # 只有初始化可新建成员文件。丢失或停用绝不能回落到家庭库。
     name=space.get()
-    if creating is not None or name=='admin':
+    if creating is not None or original_space():
         con=sqlite3.connect(creating if creating is not None else DATA/'hub.sqlite',timeout=10)
     else:
         con=sqlite3.connect(member_path(name).as_uri()+'?mode=rw',uri=True,timeout=10)

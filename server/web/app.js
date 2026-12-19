@@ -6,10 +6,10 @@ if(lanHttp){
   const remember=$("#remember");
   remember.checked=false;
   remember.closest("label").hidden=true;
-  remember.closest("label").nextElementSibling.textContent="家庭内网 HTTP · 仅在可信 Wi-Fi 下登录，本页会话有效 30 分钟。";
+  remember.closest("label").nextElementSibling.textContent="内网 HTTP · 仅在可信 Wi-Fi 下登录，本页会话有效 30 分钟。";
 }
 let token="", cursor="", version=0, sources=[], timeout;
-let account="",owner=false,accountsEnabled=false,epoch=0,restoring,deadline=0;
+let account="",owner=false,adminOnly=false,privateReader=false,accountsEnabled=false,epoch=0,restoring,deadline=0;
 const sessionEvents=window.BroadcastChannel?new BroadcastChannel("shiye-session"):null;
 if(sessionEvents)sessionEvents.onmessage=()=>{
   reset();
@@ -24,7 +24,7 @@ function selectMode(value){
 const historyCursors=new Map();
 function reset(){
   epoch++;restoring=null;
-  account="";owner=accountsEnabled=false;appOrigin=location.origin;document.body.hidden=false;
+  account="";owner=adminOnly=privateReader=accountsEnabled=false;appOrigin=location.origin;document.body.hidden=false;
   $("#login").reset();$("#identity").textContent="信息中心";
   if(lanHttp)$("#remember").checked=false;
   $("#accounts").open=false;$("#accounts").hidden=$("#notes").hidden=$("#agentHelp").hidden=true;
@@ -51,20 +51,28 @@ function rememberSession(data,expected){
   // 没有账号字段的旧版只支持管理员。续期时不能跟随同浏览器的新身份。
   const legacy=data.account===undefined&&data.owner===undefined;
   const name=legacy?"admin":data.account,isOwner=legacy||data.owner===true;
-  if(!data.session||!name||(expected&&name!==expected)||(account&&owner!==isOwner)){
+  const manager=isOwner&&data.split_admin===true;
+  const personal=data.split_admin===true?!isOwner&&data.primary===true:isOwner;
+  if(!data.session||!name||(expected&&name!==expected)||
+     (account&&(owner!==isOwner||adminOnly!==manager||privateReader!==personal))){
     reset();throw Error("账号已更换，请重新登录。");
   }
-  account=name;owner=isOwner;
+  account=name;owner=isOwner;adminOnly=manager;privateReader=personal;
   $("#identity").textContent=account+(owner?" · 管理员":"");
   accountsEnabled=data.accounts_enabled===true;
   $("#exit").textContent=accountsEnabled?"退出 / 切换":"退出";
   $("#accounts").hidden=!owner||!accountsEnabled;
-  $("#agentHelp").hidden=$("#notes").hidden=!owner;
+  $("#deskTitle").textContent=adminOnly?"系统管理":"我的订阅";
+  $("#adminIntro").hidden=!adminOnly;
+  for(const id of ["pair","subscriptions","devices","readerHelp","readingContent","pairEffect"])
+    $("#"+id).hidden=adminOnly;
+  $("#backupHelp").hidden=!owner;
+  $("#agentHelp").hidden=$("#notes").hidden=!privateReader;
   $("#newPassword").placeholder=owner?"6 至 256 个字符":"8 至 128 个字符";
   token=data.session;
   if(lanHttp){
     appOrigin=data.app_origin;
-    $("#retention").textContent="家庭内网临时登录，关闭或刷新本页后需要重新登录。";
+    $("#retention").textContent="内网临时登录，关闭或刷新本页后需要重新登录。";
     deadline=Date.now()+data.ttl*1000;
     clearTimeout(timeout);
     timeout=setTimeout(reset,data.ttl*1000);
@@ -93,6 +101,8 @@ async function restore(){
   return restoring;
 }
 async function api(path,data,retry=true){
+  if(adminOnly&&!/^\/admin\/(remember|accounts|connection|releases)(\/|$)/.test(path))
+    throw Error("请切换到阅读账号。");
   const active=token,start=epoch,headers={"Content-Type":"application/json"};
   function checkSession(){
     if(start!==epoch||active!==token)throw Error("会话已更换");
@@ -113,9 +123,11 @@ async function api(path,data,retry=true){
     const reason=await r.json().catch(()=>({}));
     checkSession();
     const message={wrong_current:"当前口令不正确",new_password:"请检查新口令长度，不能与原口令相同或包含首尾空格",
-      duplicate_account:"此账号已存在，请更换账号名。",account_limit:"最多可创建 8 个成员账号。",
+      distinct_password:"阅读密码不能与管理密码相同。请使用独立密码。",
+      account_changed:"账号状态已变化，本次未修改密码。请重新打开「管理用户」核对后再操作。",
+      duplicate_account:"此账号已存在，请更换账号名。",account_limit:"已达到可创建的账号上限。",
       duplicate:"此来源已存在，请在列表中查看或恢复。",limit:"已达 100 个来源的上限。",
-      invalid_input:path.startsWith("/admin/accounts")?"请检查成员账号和密码格式。":"请检查来源类型、名称和地址或账号格式。",feed_unavailable:"暂时无法读取该来源，请检查地址或稍后重试。",
+      invalid_input:path.startsWith("/admin/accounts")?"请检查账号和密码格式，或重新打开「管理用户」确认账号状态。":"请检查来源类型、名称和地址或账号格式。",feed_unavailable:"暂时无法读取该来源，请检查地址或稍后重试。",
       unsupported_history:"只支持启用中的 HTTPS 订阅。",
       stale_history:"来源已改变或补取进度已过期，请重新开始。",
       backoff:"该来源正在等待重试，最早可在 "+sourceTime(reason.due)+" 更新。",
@@ -157,10 +169,12 @@ modal.onclose=clearDialog;
 $("#close").onclick=()=>modal.close();
 async function enterDesk(){
   $("#login").hidden=true;$("#desk").hidden=$("#exit").hidden=false;
-  await reloadSources();
+  if(adminOnly)$("#accounts").open=accountsEnabled;
+  else await reloadSources();
 }
 $("#login").onsubmit=run(async()=>{
-  const username=$("#username").value.trim()||"admin";
+  const username=$("#username").value.trim();
+  if(!username)throw Error("请填写账号。");
   const password=$("#password").value;$("#password").value="";
   const login=$("#login button");login.disabled=true;
   try{
@@ -183,41 +197,59 @@ $("#changePassword").onsubmit=run(async()=>{
   finally{button.disabled=false;$("#changePassword").reset()}
 });
 $("#revokeBrowsers").onclick=run(async()=>{
-  if(!confirm("退出此账号的所有浏览器，包括当前浏览器？已配对的拾页 App 会保留。"))return;
+  if(!confirm("退出此账号的所有浏览器，包括当前浏览器？"+(adminOnly?"":"已配对的拾页 App 会保留。")))return;
   await api("/admin/remember/revoke",{});
   sessionEvents?.postMessage("changed");reset();$("#error").textContent="所有浏览器已退出。";
 });
+let initialPassword=false;
 function clearMemberForm(){
+  initialPassword=false;
   $("#memberForm").reset();
   $("#memberName").readOnly=false;
-  $("#saveMember").textContent="创建成员";
+  $("#nameHint").hidden=false;
+  $("#accountHint").textContent="每个阅读账号有独立的订阅、设备和阅读记录。";
+  $("#saveMember").textContent="创建用户";
   $("#cancelReset").hidden=true;
 }
+function editPassword(username,initial){
+  clearMemberForm();
+  initialPassword=initial;
+  $("#memberName").value=username;$("#memberName").readOnly=true;
+  $("#nameHint").hidden=true;
+  $("#saveMember").textContent=initial?"设置阅读密码":"确认重置";
+  $("#cancelReset").hidden=false;
+  $("#accountHint").textContent=initial?
+    "首次使用，请在可信内网为主阅读账号设置独立密码。原订阅、阅读记录和手机配对都会保留。":
+    "重置会退出此账号的所有浏览器，并撤销其手机配对。";
+}
 $("#cancelReset").onclick=()=>{clearMemberForm();$("#memberMessage").textContent=""};
-function renderMembers(accounts){
+function renderMembers(accounts,firstLoad){
   const list=$("#memberList");
-  list.textContent=accounts.length?"":"还没有成员。";
-  for(const {username,enabled} of accounts){
+  list.textContent=accounts.length?"":"还没有阅读账号。";
+  for(const {username,enabled,primary,needs_password} of accounts){
+    const initial=primary===true&&needs_password===true;
     const box=document.createElement("section"),title=document.createElement("b"),actions=document.createElement("div");
     const edit=document.createElement("button"),toggle=document.createElement("button");
-    title.textContent=username+(enabled?" · 已启用":" · 已停用");
+    title.textContent=username+(primary?" · 主阅读账号":"")+(initial?" · 待设密码":enabled?" · 已启用":" · 已停用");
     actions.className="sourceTools";
-    edit.textContent="重置密码";
+    edit.textContent=initial?"设置密码":"重置密码";
     edit.onclick=()=>{
-      clearMemberForm();
-      $("#memberName").value=username;$("#memberName").readOnly=true;
-      $("#saveMember").textContent="确认重置";
-      $("#cancelReset").hidden=false;
-      $("#memberMessage").textContent="重置会退出该成员的所有浏览器，并撤销其手机配对。";
+      $("#memberMessage").textContent="";
+      editPassword(username,initial);
       $("#memberPassword").focus();
     };
+    actions.append(edit);box.append(title,actions);list.append(box);
+    if(primary){
+      if(firstLoad&&initial&&$("#accounts").open)editPassword(username,true);
+      continue;
+    }
     toggle.textContent=enabled?"停用":"启用";
     toggle.onclick=memberTask(async()=>{
       if(enabled&&!confirm("停用 "+username+" 并退出其所有浏览器、撤销全部配对？订阅和阅读记录会保留。"))return;
       await api("/admin/accounts/"+encodeURIComponent(username),{enabled:!enabled});
       return (enabled?"已停用 ":"已启用 ")+username;
     });
-    actions.append(edit,toggle);box.append(title,actions);list.append(box);
+    actions.append(toggle);
   }
 }
 function memberTask(change){
@@ -235,7 +267,7 @@ function memberTask(change){
         note.textContent=result;clearMemberForm();
       }
       $("#memberList").replaceChildren();
-      renderMembers((await api("/admin/accounts")).accounts);
+      renderMembers((await api("/admin/accounts")).accounts,!change);
     }catch(err){
       if(start===epoch){
         note.setAttribute("role","alert");note.textContent+=(note.textContent?"。":"")+err.message;
@@ -252,9 +284,13 @@ $("#memberForm").onsubmit=memberTask(async()=>{
   if(username==="admin")throw Error("admin 是管理员账号，请换一个名称。");
   if(password.trim()!==password||[...password].length<8||[...password].length>128)
     throw Error("请输入 8 至 128 个字符，首尾不要留空格。");
-  const updating=name.readOnly;
-  if(updating&&!confirm("重置 "+username+" 的密码并退出其所有浏览器、撤销全部配对？"))return;
+  const updating=name.readOnly,initial=initialPassword;
+  if(updating&&!initial&&!confirm("重置 "+username+" 的密码并退出其所有浏览器、撤销全部配对？"))return;
   $("#memberPassword").value="";
+  if(initial){
+    await api("/admin/accounts/"+encodeURIComponent(username),{password,initial:true});
+    return "已设置 "+username+" 的阅读密码。原配对已保留，点「退出 / 切换」后用 "+username+" 登录。";
+  }
   if(updating)await api("/admin/accounts/"+encodeURIComponent(username),{password});
   else await api("/admin/accounts",{username,password});
   return updating?"已重置 "+username+" 的密码，请重新配对手机。":"已创建 "+username;
@@ -296,11 +332,11 @@ function mobileGrant(box,device,remote){
   const follow=remote.following?.includes(device.id)===true;
   const quick=document.createElement("button"),note=document.createElement("p");
   quick.className="primary grantAll";
-  quick.textContent=follow?"已与家庭订阅保持一致":"与家庭订阅保持一致";
+  quick.textContent=follow?"已同步全部订阅":"同步全部订阅";
   quick.disabled=follow;
   note.textContent=follow?"新订阅会自动同步，暂停后不再展示。":"开通后自动同步现有和新增的订阅，不含笔记和私人投递。";
-  if(granted)note.textContent+=" 请在家庭网络打开 App 同步。";
-  if(pending)note.textContent="新版拾页在家连接后自动跟随全部订阅，无需勾选。旧版可点上方按钮开通。";
+  if(granted)note.textContent+=" 请在内网打开 App 同步。";
+  if(pending)note.textContent="新版拾页连接内网后自动跟随全部订阅，无需勾选。旧版可点上方按钮开通。";
   box.append(quick,note);
   summary.textContent=(selected.length?"远程阅读 · 已选 "+selected.length+" 个订阅":
     granted?"远程阅读 · 授权保留，暂无可读订阅":pending?"远程阅读 · 待设备同步":"远程阅读 · 未授权")+
@@ -308,7 +344,7 @@ function mobileGrant(box,device,remote){
   panel.append(summary);
   const hint=document.createElement("p");
   hint.textContent="允许这台手机通过 "+remote.direct+(remote.backup?" 及 "+remote.backup:"")+
-    " 阅读所选订阅、同步已读和收藏。保存后请在家庭网络打开 App 同步，凭据有效 90 天，在家可自动续期。暂停订阅会暂时隐藏内容，恢复后可继续阅读。";
+    " 阅读所选订阅、同步已读和收藏。保存后请在内网打开 App 同步，凭据有效 90 天，在内网可自动续期。暂停订阅会暂时隐藏内容，恢复后可继续阅读。";
   panel.append(hint);
   for(const source of remote.sources){
     const row=document.createElement("label"),input=document.createElement("input");
@@ -321,7 +357,7 @@ function mobileGrant(box,device,remote){
     if(ids.length>100)throw Error("每台设备最多可授权 100 个订阅。");
     const action=remove?"仅关闭远程阅读，保留内网配对":
       "允许远程阅读 "+ids.length+" 个订阅并同步已读和收藏"+(granted?"，替换原授权和凭据":"");
-    if(!confirm(action+"？\n设备编号 "+device.id+(remove?"":"\n自定义范围不会自动增加订阅。请在家庭网络打开 App 同步。")))return;
+    if(!confirm(action+"？\n设备编号 "+device.id+(remove?"":"\n自定义范围不会自动增加订阅。请在内网打开 App 同步。")))return;
     const buttons=box.querySelectorAll("button:enabled");
     for(const button of buttons)button.disabled=true;
     try{
@@ -497,7 +533,7 @@ $("#pair").onclick=run(async()=>{
   try{
     const r=await api("/admin/code",{});
     if(token!==session)return;
-    display("手机配对",r.code,"家庭版保留预填地址，输入上方 8 位数字即可。手动配置时填 "+appOrigin+"。仅限一次，请勿转发。关闭窗口不会取消配对码。");
+    display("手机配对",r.code,"预配置版请核对预填地址，输入上方 8 位数字。手动配置时填 "+appOrigin+"。仅限一次，请勿转发。关闭窗口不会取消配对码。");
     modal.classList.add("pairing");
     $("#pairInfo").hidden=false;
     $("#cancelCode").disabled=false;
@@ -583,7 +619,7 @@ async function load(more=false){
       const article=await api("/api/v1/items/"+item.id);
       if(id!==version||request!==detailRequest||modal.open)return;
       display(meta,article.title,article.body,article.url);
-        for(const report of owner?article.reports||[]:[]){
+        for(const report of privateReader?article.reports||[]:[]){
           const block=document.createElement("details"),summary=document.createElement("summary"),body=document.createElement("div");
           summary.textContent="所属日报 · "+report.title;
           block.append(summary,body);$("#relatedReports").append(block);
@@ -611,7 +647,7 @@ async function load(more=false){
           };
         }
       readingActions(row,meta,article,id,request);
-      if(owner&&sources.some(s=>s.id===article.source&&s.url.startsWith("local:manual:"))){
+      if(privateReader&&sources.some(s=>s.id===article.source&&s.url.startsWith("local:manual:"))){
         const withdraw=$("#withdraw");
         withdraw.hidden=false;
         withdraw.onclick=run(async()=>{
@@ -665,7 +701,7 @@ function clearNotes(dropFile=false){
 $("#noteFile").onchange=()=>clearNotes();
 $("#notes").ontoggle=()=>{if(!$("#notes").open)clearNotes(true)};
 async function uploadNotes(apply){
-  if(!owner)return;
+  if(!privateReader)return;
   const file=$("#noteFile").files[0],msg=$("#noteMessage");
   if(!file)return;
   if(file.size>2000000){msg.textContent="文件过大，请分批导出，每批不超过 2,000,000 字节。";return}

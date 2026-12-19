@@ -28,10 +28,12 @@ import snapshots
 import browser_auth as browser
 import store
 import accounts
+import login_transport
 from manage import make_code
 from store import init, ingest, now, query, expose, FIELDS, JOIN
 
 app = Flask(__name__,static_folder=None)
+accounts.validate_primary()
 app.wsgi_app=mobile_gateway.wrap(app.wsgi_app)
 admins={}
 browser_seed=secrets.token_bytes(32)
@@ -120,7 +122,7 @@ def download(name):
 
 
 def refresh(source):
-    if store.space.get()!=accounts.OWNER and source['url'].startswith('local:'):
+    if not store.original_space() and source['url'].startswith('local:'):
         return
     try:
         rows = feeds.parse(feeds.download(source['url']), source['url'])
@@ -140,16 +142,16 @@ def refresh(source):
 
 def job_state():
     name=store.space.get()
-    return status if name==accounts.OWNER else member_jobs.setdefault(name,dict(running=False,finished=0,manual=0))
+    return status if store.original_space() else member_jobs.setdefault(name,dict(running=False,finished=0,manual=0))
 
 
 def manual_ready():
-    return now()-(manual if store.space.get()==accounts.OWNER else job_state()['manual'])>=30
+    return now()-(manual if store.original_space() else job_state()['manual'])>=30
 
 
 def mark_manual():
     global manual
-    if store.space.get()==accounts.OWNER:
+    if store.original_space():
         manual=now()
     else:
         job_state()['manual']=now()
@@ -240,9 +242,12 @@ def payload():
 def auth():
     request.environ['shiye.space_token']=store.space.set(accounts.OWNER)
     if request.environ.get('shiye.mobile'):
+        if request.environ.get('shiye.connect') and mobile_gateway.public_login() and request.endpoint in (
+                'entry','public_connect'):
+            return
         if request.endpoint not in ('index','detail','article_image','session_info','sources','widget','state','check_cache'):
             return {'error':'denied'},403
-        for name in accounts.names():
+        for name in accounts.readers():
             store.space.set(name)
             with store.db() as c:
                 if not accounts.enabled(c):
@@ -263,7 +268,7 @@ def auth():
         if (request.endpoint in ('pair','resume') or request.headers.get('Authorization','').startswith('Bearer ')
                 or (request.method not in ('GET','HEAD') and request.headers.get('Origin')!='http://'+request.host)):
             return {'error':'denied'},403
-    if request.endpoint in ('health','pair','portal','login','resume','phone_login'):
+    if request.endpoint in ('health','pair','portal','login','resume','phone_login','entry'):
         return
     value = request.headers.get('Authorization','')
     admin_only=request.path.startswith('/admin/')
@@ -273,15 +278,20 @@ def auth():
             if g.admin in admins:
                 store.space.set(admins[g.admin][4])
             if valid_admin(g.admin):
-                if store.space.get()!=accounts.OWNER and request.endpoint in (
-                        'manage_accounts','change_account','import_notes','withdraw_note'):
+                if store.space.get()==accounts.OWNER and store.primary_user()!=accounts.OWNER and request.endpoint not in (
+                        'manage_accounts','change_account','downloads','download','connection','logout',
+                        'change_password','revoke_browsers'):
+                    return {'error':'management_only'},403
+                if store.space.get()!=accounts.OWNER and request.endpoint in ('manage_accounts','change_account'):
+                    return {'error':'denied'},403
+                if not store.original_space() and request.endpoint in ('import_notes','withdraw_note'):
                     return {'error':'denied'},403
                 return
     if admin_only:
         return {'error':'admin_required'},401
     if value.startswith('Bearer '):
         g.key = feeds.digest(value[7:])
-        for name in accounts.names():
+        for name in accounts.readers():
             store.space.set(name)
             with store.db() as c:
                 if accounts.enabled(c) and c.execute('SELECT 1 FROM devices WHERE key=?',(g.key,)).fetchone():
@@ -364,6 +374,7 @@ def issue_session(cookie=None,grant=None,*,write_cookie=True):
     name=store.space.get()
     admins[feeds.digest(key)]=(current+ttl,feeds.digest(browser.credential()),browser.identify(cookie),bool(web),name)
     response=app.json.response(session=key,ttl=ttl,remember=bool(grant and grant['remember']),
+                               split_admin=store.primary_user()!=accounts.OWNER,primary=name==store.primary_user(),
                                account=name,owner=name==accounts.OWNER,accounts_enabled=store.account_root() is not None,
                                **({'app_origin':web} if web else {}))
     if cookie and write_cookie:
@@ -393,7 +404,7 @@ def login():
         key=browser.identify(previous)
         if key:
             # 先使同浏览器旧账号的凭据作废，迟到的续期响应不能恢复它。
-            for other in accounts.names():
+            for other in accounts.web_names():
                 if other==name:
                     continue
                 with store.use(other):
@@ -415,7 +426,7 @@ def resume():
     with lock:
         if not key:
             return {'session':None}
-        for name in accounts.names():
+        for name in accounts.web_names():
             store.space.set(name)
             grants=browser.active(now())
             if key in grants:
@@ -447,14 +458,19 @@ def change_password():
         secret=data.get('password')
         if secret!=data.get('confirmation') or secret==data.get('current'):
             return {'error':'new_password'},400
+        if store.original_space() and store.primary_user()!=accounts.OWNER:
+            with store.use(store.primary_user() if store.space.get()==accounts.OWNER else accounts.OWNER):
+                if browser.check(secret,browser.credential()):
+                    return {'error':'distinct_password'},400
         try:
             browser.replace(secret)
         except (ValueError,UnicodeError):
             return {'error':'new_password'},400
         clear_sessions(store.space.get())
         browser.save({})
-    with store.db(True) as c:
-        c.execute('DELETE FROM pairing')
+    if store.space.get()!=accounts.OWNER or store.primary_user()==accounts.OWNER:
+        with store.db(True) as c:
+            c.execute('DELETE FROM pairing')
     return forget_cookie(app.json.response(ok=True))
 
 
@@ -589,6 +605,10 @@ def manage_accounts():
                 return {'error':error},409
             return {'ok':True}
         rows=[]
+        if store.primary_user()!=accounts.OWNER:
+            with store.use(store.primary_user()):
+                rows.append(dict(username=store.primary_user(),enabled=True,primary=True,
+                                 needs_password=not browser.credential()))
         for name in accounts.members():
             with store.use(name),store.db() as c:
                 rows.append(dict(username=name,enabled=accounts.enabled(c)))
@@ -600,7 +620,12 @@ def change_account(username):
     with lock:
         if not valid_admin(g.admin) or store.space.get()!=accounts.OWNER:
             return {'error':'denied'},403
-        accounts.update(username,payload())
+        if username==store.primary_user() and username!=accounts.OWNER:
+            error=accounts.change_primary(payload())
+            if error:
+                return {'error':error},409 if error=='account_changed' else 400
+        else:
+            accounts.update(username,payload())
         clear_sessions(username)
     return {'ok':True}
 
@@ -650,6 +675,8 @@ def edit_device(identifier):
 @app.get('/api/v1/session')
 def session_info():
     result={'id':device_id(g.key),'account':store.space.get()}
+    if store.original_space() and store.space.get()!=accounts.OWNER:
+        result['previous_account']=accounts.OWNER
     if 'mobile' not in g and os.getenv('HUB_WEB_HOST'):
         result['local_web']='http://'+os.environ['HUB_WEB_HOST']
     return result
@@ -687,19 +714,53 @@ def phone_login():
     data=payload()
     if set(data)!={'username','password'}:
         raise ValueError()
+    result=reader_login(data,False)
+    status_code=result.pop('status',200)
+    return result,status_code
+
+
+@app.get('/api/v1/entry')
+def entry():
+    if request.environ.get('shiye.connect'):
+        return {'protocol':'shiye-1','mode':'remote'}
+    if not request.is_secure or request.environ.get('shiye.web') or ipaddress.ip_address(request.remote_addr) not in lan:
+        return {'error':'lan_only'},403
+    return {'protocol':'shiye-1','mode':'lan','split_admin':store.primary_user()!=accounts.OWNER}
+
+
+@app.post('/api/v1/connect')
+def public_connect():
+    if not request.environ.get('shiye.connect') or not mobile_gateway.public_login():
+        abort(403)
+    return login_transport.exchange(request.environ['shiye.origin'],payload(),lambda data:reader_login(data,True))
+
+
+def reader_login(data,remote):
+    if data['username']==accounts.OWNER and store.primary_user()!=accounts.OWNER:
+        return {'error':'management_only','status':403}
+    if not isinstance(data['username'],str) or not isinstance(data['password'],str):
+        raise ValueError()
     with lock:
         if limited(data['username']):
-            return {'error':'slow_down'},429
+            return {'error':'slow_down','status':429}
         if not accounts.verify(data['username'],data['password']):
             limited(data['username'],True)
-            return {'error':'unauthorized'},401
+            return {'error':'unauthorized','status':401}
         with store.use(data['username']),db(True) as c:
-            return accounts.new_device(c)
+            result=accounts.new_device(c)
+            if remote:
+                device=feeds.digest(result['token'])
+                mobile_access.follow(c,device)
+                result.update(lan=os.environ['HUB_LOGIN_LAN'],
+                              routes=mobile_access.config(c,device,result['token']))
+                if not result['routes']['enabled']:
+                    raise ValueError()
+            return result
 
 
 def pending_codes():
     entries=[]
-    for name in accounts.names():
+    for name in accounts.readers():
         with store.use(name),store.db() as c:
             row=c.execute('SELECT key FROM pairing WHERE expires>? AND tries>0',(now(),)).fetchone()
             if row:

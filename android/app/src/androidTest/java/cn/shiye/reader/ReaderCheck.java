@@ -111,7 +111,8 @@ public final class ReaderCheck extends Instrumentation {
     private boolean preview;
     private boolean telegramLayout;
     private boolean publicArchives;
-    private String routeCert;
+    private String routeCert,publicOrigin,expectedLan,probeUser;
+    private boolean inspectPublic;
     private boolean routeProbe;
     private boolean accounts;
     private String sample;
@@ -125,7 +126,11 @@ public final class ReaderCheck extends Instrumentation {
         routeCert=args==null?null:args.getString("routeCert");
         routeProbe=args!=null&&"1".equals(args.getString("routeProbe"));
         accounts=args!=null&&"1".equals(args.getString("accounts"));
-        sample=accounts?args.getString("sample"):null;
+        publicOrigin=args==null?"":args.getString("publicOrigin","");
+        expectedLan=args==null?"":args.getString("expectedLan","");
+        probeUser=args==null?"alice":args.getString("probeUser","alice");
+        inspectPublic=args!=null&&"1".equals(args.getString("inspectPublic"));
+        sample=accounts||!publicOrigin.isEmpty()?args.getString("sample"):null;
         publicShare=args==null?null:args.getString("publicShare");
         start();
     }
@@ -404,6 +409,21 @@ public final class ReaderCheck extends Instrumentation {
         };
         Hub h=new Hub(isolated);
         try{
+            if(!publicOrigin.isEmpty()){
+                if(sample==null||sample.length()<16)throw new AssertionError("missing temporary account");
+                h.finishPair(h.prepareLogin(publicOrigin,probeUser,sample,routeCert==null?"":routeCert,h.generation()));
+                Hub reopened=new Hub(isolated);
+                String[] addresses=reopened.addresses();
+                int route=java.util.Arrays.asList(addresses).indexOf(Hub.enteredOrigin(publicOrigin));
+                if(!probeUser.equals(reopened.account())||!reopened.routesEnabled()||route<1||
+                        !reopened.server().equals(addresses[0])||reopened.server().equals(publicOrigin)||
+                        !expectedLan.isEmpty()&&!reopened.server().equals(Hub.enteredOrigin(expectedLan))||
+                        reopened.prefs.getAll().toString().contains(sample))
+                    throw new AssertionError("public route persistence");
+                if(inspectPublic&&!probeUser.equals(reopened.inspectRoute(route,true).getString("account")))
+                    throw new AssertionError("public session");
+                return;
+            }
             h.pair("https://127.0.0.1:19243","12345678",routeCert);
             h.syncRoutes();
             String iv=h.prefs.getString("routeIv","");
@@ -484,7 +504,23 @@ public final class ReaderCheck extends Instrumentation {
         // 与会被保存的测试证书完全独立，仅来自本次临时服务器。
         final String secret=sample;
         if(secret==null||secret.length()<16||routeCert.contains(secret))throw new AssertionError("invalid test data");
-        if(!"admin".equals(h.account()))throw new AssertionError("pair account");
+        checkSavedServers(h);
+        JSONObject login=new JSONObject().put("username","alice").put("password",secret);
+        JSONObject remote=PublicLogin.remote("https://read.example.org:19093",login,routeCert,packet->{
+            if(packet.toString().contains(secret))throw new AssertionError("plaintext credential");
+            return PublicLogin.fetch(h.server(),"connect",packet,h.factory(routeCert));
+        });
+        if(!"alice".equals(remote.getString("account"))||!remote.getJSONObject("routes").getBoolean("enabled"))
+            throw new AssertionError("remote TLS login");
+        String primary=h.account();
+        if(!"admin".equals(primary)&&!"reader_fixture".equals(primary))throw new AssertionError("pair account");
+        if("reader_fixture".equals(primary)){
+            String prior=h.generation();
+            h.prefs.edit().putString("account","admin").remove("deviceId").putString("article.marker","kept").apply();
+            h.inspectRoute(Hub.AUTO,false);
+            if(!prior.equals(h.generation())||!primary.equals(h.account())||!h.prefs.contains("article.marker"))
+                throw new AssertionError("legacy paired account upgrade");
+        }
         h.disableRoutes(); // 与既有远程授权次数验收隔离。
         h.finishPair(h.prepareLogin(h.server(),"alice",secret,routeCert,h.generation()));
         if(!"alice".equals(h.account())||!"alice".equals(h.get("session").getString("account"))||
@@ -538,7 +574,84 @@ public final class ReaderCheck extends Instrumentation {
         catch(java.io.IOException expected){}
         for(String key:keys)if(h.prefs.contains(key))throw new AssertionError("stale cache "+key);
         if(h.prefs.getAll().toString().contains(secret))throw new AssertionError("password stored");
-        probeResult+="; alice/bob login, rejected password, switch and cache isolation";
+        String bob=h.generation();
+        if(h.prefs.getString("savedAccounts","").contains("alice"))throw new AssertionError("plaintext profile");
+        String savedAlice=savedId(h,"alice");
+        JSONObject pending=h.prepareSaved(savedAlice,bob);
+        if(!bob.equals(h.generation()))throw new AssertionError("early quick switch");
+        h.saved.remove(savedAlice,null);
+        try{h.finishPair(pending);throw new AssertionError("forgotten profile reused");}
+        catch(java.io.IOException expected){}
+        if(!bob.equals(h.generation()))throw new AssertionError("forget changed current");
+        h.finishPair(h.prepareLogin(h.server(),"alice",secret,routeCert,h.generation()));
+        h.finishPair(h.prepareSaved(savedId(h,"bob"),h.generation()));
+        if(!"bob".equals(h.account())||bob.equals(h.generation()))throw new AssertionError("quick switch generation");
+        // 模拟管理员撤权，切到另一账号，再核对失效记录不会注销当前用户。
+        h.call("session","DELETE",null);
+        h.finishPair(h.prepareSaved(savedId(h,"alice"),h.generation()));
+        String alice=h.generation();
+        if(previous.equals(alice)||Shelf.clickedItem(h,oldClick)!=null)throw new AssertionError("reactivated stale session");
+        try{h.prepareSaved(savedId(h,"bob"),alice);throw new AssertionError("revoked quick switch");}
+        catch(Hub.Problem denied){if(denied.status!=401)throw denied;}
+        if(!alice.equals(h.generation())||!"alice".equals(h.get("session").getString("account")))
+            throw new AssertionError("revocation logged out another account");
+        h.call("session","DELETE",null);h.forget();
+        if(h.paired()||h.saved.choices().getJSONArray("rows").length()!=1)throw new AssertionError("logout scope");
+        h.finishPair(h.prepareSaved(savedId(h,primary),h.generation()));
+        if(!primary.equals(h.account())||h.saved.any())throw new AssertionError("resume after logout");
+        probeResult+="; login, encrypted quick switch, revocation and cache isolation";
+    }
+    private static void checkSavedServers(Hub h) throws Exception {
+        if(h.saved.any())throw new AssertionError("duplicate account after re-pair");
+        String sampleToken=java.util.UUID.randomUUID().toString();
+        // 合成地址只参与密文索引，不向这些主机发请求。
+        for(String[] site:new String[][]{{"one.example.org","a"},{"two.example.org","a"},
+                {"ONE.example.org:443","a"},{"one.example.org","b"}}){
+            JSONObject pending=new JSONObject().put("origin","https://next.example.org")
+                    .put("certificate","").put("account","bob");
+            JSONObject outgoing=new JSONObject().put("origin","https://"+site[0]).put("account","alice")
+                    .put("certificate",site[1]).put("token",sampleToken);
+            h.saved.stage(pending,outgoing);
+            android.content.SharedPreferences.Editor editor=h.prefs.edit();
+            h.saved.apply(editor,pending);editor.apply();
+        }
+        org.json.JSONArray rows=h.saved.choices().getJSONArray("rows");
+        String ciphertext=h.prefs.getString("savedAccounts","");
+        if(rows.length()!=3||ciphertext.contains("alice")||ciphertext.contains("example.org")||
+                ciphertext.contains(sampleToken)||rows.toString().contains(sampleToken))
+            throw new AssertionError("server and certificate isolation");
+        for(int i=0;i<rows.length();i++){
+            String id=rows.getJSONObject(i).getString("id");
+            if(!sampleToken.equals(h.saved.open(id).getString("token")))throw new AssertionError("saved credential");
+            h.saved.remove(id,null);
+        }
+        if(h.saved.any())throw new AssertionError("forgotten entry");
+    }
+    private static String savedId(Hub hub,String account) throws Exception {
+        org.json.JSONArray rows=hub.saved.choices().getJSONArray("rows");
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.getJSONObject(i);
+            if(account.equals(row.getString("name"))&&Hub.enteredOrigin("127.0.0.1:19243").equals(row.getString("server")))
+                return row.getString("id");
+        }
+        throw new AssertionError("saved profile missing");
+    }
+    private static void checkLoginRules() throws Exception {
+        if(!Hub.enteredOrigin("127.0.0.1").equals("https://127.0.0.1:18443")||
+                !Hub.enteredOrigin("reader.example.org").equals("https://reader.example.org")||
+                !Hub.enteredOrigin("READER.example.org:443/").equals("https://reader.example.org")||
+                !Hub.enteredOrigin("reader.example.org:8443").equals("https://reader.example.org:8443"))
+            throw new AssertionError("default login port");
+        String id="0123456789abcdef";
+        JSONObject valid=new JSONObject().put("id",id).put("account","reader_fixture").put("previous_account","admin");
+        Hub.verifyAccount("admin",id,valid);
+        for(String[] invalid:new String[][]{{"admin",""},{"admin","abcdef0123456789"},{"alice",id}}){
+            try{Hub.verifyAccount(invalid[0],invalid[1],valid);throw new AssertionError("unsafe alias");}
+            catch(java.io.IOException expected){}
+        }
+        valid.remove("previous_account");
+        try{Hub.verifyAccount("admin",id,valid);throw new AssertionError("alias without proof");}
+        catch(java.io.IOException expected){}
     }
     private void checkConnectionPage(Hub h) throws Exception {
         SampleFeed feed=(SampleFeed)startActivitySync(new Intent(getTargetContext(),Main.class)
@@ -550,7 +663,7 @@ public final class ReaderCheck extends Instrumentation {
                 feed.hub=h;
                 View entry=find(feed.screen,"连接");
                 if(entry==null||!entry.performClick())throw new AssertionError("connection entry");
-                if(find(feed.screen,"与家庭订阅保持一致")==null)throw new AssertionError("follow mode");
+                if(find(feed.screen,"与账号订阅保持一致")==null)throw new AssertionError("follow mode");
             });
             Hub.IO.submit(()->{}).get(20,java.util.concurrent.TimeUnit.SECONDS);
             waitForIdleSync();
@@ -584,7 +697,6 @@ public final class ReaderCheck extends Instrumentation {
             waitForIdleSync();
             runOnMainSync(()->{
                 feed.pair();
-                find(feed.screen,"使用账号密码登录").performClick();
                 if(field(feed.screen,"密码")==null)throw new AssertionError("account login");
                 find(feed.screen,"使用配对码").performClick();
                 if(field(feed.screen,"8 位配对码")==null)throw new AssertionError("code login");
@@ -973,6 +1085,11 @@ public final class ReaderCheck extends Instrumentation {
         Bundle result=new Bundle();
         try{
             if(!getTargetContext().getPackageName().equals("cn.shiye.reader.lab"))throw new AssertionError("debug only");
+            checkLoginRules();
+            if(!publicOrigin.isEmpty()){
+                pairedRoutes();result.putString("result","PASS public login, routes and credential storage"+(inspectPublic?", public session":""));
+                finish(Activity.RESULT_OK,result);return;
+            }
             if(routeCert!=null){
                 pairedRoutes();result.putString("result","PASS mobile enrollment, encrypted storage and LAN preference"+probeResult);
                 finish(Activity.RESULT_OK,result);return;

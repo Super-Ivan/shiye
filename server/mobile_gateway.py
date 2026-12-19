@@ -84,8 +84,20 @@ def proxy_http():
     return mode=='1'
 
 
+def public_login():
+    return (os.getenv('HUB_PUBLIC_LOGIN')=='1' and bool(os.getenv('HUB_PRIMARY_USER'))
+            and os.getenv('HUB_PAIRED_ROAM')=='1' and bool(os.getenv('HUB_LOGIN_LAN')))
+
+
 def wrap(app):
     plain=proxy_http()
+    if os.getenv('HUB_PUBLIC_LOGIN','0') not in ('0','1'):
+        raise ValueError('invalid login mode')
+    if os.getenv('HUB_PUBLIC_LOGIN')=='1':
+        lan=re.fullmatch(r'https://([0-9.]+):([1-9][0-9]{0,4})',os.getenv('HUB_LOGIN_LAN',''))
+        if (not public_login() or not origins()[0] or not lan or int(lan[2])>65535 or
+                ipaddress.IPv4Address(lan[1]) not in ipaddress.IPv4Network(os.getenv('HUB_NETWORK','127.0.0.1/32'))):
+            raise ValueError('invalid public login configuration')
     web=os.getenv('HUB_WEB_HOST','')
     if web:
         host,port=web.split(':')
@@ -112,6 +124,7 @@ def wrap(app):
         env.pop('shiye.mobile',None)
         env.pop('shiye.origin',None)
         env.pop('shiye.web',None)
+        env.pop('shiye.connect',None)
         sock = env.get('gunicorn.socket')
         if sock is None and not allowed and not web:
             # 保留未启用远程监听的 Flask 本机测试入口。
@@ -149,13 +162,17 @@ def wrap(app):
         method, path = env.get('REQUEST_METHOD'), env.get('PATH_INFO','')
         query = env.get('QUERY_STRING','')
         target = path + ('?' + query if query else '')
-        if (method not in _ROUTES or not _ROUTES[method].fullmatch(path)
+        opening=public_login() and (method,path) in {
+            ('GET','/api/v1/entry'),('POST','/api/v1/connect')}
+        if ((not opening and (method not in _ROUTES or not _ROUTES[method].fullmatch(path)))
                 or env.get('SCRIPT_NAME') or env.get('RAW_URI')!=target or not _DENIED.isdisjoint(env)):
+            return _error(403)(env,start)
+        auth_pattern=r'Shiye1 [0-9]{10}\.[a-f0-9]{32}\.[a-f0-9]{64}' if plain else r'Bearer [A-Za-z0-9._~-]{1,256}'
+        if opening and ('HTTP_AUTHORIZATION' in env or query):
             return _error(403)(env,start)
         if not _query(path,query):
             return _error(400)(env,start)
-        auth_pattern=r'Shiye1 [0-9]{10}\.[a-f0-9]{32}\.[a-f0-9]{64}' if plain else r'Bearer [A-Za-z0-9._~-]{1,256}'
-        if not re.fullmatch(auth_pattern,env.get('HTTP_AUTHORIZATION','')):
+        if not opening and not re.fullmatch(auth_pattern,env.get('HTTP_AUTHORIZATION','')):
             return _error(401)(env,start)
         length = env.get('CONTENT_LENGTH') or '0'
         if not re.fullmatch(r'[0-9]{1,4}',length) or int(length)>8192:
@@ -170,6 +187,8 @@ def wrap(app):
             if key.startswith('HTTP_') and key not in ('HTTP_HOST','HTTP_AUTHORIZATION'):
                 del env[key]
         env['shiye.mobile'] = True
+        if opening:
+            env['shiye.connect']=True
         env['shiye.origin'] = origin
 
         response = Response.from_app(app,env)

@@ -30,7 +30,7 @@ final class RoutePolicy {
         this.backupToken=backupToken;
     }
 
-    // 家庭反代走 HTTP 时不发送长期口令。使用最终传输的路径和正文原始字节。
+    // 服务器反代走 HTTP 时不发送长期口令。使用最终传输的路径和正文原始字节。
     static String proof(String token,String stamp,String origin,String method,String path,byte[] body)
             throws java.security.GeneralSecurityException {
         Mac mac=Mac.getInstance("HmacSHA256");
@@ -115,7 +115,7 @@ final class RoutePolicy {
         }
     }
 
-    /** 同次联网中短暂复用成功路线，切换网络、重配或超时后重新尝试家庭入口。 */
+    /** 同次联网中短暂复用成功路线，切换网络、重配或超时后重新尝试内网入口。 */
     static final class Recent {
         private int route;
         private long network,until;

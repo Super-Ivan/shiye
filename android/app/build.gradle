@@ -13,6 +13,15 @@ def setting = { key, fallback ->
 }
 def origin = setting('shiyeOrigin', 'https://127.0.0.1:18443')
 def certName = setting('shiyeCertResource', 'hub_public')
+def direct = setting('shiyeDirect', '')
+def backup = setting('shiyeBackup', '')
+for (def route : [direct,backup]) {
+    if (route && (!(route ==~ /https:\/\/[a-z0-9.-]+(:[1-9][0-9]{0,4})?/) ||
+            !new URI(route).host || new URI(route).port > 65535 || route == origin)) {
+        throw new GradleException('备用登录地址必须是独立的 HTTPS 域名，不含路径、参数或凭据')
+    }
+}
+if (backup && (!direct || backup == direct)) throw new GradleException('请设置不同的直连和备用地址')
 if (!(origin ==~ /https:\/\/[a-zA-Z0-9.-]+(:[1-9][0-9]{0,4})?/)) {
     throw new GradleException('shiyeOrigin 必须是 HTTPS 主机，可含端口，不含路径或凭据')
 }
@@ -32,14 +41,16 @@ android {
         applicationId 'cn.shiye.reader'
         buildConfigField 'String', 'SHIYE_ORIGIN', '"' + origin + '"'
         buildConfigField 'String', 'SHIYE_CERT_RESOURCE', '"' + certName + '"'
+        buildConfigField 'String', 'SHIYE_DIRECT', '"' + direct + '"'
+        buildConfigField 'String', 'SHIYE_BACKUP', '"' + backup + '"'
         minSdk 26
         targetSdk 34
-        versionCode 28
-        versionName "0.15.0"
+        versionCode 29
+        versionName "0.16.0"
         testInstrumentationRunner 'cn.shiye.reader.ReaderCheck'
     }
     buildTypes.debug.applicationIdSuffix '.lab'
-    buildTypes.debug.versionNameSuffix '-lab.22'
+    buildTypes.debug.versionNameSuffix '-lab.23'
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17

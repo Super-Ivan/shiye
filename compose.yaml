@@ -16,7 +16,7 @@ services:
     logging: &limits
       options: { max-size: "5m", max-file: "2" }
   hub:
-    image: shiye/reader-hub:live-0.15.0
+    image: shiye/reader-hub:live-0.16.0
     build:
       context: ./server
       network: host
@@ -34,6 +34,7 @@ services:
       HUB_SCHEDULE: "1"
       HUB_BROWSER_DIR: /browser
       HUB_ACCOUNTS_DIR: /accounts
+      HUB_PRIMARY_USER: "${HUB_PRIMARY_USER:-reader}"
       HUB_NETWORK: "${HUB_NETWORK:-127.0.0.1/32}"
     volumes:
       - ./data:/data

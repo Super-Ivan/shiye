@@ -2,3 +2,6 @@
 shiyeOrigin=https://127.0.0.1:18443
 # 只填写 app/src/main/res/raw/ 中公开证书的资源名，不含扩展名。
 shiyeCertResource=hub_public
+# 可选，预配置版登录前探测的地址，仅在内网入口不可达时使用。必须属于同一台 Hub。
+# shiyeDirect=https://read.example.org:19093
+# shiyeBackup=https://backup.example.org

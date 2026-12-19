@@ -31,7 +31,8 @@ public class Main extends ReaderActivity {
     AlertDialog readingSettings,sessionDialog;
     private String activeSession;
     private boolean changingSession,loginMode;
-    private EditText password;
+    EditText password;
+    CheckBox loginRemember;
     final SharedPreferences.OnSharedPreferenceChangeListener sessionListener=(prefs,key)->{
         if(isDestroyed()||isFinishing()||changingSession)return;
         if("signedOut".equals(key)&&!hub.paired()){
@@ -45,11 +46,11 @@ public class Main extends ReaderActivity {
     void checkSession(){
         if(!hub.paired()&&!"pair".equals(page)){
             pair();
-            pairMessage.setText("设备已退出，请重新配对");
+            pairMessage.setText("设备授权已失效，请重新登录");
         }
     }
     EditText serverAddress;
-    TextView profileAction,pairMessage;
+    TextView profileAction,pairMessage,editDomain;
     String importedCertificate="";
     static final int OPEN_PROFILE=92,IMPORT_RSS=93,EDIT_SECTIONS=94;
     JSONObject sourceStatus;
@@ -66,7 +67,7 @@ public class Main extends ReaderActivity {
         if("pair".equals(page)){
             if(sessionDialog!=null)sessionDialog.dismiss();
             sessionDialog=null;
-            serverAddress=null;profileAction=pairMessage=null;importedCertificate="";
+            loginRemember=null;serverAddress=null;profileAction=pairMessage=editDomain=null;importedCertificate="";
         }
         if(pager!=null){pager.finish();pager.remember();pager=null;}
         if(readingPosition!=null){readingPosition.save();readingPosition=null;}
@@ -119,7 +120,8 @@ public class Main extends ReaderActivity {
             searching=state.getBoolean("searching");query=state.getString("q","");
             selected=state.getString("item","");
             if(!hub.paired()||state.getBoolean("pairing")){
-                pair(state.getBoolean("loginMode"));
+                pair(state.getBoolean("loginMode",true));
+                loginRemember.setChecked(state.getBoolean("remember",true));
                 if(state.containsKey("pairOrigin"))
                     setProfile(state.getString("pairOrigin",""),state.getString("pairCertificate",""));
             }else if(state.getBoolean("connections"))connections();
@@ -140,6 +142,7 @@ public class Main extends ReaderActivity {
         s.putBoolean("pairing","pair".equals(page));
         // 切到浏览器取码时进程可能被回收。仅保留合法地址及已确认的公开证书。
         if("pair".equals(page)){
+            s.putBoolean("remember",loginRemember.isChecked());
             try{
                 s.putString("pairOrigin",Hub.enteredOrigin(serverAddress.getText().toString()));
                 s.putString("pairCertificate",importedCertificate);
@@ -162,7 +165,7 @@ public class Main extends ReaderActivity {
                 current.syncRoutes();
                 if(!before.equals(current.prefs.getString("routeIv","")))
                     runOnUiThread(()->{if(!isDestroyed()&&"connections".equals(page)&&session.equals(current.generation()))connections();});
-            }catch(Exception ignored){/* 外出时保留在家取得的配置。 */}
+            }catch(Exception ignored){/* 外出时保留已验证的配置。 */}
         });
     }
     @Override protected void onResume(){
@@ -241,9 +244,11 @@ public class Main extends ReaderActivity {
     }
     void setProfile(String address,String certificate){
         importedCertificate=certificate;
-        serverAddress.setEnabled(certificate.isEmpty()&&!(loginMode&&hub.paired()));
+        if(password!=null)password.setText("");
+        serverAddress.setEnabled(certificate.isEmpty());
         serverAddress.setText(address);
-        profileAction.setText(certificate.isEmpty()?"导入服务器配置":"移除已导入的配置");
+        profileAction.setText(certificate.isEmpty()?"导入服务器配置":"移除当前证书并填写新地址");
+        if(editDomain!=null)editDomain.setVisibility(certificate.isEmpty()?View.GONE:View.VISIBLE);
         pairMessage.setText("");
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
@@ -269,17 +274,16 @@ public class Main extends ReaderActivity {
         if(request!=OPEN_PROFILE||result!=RESULT_OK||data==null||data.getData()==null||!"pair".equals(page))return;
         async(()->hub.profile(data.getData()),profile->{
             String destination=profile.getString("origin"),cert=profile.getString("certificate");
-            new AlertDialog.Builder(this).setTitle("核对服务器证书")
+            sessionDialog=new AlertDialog.Builder(this).setTitle("核对服务器证书")
                 .setMessage(destination+"\n\nSHA-256\n"+profile.getString("sha256")+
-                    "\n\n请通过 NAS 终端独立核对指纹。此证书只用于拾页连接上方地址。")
+                    "\n\n请向管理员独立核对指纹。此证书用于验证该服务器身份。")
                 .setNegativeButton("取消",null)
                 .setPositiveButton("核对一致，导入",(d,i)->setProfile(destination,cert)).show();
         },e->pairMessage.setText(Hub.message(e)));
     }
-    void pair(){pair(false);}
+    void pair(){pair(true);}
     void pair(boolean login){
         boolean replacing=hub.paired();
-        boolean switching=login&&replacing;
         loginMode=login;
         sections=null;section=0;
         if(readingSettings!=null)readingSettings.dismiss();
@@ -289,89 +293,14 @@ public class Main extends ReaderActivity {
         sourceName=cursor=cacheKey="";note=historyLink=typography=readButton=null;
         sourceScroll=null;detailStar=null;
         begin("pair");reset();tab=0;sourceFilter="";sourceLabels.clear();groupView=false;
-        if(replacing)header(switching?"切换账号":"更换服务器或重新配对",true);
-        ScrollView scroll=new ScrollView(this);screen.addView(scroll);
-        LinearLayout panel=box(false);pad(panel,28,30);scroll.addView(panel);
-        gap(panel,10);
-        ImageView logo=new ImageView(this);logo.setImageResource(R.drawable.mark);add(panel,logo,dp(66),dp(66),0);
-        gap(panel,24);
-        panel.addView(text("拾页",36,INK,true));gap(panel,10);
-        TextView intro=text(switching?"在家庭网络输入另一账号和密码。验证成功后才会切换，返回或输错密码会保留当前账号。":
-                replacing?"新配对成功后才切换。返回或输入错误，不影响原来的连接。":"把每天想读的内容，收在一起。",17,MUTED,false);
-        panel.addView(intro);gap(panel,24);
-        panel.addView(text("连接服务器",20,INK,true));gap(panel,8);
-        EditText address=serverAddress=edit("域名或 IP，可带端口");
-        address.setSaveEnabled(false);
-        address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
-        address.setText(hub.server());panel.addView(address);gap(panel,10);
-        if(!switching)panel.addView(action(login?"使用配对码":"使用账号密码登录",()->{
-            String target=address.getText().toString(),cert=importedCertificate;
-            pair(!login);
-            if(!replacing)setProfile(target,cert);
-        }));
-        panel.addView(text(login?"请使用管理员提供的账号。管理员可使用 admin 和管理密码。本机不保存密码。":
-            replacing?"同一台 Hub 切换公网域名，请返回选择「切换线路」，无需新码。换服务器请填新地址，再输入新码。":(Hub.DEFAULT.startsWith("https://127.0.0.1")?
-            "通用版请先填写家庭服务器地址或导入配置。":"家庭版已预填服务器地址。")+
-            "在家庭网络打开管理页，登录后选择「配对手机」。配对码 10 分钟内有效。",15,MUTED,false));
-        gap(panel,20);
-        EditText username=edit("账号"),code=edit(login?"密码":"8 位配对码");
-        if(login){
-            username.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-            username.setSaveEnabled(false);username.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-            panel.addView(username);
-            password=code;
-            code.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        }else{
-            code.setInputType(InputType.TYPE_CLASS_NUMBER);
-            code.setFilters(new InputFilter[]{new InputFilter.LengthFilter(8)});code.setLetterSpacing(.18f);
-            code.setTextSize(23);
-        }
-        code.setSaveEnabled(false);code.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);panel.addView(code);
-        TextView result=pairMessage=text("",14,RED,false);panel.addView(result);gap(panel,12);
-        String title=switching?"登录并切换":login?"登录并开始阅读":"连接并开始阅读";
-        TextView connect=primary(title,()->{});
-        connect.setOnClickListener(v->{
-            String user=username.getText().toString().trim();
-            if(login&&(user.isEmpty()||code.length()==0)){result.setText("请输入账号和密码");return;}
-            if(!login&&code.length()!=8){result.setText("请输入完整的 8 位配对码");return;}
-            String previous=hub.generation(),target=address.getText().toString(),certificate=importedCertificate;
-            int current=version;
-            Runnable submit=()->{
-                if(current!=version||!previous.equals(hub.generation()))return;
-                String s=code.getText().toString();
-                if(login)code.setText("");
-                connect.setEnabled(false);result.setText("");connect.setText("正在连接…");
-                profileAction.setEnabled(false);address.setEnabled(false);
-                async(()->login?hub.prepareLogin(Hub.enteredOrigin(target),user,s,certificate,previous):
-                        hub.preparePair(Hub.enteredOrigin(target),s,certificate,previous),r->{
-                    changingSession=true;
-                    try{hub.finishPair(r);activeSession=hub.generation();}
-                    finally{changingSession=false;}
-                    hideKeys(code);lastRouteCheck=0;learnRoutes();home();Shelf.refresh(this);
-                },err->{connect.setEnabled(true);profileAction.setEnabled(true);address.setEnabled(!switching&&certificate.isEmpty());
-                    connect.setText(title);result.setText(Hub.message(err));});
-            };
-            if(!replacing)submit.run();
-            else sessionDialog=new AlertDialog.Builder(this).setTitle(login?"切换到 "+user+"？":"确认重新配对？")
-                .setMessage("成功后清除本机旧缓存、正文位置和连接设置，桌面组件将显示新账号内容。原账号保留已读和收藏，请在原管理页撤销旧设备授权。X 登录需单独清除。")
-                .setNegativeButton("取消",null).setPositiveButton(login?"确认切换":"确认配对",(d,i)->submit.run()).show();
-        });
-        panel.addView(connect);
-        profileAction=action("导入服务器配置",()->{
-            if(!importedCertificate.isEmpty()){setProfile(hub.server(),"");code.setText("");return;}
-            try{
-                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("*/*"),OPEN_PROFILE);
-            }catch(ActivityNotFoundException e){toast("未找到系统文件选择器");}
-        });
-        setProfile(hub.server(),replacing?hub.prefs.getString("certificate",""):"");
-        if(!switching)panel.addView(profileAction);
-        ConnectionPage.webLink(this,panel);
-        if(XPage.config(this).getInt("xMode",0)!=3)
-            panel.addView(action("直接浏览 X 推荐 · 无需配对",()->XPage.open(this)));
-        panel.addView(action("X 打开方式",()->XPage.settings(this)));
-        panel.addView(text("自签名服务器请向管理员取得连接配置和证书指纹。远程阅读地址不能用于登录或配对。",13,MUTED,false));
-        panel.addView(action("帮助与关于",()->ReaderHelp.show(this)));
+        if(replacing)header(login?"切换账号":"使用配对码",true);
+        new LoginPage(this,login).show();
+    }
+    void activate(JSONObject pending) throws Exception {
+        changingSession=true;
+        try{hub.finishPair(pending);activeSession=hub.generation();}
+        finally{changingSession=false;}
+        hideKeys(serverAddress);lastRouteCheck=0;learnRoutes();home();Shelf.refresh(this);
     }
     void hideKeys(View v){getSystemService(InputMethodManager.class).hideSoftInputFromWindow(v.getWindowToken(),0);}
 
@@ -992,7 +921,7 @@ public class Main extends ReaderActivity {
             if(Hub.remoteResult(obj)){
                 addSource.setVisibility(View.GONE);tools.setVisibility(View.GONE);
                 find.setVisibility(View.GONE);
-                msg.setText(hub.routeLabel()+(hub.prefs.getBoolean("followAll",false)?" · 与家庭订阅同步":" · 自定义范围")+"，管理请连接家庭网络");
+                msg.setText(hub.routeLabel()+(hub.prefs.getBoolean("followAll",false)?" · 与账号订阅同步":" · 自定义范围")+"，管理请连接内网");
                 JSONArray visible=obj.getJSONArray("sources");
                 for(int i=0;i<visible.length();i++){
                     JSONObject row=visible.getJSONObject(i);
@@ -1233,10 +1162,10 @@ public class Main extends ReaderActivity {
     void connections(){ConnectionPage.show(this);}
     void logout(){
         sessionDialog=new AlertDialog.Builder(this).setTitle("退出并清除本机缓存？")
-                    .setMessage("服务器保留订阅、已读和收藏。本机会清除配对、远程凭据、缓存和正文阅读位置。X 登录需在 X 页面「更多」中单独清除。")
+                    .setMessage("服务器保留订阅、已读和收藏。本机会清除当前账号的登录凭据、缓存和正文位置。其他已记住的账号仍可登录，X 登录需在 X 页单独清除。")
                     .setNegativeButton("取消",null).setPositiveButton("退出",(d,k)->async(()->hub.call("session","DELETE",null),
                         r->forget(),e->sessionDialog=new AlertDialog.Builder(this).setTitle("无法从服务器退出")
-                            .setMessage("只清除本机数据后可更换服务器，旧服务器上的设备授权仍有效。")
+                            .setMessage("只清除本机后，服务器上的设备授权可能仍有效。请在管理页撤销旧设备。")
                             .setNegativeButton("取消",null).setPositiveButton("只清除本机",(a,b)->forget()).show())).show();
     }
     void settings(){

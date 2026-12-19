@@ -1,4 +1,4 @@
-"""家庭成员个人库。只有 Hub 挂载账号目录，原库和投递端保持原路径。"""
+"""用户个人库。只有 Hub 挂载账号目录，原库和投递端保持原路径。"""
 import os
 import secrets
 import tempfile
@@ -20,7 +20,7 @@ def members():
 
 def enabled(c):
     name=store.space.get()
-    return name==OWNER or bool(c.execute(
+    return store.original_space() or bool(c.execute(
         'SELECT 1 FROM profile WHERE username=? AND enabled=1',(name,)).fetchone())
 
 
@@ -35,11 +35,53 @@ def names(active_only=True):
         yield name
 
 
+def readers():
+    for name in names():
+        yield store.primary_user() if name==OWNER else name
+
+
+def web_names():
+    if store.primary_user()!=OWNER:
+        yield store.primary_user()
+    yield from names()
+
+
+def validate_primary():
+    name=store.primary_user()
+    root=store.account_root()
+    if root and (root/'primary.json').exists() and name==OWNER:
+        raise RuntimeError('primary identity not configured')
+    if name!=OWNER:
+        with store.use(name):
+            browser.credential()  # 启动时核对已有密码文件的身份，不输出内容。
+
+
+def change_primary(changes):
+    if set(changes) not in ({'initial','password'},{'password'}):
+        raise ValueError()
+    if 'initial' in changes and changes['initial'] is not True:
+        raise ValueError()
+    if browser.check(changes['password'],browser.credential()):
+        return 'distinct_password'
+    with store.use(store.primary_user()):
+        initial=not browser.credential()
+        if initial!=changes.get('initial',False):
+            return 'account_changed'
+        if not initial:
+            browser.password_record(changes['password'],True)
+            with store.db(True) as c:
+                c.execute('DELETE FROM devices')
+                c.execute('DELETE FROM pairing')
+        browser.replace(changes['password'])
+        browser.save({})
+    return None
+
+
 def create(name,password):
     if not store.member_name(name):
         raise ValueError()
     dest=store.member_path(name)
-    if dest.exists():
+    if name==store.primary_user() or dest.exists():
         return 'duplicate_account'
     if len(members())>=MAX_MEMBERS:
         return 'account_limit'
@@ -80,7 +122,8 @@ def update(name,changes):
 
 
 def verify(name,password):
-    if not isinstance(name,str) or (name!=OWNER and (not store.member_name(name) or name not in members())):
+    if not isinstance(name,str) or (name not in (OWNER,store.primary_user()) and
+                                   (not store.member_name(name) or name not in members())):
         record=''
     else:
         with store.use(name):
