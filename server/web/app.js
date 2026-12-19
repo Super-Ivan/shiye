@@ -1,5 +1,13 @@
 "use strict";
 const $=s=>document.querySelector(s), modal=$("dialog");
+const lanHttp=location.protocol==="http:";
+let appOrigin=location.origin;
+if(lanHttp){
+  const remember=$("#remember");
+  remember.checked=false;
+  remember.closest("label").hidden=true;
+  remember.closest("label").nextElementSibling.textContent="家庭内网 HTTP · 仅在可信 Wi-Fi 下登录，本页会话有效 30 分钟。";
+}
 let token="", cursor="", version=0, sources=[], timeout;
 let mode="all",submittedQuery="",detailRequest=0;
 function selectMode(value){
@@ -28,11 +36,19 @@ function reset(){
 let restoring;
 function rememberSession(data){
   token=data.session;
+  if(lanHttp){
+    appOrigin=data.app_origin;
+    $("#retention").textContent="家庭内网临时登录，关闭或刷新本页后需要重新登录。";
+    clearTimeout(timeout);
+    timeout=setTimeout(reset,data.ttl*1000);
+    return;
+  }
   $("#retention").textContent=data.remember?"已记住此设备，90 天内使用可自动续期。":"临时登录，本次最长 4 小时。";
   clearTimeout(timeout);
   timeout=setTimeout(()=>restore().catch(()=>reset()),Math.min(1200000,Math.max(1000,data.ttl*1000-60000)));
 }
 async function restore(){
+  if(lanHttp)return false;
   if(restoring)return restoring;
   const active=token;
   restoring=(async()=>{
@@ -212,8 +228,8 @@ $("#reloadDevices").onclick=run(devices);
 $("#exportServer").onclick=run(async()=>{
   const active=token,config=await api("/admin/connection");
   if(!active||active!==token)return;
-  if(location.protocol!=="https:")throw Error("请从 HTTPS 入口下载");
-  config.origin=location.origin;
+  if(!appOrigin?.startsWith("https://"))throw Error("无法确认手机连接地址");
+  config.origin=appOrigin;
   $("#fingerprint").textContent=config.origin+" · SHA-256 "+config.sha256;
   const link=document.createElement("a");
   const url=URL.createObjectURL(new Blob([JSON.stringify(config)],{type:"application/json"}));
@@ -317,7 +333,7 @@ $("#pair").onclick=run(async()=>{
   try{
     const r=await api("/admin/code",{});
     if(token!==session)return;
-    display("手机配对",r.code,"在拾页填写服务器地址 "+location.origin+"，再输入上方 8 位数字。仅限一次，请勿转发。关闭窗口不会取消配对码。");
+    display("手机配对",r.code,"家庭版保留预填地址，输入上方 8 位数字即可。手动配置时填 "+appOrigin+"。仅限一次，请勿转发。关闭窗口不会取消配对码。");
     modal.classList.add("pairing");
     $("#pairInfo").hidden=false;
     $("#cancelCode").disabled=false;

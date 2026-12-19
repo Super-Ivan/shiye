@@ -86,6 +86,17 @@ def proxy_http():
 
 def wrap(app):
     plain=proxy_http()
+    web=os.getenv('HUB_WEB_HOST','')
+    if web:
+        host,port=web.split(':')
+        addr=ipaddress.IPv4Address(host)
+        network=ipaddress.IPv4Network(os.getenv('HUB_NETWORK','127.0.0.1/32'))
+        tls_port=int(os.getenv('HUB_PORT','18443'))
+        if (addr not in network or not any(network.subnet_of(ipaddress.ip_network(cidr)) for cidr in
+                ('127.0.0.1/32','10.0.0.0/8','172.16.0.0/12','192.168.0.0/16'))
+                or not 1<=int(port)<=65535 or not 1<=tls_port<=65535 or int(port)==tls_port):
+            raise ValueError('invalid LAN web endpoint')
+        app_origin=f'https://{addr}:{tls_port}'
     allowed = {}
     for key,origin in zip(('DIRECT','BACKUP'),origins()):
         if origin:
@@ -100,8 +111,9 @@ def wrap(app):
     def gateway(env, start):
         env.pop('shiye.mobile',None)
         env.pop('shiye.origin',None)
+        env.pop('shiye.web',None)
         sock = env.get('gunicorn.socket')
-        if sock is None and not allowed:
+        if sock is None and not allowed and not web:
             # 保留未启用远程监听的 Flask 本机测试入口。
             return app(env,start)
         try:
@@ -109,6 +121,15 @@ def wrap(app):
         except (AttributeError, OSError, TypeError, IndexError):
             return _error(403)(env,start)
         if port==8443:
+            return app(env,start)
+        if port==8445 and web and env.get('wsgi.url_scheme')=='http' and env.get('HTTP_HOST')==web:
+            try:
+                client=ipaddress.IPv4Address(sock.getpeername()[0])
+            except (AttributeError,OSError,TypeError,IndexError,ValueError):
+                return _error(403)(env,start)
+            if client not in network or any(str(client)==p for _,p in allowed.values()):
+                return _error(403)(env,start)
+            env['shiye.web']=app_origin
             return app(env,start)
         origin,peer = allowed.get(env.get('HTTP_HOST'),(None,None))
         if port!=8444 or not origin or env.get('wsgi.url_scheme')!=('http' if plain else 'https'):

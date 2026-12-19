@@ -191,6 +191,10 @@ def auth():
     if os.getenv('HUB_SCHEDULE') == '1' and request.endpoint != 'health':
         if ipaddress.ip_address(request.remote_addr) not in lan:
             return {'error':'lan_only'},403
+    if request.environ.get('shiye.web'):
+        if (request.endpoint in ('pair','resume') or request.headers.get('Authorization','').startswith('Bearer ')
+                or (request.method not in ('GET','HEAD') and request.headers.get('Origin')!='http://'+request.host)):
+            return {'error':'denied'},403
     if request.endpoint in ('health','pair','portal','login','resume'):
         return
     value = request.headers.get('Authorization','')
@@ -214,7 +218,7 @@ def auth():
 def private(response):
     response.headers['Cache-Control']='no-store'
     response.headers['Content-Security-Policy']="default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
-    response.headers['Referrer-Policy']='no-referrer'
+    response.headers['Referrer-Policy']='same-origin' if request.environ.get('shiye.web') else 'no-referrer'
     response.headers['X-Content-Type-Options']='nosniff'
     return response
 
@@ -230,7 +234,9 @@ def valid_admin(key):
     entry=admins.get(key)
     if not entry:
         return False
-    expires,epoch,grant=entry
+    expires,epoch,grant,web=entry
+    if web!=bool(request.environ.get('shiye.web')):
+        return False
     return expires>now() and epoch==feeds.digest(browser.credential()) and (not grant or grant in browser.active(now()))
 
 
@@ -244,12 +250,14 @@ def limited():
 
 
 def same_site():
-    return (request.is_secure and request.mimetype=='application/json'
-            and request.headers.get('Origin')=='https://'+request.host
+    return ((request.is_secure or request.environ.get('shiye.web')) and request.mimetype=='application/json'
+            and request.headers.get('Origin')==request.scheme+'://'+request.host
             and request.headers.get('Sec-Fetch-Site','same-origin')=='same-origin')
 
 
 def forget_cookie(response):
+    if request.environ.get('shiye.web'):
+        return response
     response.delete_cookie(browser.COOKIE,path=browser.PATH,secure=True,httponly=True,samesite='Strict')
     return response
 
@@ -267,8 +275,10 @@ def issue_session(cookie=None,grant=None):
             del admins[item]
     if len(admins)>=64 and feeds.digest(key) not in admins:
         del admins[next(iter(admins))]
-    admins[feeds.digest(key)]=(current+ttl,feeds.digest(browser.credential()),browser.identify(cookie))
-    response=app.json.response(session=key,ttl=ttl,remember=bool(grant and grant['remember']))
+    web=request.environ.get('shiye.web')
+    admins[feeds.digest(key)]=(current+ttl,feeds.digest(browser.credential()),browser.identify(cookie),bool(web))
+    response=app.json.response(session=key,ttl=ttl,remember=bool(grant and grant['remember']),
+                               **({'app_origin':web} if web else {}))
     if cookie:
         response.set_cookie(browser.COOKIE,cookie,path=browser.PATH,secure=True,httponly=True,
                             samesite='Strict',max_age=browser.LIFETIME if grant['remember'] else None)
@@ -288,7 +298,7 @@ def login():
         if not browser.check(data.get('password'),browser.credential()):
             return {'error':'unauthorized'},401
         attempts.pop(request.remote_addr,None)
-        if not interactive:
+        if not interactive or request.environ.get('shiye.web'):
             return issue_session()
         cookie,grant=browser.issue(now(),data['remember'],request.cookies.get(browser.COOKIE))
         return issue_session(cookie,grant)

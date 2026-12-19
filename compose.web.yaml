@@ -1,0 +1,9 @@
+# 仅供可信内网。与手机反代合用时本文件放在最后，永不转发网页端口。
+services:
+  hub:
+    ports:
+      - "${HUB_BIND:-127.0.0.1}:${HUB_WEB_PORT:-18445}:8445"
+    environment:
+      HUB_WEB_HOST: "${HUB_BIND:-127.0.0.1}:${HUB_WEB_PORT:-18445}"
+      HUB_PORT: "${HUB_PORT:-18443}"
+    command: ["gunicorn","--no-control-socket","--worker-class","mobile_worker.MobileWorker","--workers","1","--threads","6","--timeout","60","--forwarded-allow-ips=","--bind","0.0.0.0:8443","--bind","0.0.0.0:8444","--bind","0.0.0.0:8445","--certfile","/tls/hub.crt","--keyfile","/tls/hub.key","hub:app"]

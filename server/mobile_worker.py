@@ -1,4 +1,5 @@
-"""可选的 Gunicorn gthread 双入口。只为受限手机端口切换解析配置。"""
+"""可选的 Gunicorn gthread 分端口配置，原始管理与设备入口始终使用 TLS。"""
+import os
 from gunicorn.workers.gthread import ThreadWorker
 import mobile_gateway
 
@@ -20,6 +21,7 @@ class MobileWorker(ThreadWorker):
         # 不修改共享配置，不依赖用户可提供的 Host 或转发头决定协议。
         if not self.cfg.is_ssl:
             raise RuntimeError('TLS required for the LAN listener')
-        if mobile_gateway.proxy_http() and conn.sock.getsockname()[1]==8444:
+        port=conn.sock.getsockname()[1]
+        if (port==8444 and mobile_gateway.proxy_http()) or (port==8445 and os.getenv('HUB_WEB_HOST')):
             conn.cfg=_Plain(self.cfg)
         return super().handle(conn)

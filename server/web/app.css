@@ -13,6 +13,7 @@ button,summary{cursor:pointer;color:#006855;font-weight:600}button:hover{backgro
 .primary{background:#006855;color:white;border-color:#006855}.primary:hover{background:#085144}
 #login input,#login button{width:100%;margin:8px 0 14px}
 #login .keep{display:flex;align-items:center;gap:9px;min-height:42px}
+#login .keep[hidden]{display:none}
 #login #remember{width:19px;height:19px;accent-color:#006855;margin:0;padding:0}
 #login .keep+small{display:block;font-weight:400;letter-spacing:0;margin-bottom:10px}
 #changePassword input{display:block;width:100%;margin:4px 0 12px}
