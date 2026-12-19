@@ -21,6 +21,13 @@ public class Main extends ReaderActivity {
     ArrayList<JSONObject> items=new ArrayList<>();
     ReadingSections sections;
     ReadingPager pager;
+    private TextView sourceHeading;
+    private boolean feedComplete;
+    private String feedBinding="";
+    private void revealNames(boolean complete){
+        if(pager!=null)pager.revealNames(complete);
+        if(sourceHeading!=null)sourceHeading.setText(complete?sourceName:"阅读");
+    }
     int tab,section,version,source;
     String query="",sourceName="",cursor="",page="",selected="",cacheKey="";
     boolean searching,loading;
@@ -195,7 +202,8 @@ public class Main extends ReaderActivity {
         if("connections".equals(page))connections();
         else if("checks".equals(page))checks();
         else if(!loading){
-            if("feed".equals(page)&&pager!=null&&hub.routesEnabled()&&feedNetwork!=hub.network()){
+            if("feed".equals(page)&&(!feedBinding.equals(hub.routeBinding())||
+                    hub.routesEnabled()&&feedNetwork!=hub.network())){
                 showFeed(false);
                 return;
             }
@@ -266,7 +274,7 @@ public class Main extends ReaderActivity {
             if(!hub.paired())checkSession();
             else if("feed".equals(page)&&pager!=null){
                 ReadingSections updated=new ReadingSections(hub);
-                if(result==RESULT_OK||!updated.titles.equals(sections.titles)){
+                if(result==RESULT_OK||!hub.offlineNames()||!updated.titles.equals(sections.titles)){
                     if(result==RESULT_OK){section=0;sections=null;}
                     showFeed(false);
                 }
@@ -316,8 +324,8 @@ public class Main extends ReaderActivity {
 
     void showFeed(boolean restore){
         begin("feed");
-        historyLink=null;
-        if(restore&&hub.routesEnabled()&&feedNetwork!=hub.network())restore=false;
+        historyLink=null;sourceHeading=null;
+        if(restore&&(!feedBinding.equals(hub.routeBinding())||hub.routesEnabled()&&feedNetwork!=hub.network()))restore=false;
         if(!restore){items.clear();cursor="";savedIndex=savedTop=0;sourceStatus=null;offline=false;}
         if(searching){
             LinearLayout bar=box(true);pad(bar,6,4);screen.addView(bar);
@@ -331,7 +339,8 @@ public class Main extends ReaderActivity {
                 e.requestFocus();e.postDelayed(()->getSystemService(InputMethodManager.class).showSoftInput(e,0),180);
             }
         }else{
-            LinearLayout bar=header(source!=0?sourceName:tab==1?"我的收藏":"拾页",source!=0);
+            LinearLayout bar=header(source!=0?"阅读":tab==1?"我的收藏":"拾页",source!=0);
+            if(source!=0)sourceHeading=(TextView)bar.getChildAt(1);
             if(source==0)bar.addView(action("连接",this::connections));
             button(bar,R.drawable.ic_search,"搜索",()->{searching=true;showFeed(false);});
             button(bar,R.drawable.ic_reload,"刷新",this::refresh);
@@ -361,6 +370,7 @@ public class Main extends ReaderActivity {
         cards.more=restore&&!cursor.isEmpty();
         nav();
         if(restore){
+            revealNames(feedComplete&&feedNetwork==hub.network()||hub.offlineNames());
             list.setSelectionFromTop(savedIndex,savedTop);
             if(items.isEmpty())load(false);
             else if(offline)offlineHint();
@@ -438,9 +448,13 @@ public class Main extends ReaderActivity {
     void load(boolean more){
         if(loading)return;
         long requestNetwork=hub.network();
+        String requestBinding=hub.routeBinding();
         if(more&&feedNetwork!=requestNetwork){restartList();return;}
         loading=true;
-        if(!more){feedNetwork=requestNetwork;feedRemote=false;}
+        if(!more){
+            feedNetwork=requestNetwork;feedRemote=false;feedComplete=false;
+            if(!hub.offlineNames())revealNames(false);
+        }
         boolean resume=!more&&pager!=null&&pager.restoreSpot;
         if(pager!=null)pager.restoreSpot=false;
         String group=personalColumn()?sections.visible.get(section):null;
@@ -451,7 +465,11 @@ public class Main extends ReaderActivity {
         async(()->group==null?hub.get(route+suffix):ReadingSections.readGroup(hub,group,suffix),result->{
             loading=false;
             boolean remote=Hub.remoteResult(result);
-            if(more&&!RoutePolicy.samePageScope(feedNetwork,hub.network(),feedRemote,remote)){
+            if(!requestBinding.equals(hub.routeBinding())){
+                revealNames(false);restartList();return;
+            }
+            if(more&&(!RoutePolicy.samePageScope(feedNetwork,hub.network(),feedRemote,remote)
+                    ||feedComplete!=Hub.completeRead(result))){
                 restartList();return;
             }
             if(!more){
@@ -460,6 +478,9 @@ public class Main extends ReaderActivity {
                     hint("网络已切换，点此重新读取",()->load(false));return;
                 }
                 feedRemote=remote;
+                feedBinding=requestBinding;
+                feedComplete=Hub.completeRead(result);
+                revealNames(feedComplete);
             }
             if(group!=null&&pager!=null){
                 sections.titles.put(group,result.getString("sectionName"));
@@ -478,6 +499,9 @@ public class Main extends ReaderActivity {
             if(!more)checkCache(false);
         },err->{
             loading=false;
+            if(err instanceof Hub.Problem problem&&problem.denied()){
+                feedComplete=false;revealNames(false);
+            }
             if(err instanceof Hub.Problem refused&&(refused.status==403||refused.status==401||
                     refused.remote&&refused.denied())){
                 applyPage(new JSONObject(),false);
@@ -795,8 +819,7 @@ public class Main extends ReaderActivity {
         if(keys.size()>20){
             keys.sort(Comparator.comparingLong(k->hub.prefs.getLong(k+".at",0)));
             SharedPreferences.Editor edit=hub.prefs.edit();
-            for(int n=0;n<keys.size()-20;n++)edit.remove(keys.get(n)).remove(keys.get(n)+".at")
-                    .remove(ReadingPosition.key(keys.get(n).substring(8)));
+            for(int n=0;n<keys.size()-20;n++)edit.remove(keys.get(n)).remove(keys.get(n)+".at");
             edit.apply();
         }
     }
@@ -946,7 +969,7 @@ public class Main extends ReaderActivity {
             if(Hub.remoteResult(obj)&&!obj.optBoolean("manage")){
                 addSource.setVisibility(View.GONE);
                 find.setVisibility(View.GONE);
-                msg.setText(hub.routeLabel()+(hub.prefs.getBoolean("followAll",false)?" · 与账号订阅同步":" · 自定义范围")+"，管理请连接内网");
+                msg.setText(hub.routeLabel()+(hub.prefs.getBoolean("followAll",false)?" · 仅普通订阅":" · 自定义范围")+"，管理请连接内网");
                 JSONArray visible=obj.getJSONArray("sources");
                 for(int i=0;i<visible.length();i++){
                     JSONObject row=visible.getJSONObject(i);
@@ -1019,6 +1042,14 @@ public class Main extends ReaderActivity {
         if(failed)desc.addView(text(sourceProblem(x)+" · "+retryTime(x),12,RED,false));
         fill(row,desc);
         boolean archived=x.optBoolean("archived");
+        if(x.optBoolean("read_only")){
+            TextView action=text(enabled?"阅读  ›":"只读",14,enabled?GREEN:MUTED,false);
+            pad(action,10,10);row.addView(action);
+            if(enabled&&!archived)row.setOnClickListener(v->{
+                reset();source=x.optInt("id");sourceName=name;tab=0;showFeed(false);
+            });
+            body.addView(row);line(body);return;
+        }
         if(x.has("version")){
             TextView edit=action(archived?"恢复":"编辑",()->{
                 if(archived)SourceEditor.archive(this,x,false);

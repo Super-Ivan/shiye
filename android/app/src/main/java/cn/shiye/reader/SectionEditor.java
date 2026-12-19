@@ -7,10 +7,14 @@ import android.text.InputFilter;
 import android.view.*;
 import android.widget.*;
 import java.util.*;
+import org.json.JSONObject;
 
 /** 只有按下完成后才替换本机的栏目布局。 */
 public final class SectionEditor extends ReaderActivity {
-    private String session;
+    private String session,binding;
+    private long network;
+    private TextView done;
+    private int epoch;
     private ReadingSections model;
     private LinearLayout body,rows;
     private ScrollView scroll;
@@ -23,31 +27,62 @@ public final class SectionEditor extends ReaderActivity {
         if(session.isEmpty()){finish();return;}
         screen=box(false);screen.setBackgroundColor(PAPER);setContentView(screen);
         LinearLayout header=header("编辑栏目",true);
-        TextView done=primary("完成",()->{
-            if(session.equals(hub.generation())){
+        done=primary("完成",()->{
+            if(!sameScope()){checkGroups();return;}
+            if(model!=null&&session.equals(hub.generation())){
                 model.save(hub);setResult(RESULT_OK);finish();
             }
         });
         pad(done,17,8);done.setMinHeight(dp(40));header.addView(done);line(screen);
         scroll=new ScrollView(this);body=box(false);pad(body,16,10);scroll.addView(body);add(screen,scroll,MATCH,0,1);
-        model=new ReadingSections(hub);render();
+        checkGroups();
+    }
+    @Override protected void onRestart(){
+        super.onRestart();
+        checkGroups();
+    }
+    private boolean sameScope(){
+        return session.equals(hub.generation())&&network==hub.network()&&binding.equals(hub.routeBinding());
+    }
+    private void checkGroups(){
+        if(!session.equals(hub.generation())){finish();return;}
+        int current=++epoch;
+        network=hub.network();binding=hub.routeBinding();
+        done.setEnabled(false);model=null;
+        body.removeAllViews();
+        body.addView(text("正在核对分组…",14,MUTED,false));
         hub.execute(()->{
-            boolean online;
-            try{online=hub.get("sources").has("group_ids");}catch(Exception e){online=false;}
-            boolean active=online;
+            JSONObject result=null;
+            boolean allowOffline=false;
+            try{result=hub.get("sources");}
+            catch(Exception e){allowOffline=!(e instanceof Hub.Problem p&&p.denied())&&hub.offlineNames();}
+            JSONObject catalog=result;
+            boolean offline=allowOffline;
             runOnUiThread(()->{
-                if(isDestroyed()||isFinishing())return;
+                if(isDestroyed()||isFinishing()||current!=epoch)return;
                 if(!session.equals(hub.generation())){finish();return;}
-                status=active?"":"未取得最新分组，显示本机记录";
-                ReadingSections fresh=new ReadingSections(hub);
-                if(!fresh.titles.equals(model.titles)){
-                    model.titles.clear();model.titles.putAll(fresh.titles);
+                if(!sameScope()){unavailable("连接范围已变化，请重新核对。");return;}
+                if(!offline&&(catalog==null||!Hub.completeRead(catalog)||catalog.optJSONObject("group_ids")==null)){
+                    unavailable("暂时无法确认完整栏目权限，已保留本机布局。");
+                    return;
+                }
+                model=new ReadingSections(hub);
+                if(!offline){
+                    model.setGroups(catalog.optJSONObject("group_ids"));
                     model.visible.retainAll(model.titles.keySet());
                     if(model.visible.isEmpty())model.visible.add("following");
                 }
+                model.revealNames(true);
+                done.setEnabled(true);
+                status=offline?"未取得最新分组，显示本机记录":"";
                 render();
             });
         });
+    }
+    private void unavailable(String message){
+        body.removeAllViews();
+        body.addView(text(message,14,MUTED,false));
+        body.addView(action("重新核对",this::checkGroups));
     }
     private void render(){
         body.removeAllViews();

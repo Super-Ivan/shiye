@@ -9,10 +9,13 @@ final class ReadingSections {
     final List<String> visible=new ArrayList<>();
     final Map<String,String> titles=new LinkedHashMap<>(),aliases=new HashMap<>();
 
+    private boolean showNames;
     ReadingSections(Hub hub){
+        showNames=hub.offlineNames();
         for(int i=0;i<Main.FILTERS.length;i++)titles.put(Main.FILTERS[i],Main.NAMES[i]);
         JSONObject config=hub.cached(PREF);
-        JSONObject names=hub.prefs.contains("groupNames")?hub.cached("groupNames"):config.optJSONObject("names");
+        JSONObject names=hub.canReadLocalList()&&hub.prefs.contains("groupNames")?
+                hub.cached("groupNames"):config.optJSONObject("names");
         if(names!=null){
             List<String> keys=new ArrayList<>();
             names.keys().forEachRemaining(keys::add);
@@ -29,7 +32,20 @@ final class ReadingSections {
         }
         if(visible.isEmpty())visible.addAll(Arrays.asList(Main.FILTERS));
     }
-    String label(String key){return aliases.getOrDefault(key,titles.get(key));}
+    void setGroups(JSONObject ids){
+        titles.keySet().removeIf(ReadingSections::group);
+        TreeMap<String,String> ordered=new TreeMap<>();
+        for(Iterator<String> it=ids.keys();it.hasNext();){
+            String label=it.next(),id=ids.optString(label);
+            if(!label.isEmpty()&&id.matches("[0-9a-f]{32}"))ordered.put(label,"g-"+id);
+        }
+        ordered.forEach((label,id)->titles.put(id,label));
+    }
+    void revealNames(boolean yes){showNames=yes;}
+    String label(String key){
+        if(!showNames)return group(key)?"我的分组":titles.get(key);
+        return aliases.getOrDefault(key,titles.get(key));
+    }
     String name(int index){return label(visible.get(index));}
     void save(Hub h){
         JSONObject names=new JSONObject(),prefs=new JSONObject();
@@ -46,7 +62,9 @@ final class ReadingSections {
 
     // 旧 Hub 的阅读列表按名称查询。先从当前目录解析编号，再核对所有返回行的来源。
     static JSONObject readGroup(Hub hub,String key,String suffix) throws Exception {
+        long network=hub.network();
         JSONObject data=hub.get("sources");
+        if(!Hub.completeRead(data)||network!=hub.network())throw new Hub.Problem(403,"请重新核对分组访问权限",true);
         JSONObject ids=data.optJSONObject("group_ids");
         if(ids==null)throw new Hub.Problem(400,"请更新 Hub 后再使用分组栏目");
         String label=null;
@@ -66,6 +84,7 @@ final class ReadingSections {
                 members.add(row.getInt("id"));
         }
         JSONObject result=hub.get("items?filter=all&group="+android.net.Uri.encode(label)+suffix);
+        if(!Hub.completeRead(result)||network!=hub.network())throw new Hub.Problem(403,"连接范围已变化，请重试",true);
         JSONArray rows=result.getJSONArray("items");
         for(int i=0;i<rows.length();i++)if(!members.contains(rows.getJSONObject(i).getInt("source")))
             throw new Hub.Problem(412,"分组已变化，请刷新");

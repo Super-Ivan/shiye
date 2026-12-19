@@ -13,6 +13,7 @@ final class SourceGroups {
     final Main m;
     final List<JSONObject> active=new ArrayList<>(),archived=new ArrayList<>();
     final Map<String,List<JSONObject>> types=new TreeMap<>();
+    final Set<String> readOnlyGroups=new HashSet<>();
     final String version;
     int enabled,failures;
     boolean failedOnly;
@@ -24,10 +25,15 @@ final class SourceGroups {
         m.sourceLabels.clear();
         JSONArray groups=response.optJSONArray("groups");
         if(groups!=null)for(int i=0;i<groups.length();i++)m.sourceLabels.add(groups.getString(i));
+        JSONArray locked=response.optJSONArray("read_only_groups");
+        if(locked!=null)for(int i=0;i<locked.length();i++)readOnlyGroups.add(locked.getString(i));
         JSONArray rows=response.getJSONArray("sources");
         for(int i=0;i<rows.length();i++){
             JSONObject x=rows.getJSONObject(i);
-            if(!x.optString("label").isEmpty())m.sourceLabels.add(x.optString("label"));
+            if(!x.optString("label").isEmpty()){
+                m.sourceLabels.add(x.optString("label"));
+                if(x.optBoolean("read_only"))readOnlyGroups.add(x.optString("label"));
+            }
             if(x.optBoolean("archived")){archived.add(x);continue;}
             active.add(x);
             if(x.optBoolean("enabled"))enabled++;
@@ -149,12 +155,13 @@ final class SourceGroups {
         if(personal){
             if(rows.stream().anyMatch(r->r.optBoolean("enabled")))
                 bar.addView(m.action("整组阅读",()->{m.reset();m.source=-1;m.sourceName=name;m.tab=0;m.showFeed(false);}));
-            bar.addView(m.action("编辑",()->edit(name)));
+            if(!readOnlyGroups.contains(name))bar.addView(m.action("编辑",()->edit(name)));
         }
         card.addView(bar);
         LinearLayout list=m.box(false);card.addView(list);
         m.line(list);
-        if(rows.isEmpty())list.addView(m.action("选择订阅源",()->edit(name)));
+        if(personal&&readOnlyGroups.contains(name))list.addView(m.text("此分组请在内网编辑",13,Main.MUTED,false));
+        else if(rows.isEmpty())list.addView(m.action("选择订阅源",()->edit(name)));
         for(JSONObject row:rows)m.sourceRow(list,row);
         if(!rows.isEmpty())list.removeViewAt(list.getChildCount()-1);
         m.gap(list,3);
@@ -178,6 +185,7 @@ final class SourceGroups {
         TextView help=m.text("可先建空组。每个来源只属于一个分组，移入时会离开原组。",13,Main.MUTED,false);
         panel.addView(help);
         List<JSONObject> choices=new ArrayList<>(active);
+        choices.removeIf(row->row.optBoolean("read_only")||readOnlyGroups.contains(row.optString("label")));
         choices.sort(Comparator.comparing(x->!old.equals(x.optString("label"))));
         LinearLayout rows=m.box(false);ScrollView scroll=new ScrollView(m);scroll.addView(panel);
         List<CheckBox> checks=new ArrayList<>();
@@ -206,6 +214,7 @@ final class SourceGroups {
         dialog.getButton(-1).setOnClickListener(v->{
             String name=label.getText().toString().trim();
             if(name.isEmpty()||name.codePointCount(0,name.length())>30){label.setError("请填写 1～30 字的名称");return;}
+            if(readOnlyGroups.contains(name)){label.setError("此分组请在内网编辑");return;}
             if(!name.equals(old)&&m.sourceLabels.contains(name)){
                 if(create){label.setError("已存在同名分组");return;}
                 confirm("合并到「"+name+"」？","原组所有成员都会移入目标组，本次勾选调整不生效。","合并",

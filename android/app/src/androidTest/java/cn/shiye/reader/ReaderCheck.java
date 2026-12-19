@@ -593,11 +593,80 @@ public final class ReaderCheck extends Instrumentation {
         }
         probeResult+="; empty subscriptions, personal group create and delete";
     }
+    private JSONObject encryptedRead(String credential,String path,JSONObject body,PublicLogin.Transport transport) throws Exception {
+        String method=body==null?"GET":"PATCH";
+        if(!RoutePolicy.accountRoute(path,method))throw new AssertionError("unrecognized account read");
+        JSONObject request=new JSONObject().put("method",method).put("path","account/"+path)
+                .put("credential",credential).put("body",body==null?new JSONObject():body);
+        RoutePolicy.Attempt attempt=new RoutePolicy.Attempt(RoutePolicy.DIRECT);
+        JSONObject response=PublicLogin.remote("https://read.example.org:19093",request,routeCert,transport,attempt);
+        if(!attempt.sent)throw new AssertionError("missing authenticated exchange");
+        return response;
+    }
+    private String checkAccountReading(String credential,PublicLogin.Transport transport) throws Exception {
+        JSONObject catalog=encryptedRead(credential,"sources",null,transport);
+        if(!catalog.getBoolean("account_read")||!catalog.getBoolean("manage")||
+                catalog.getJSONArray("sources").length()!=2||
+                !catalog.getJSONObject("group_ids").has("PrivateFixture")||
+                !catalog.getJSONArray("read_only_groups").toString().contains("PrivateFixture"))
+            throw new AssertionError("incomplete account catalog");
+        boolean privateRow=false;
+        for(int i=0;i<2;i++){
+            JSONObject row=catalog.getJSONArray("sources").getJSONObject(i);
+            if("AgentFixture".equals(row.optString("name")))
+                privateRow=row.getBoolean("read_only")&&!row.has("url");
+        }
+        if(!privateRow)throw new AssertionError("missing read-only source");
+        String id=encryptedRead(credential,"items?filter=all&q=DailyFixture",null,transport)
+                .getJSONArray("items").getJSONObject(0).getString("id");
+        JSONObject group=encryptedRead(credential,"items?filter=all&group=PrivateFixture",null,transport);
+        if(!id.equals(group.getJSONArray("items").getJSONObject(0).getString("id")))
+            throw new AssertionError("agent group");
+        JSONObject article=encryptedRead(credential,"items/"+id,null,transport);
+        if(!"BodyFixture".equals(article.getString("body"))||article.has("native_id"))
+            throw new AssertionError("agent body");
+        String key=article.getJSONArray("reports").getJSONObject(0).getString("id");
+        JSONObject report=encryptedRead(credential,"reports/"+key,null,transport);
+        if(!"MarkdownFixture".equals(report.getString("markdown"))||
+                !"ReportFixture".equals(report.getString("title"))||
+                !id.equals(report.getJSONArray("items").getJSONObject(0).getString("id")))
+            throw new AssertionError("report");
+        encryptedRead(credential,"items/"+id+"/state",new JSONObject().put("starred",true).put("read",true),transport);
+        JSONObject star=encryptedRead(credential,"items?filter=starred",null,transport)
+                .getJSONArray("items").getJSONObject(0);
+        if(!id.equals(star.getString("id"))||!star.getBoolean("read")||!star.getBoolean("starred"))
+            throw new AssertionError("agent status");
+        JSONObject widget=encryptedRead(credential,"widget/highlights?mode=picks",null,transport);
+        if(widget.getInt("widget_policy")!=2||widget.getJSONArray("items").toString().contains("DailyFixture"))
+            throw new AssertionError("private widget");
+        String rss=encryptedRead(credential,"items?filter=all&q=Sample",null,transport)
+                .getJSONArray("items").getJSONObject(0).getString("id");
+        JSONObject large=encryptedRead(credential,"items/"+rss,null,transport);
+        if(large.getString("body").length()<130000||!large.has("layout"))throw new AssertionError("large article");
+        return id;
+    }
     private void checkAccounts(Hub h) throws Exception {
         // 与会被保存的测试证书完全独立，仅来自本次临时服务器。
         final String secret=sample;
         if(secret==null||secret.length()<16||routeCert.contains(secret))throw new AssertionError("invalid test data");
         checkSavedServers(h);
+        String privateId="g-11111111111111111111111111111111";
+        JSONObject layout=new JSONObject().put("order",new org.json.JSONArray().put(privateId))
+                .put("names",new JSONObject().put(privateId,"PrivateTitle"))
+                .put("aliases",new JSONObject().put(privateId,"PrivateAlias"));
+        h.save(ReadingSections.PREF,layout);
+        String localNames=h.prefs.getString("groupNames",null);
+        h.prefs.edit().remove("groupNames").apply();
+        ReadingSections model=new ReadingSections(h);
+        h.prefs.edit().putString("groupNames",localNames).apply();
+        model.revealNames(false);
+        if(!"我的分组".equals(model.label(privateId)))throw new AssertionError("private alias before authorization");
+        model.revealNames(true);
+        if(!"PrivateAlias".equals(model.label(privateId)))throw new AssertionError("authorized alias");
+        model.revealNames(false);
+        if(!"我的分组".equals(model.label(privateId))||!h.cached(ReadingSections.PREF).toString().equals(layout.toString()))
+            throw new AssertionError("denied group layout");
+        h.prefs.edit().remove(ReadingSections.PREF).remove(ReadingSections.PREF+".at").apply();
         String scope=h.generation();
         for(int status:new int[]{401,403,410}){
             JSONObject cached=new JSONObject().put("items",new org.json.JSONArray().put(
@@ -618,10 +687,13 @@ public final class ReaderCheck extends Instrumentation {
         if(!"alice".equals(remote.getString("account"))||!remote.getJSONObject("routes").getBoolean("enabled"))
             throw new AssertionError("remote TLS login");
         boolean managed=remote.getJSONObject("routes").optBoolean("manage");
+        boolean complete=remote.getJSONObject("routes").optBoolean("account_read");
+        String reportItem="";
         if(managed){
             String credential=remote.getJSONObject("routes").getString("direct_token");
             PublicLogin.Transport transport=packet->{
-                if(packet.toString().contains(credential))throw new AssertionError("plaintext credential");
+                if(packet.toString().contains(credential)||packet.toString().contains("DailyFixture"))
+                    throw new AssertionError("plaintext request");
                 return PublicLogin.fetch(h.server(),"connect",packet,h.factory(routeCert));
             };
             for(String method:new String[]{"POST","GET"}){
@@ -635,6 +707,10 @@ public final class ReaderCheck extends Instrumentation {
                         result.getJSONArray("sources").length()!=1))throw new AssertionError("remote management");
             }
             probeResult+="; encrypted source add and list";
+            if(complete){
+                reportItem=checkAccountReading(credential,transport);
+                probeResult+="; account report and state, large body";
+            }
             JSONObject exit=new JSONObject().put("method","DELETE").put("path","session")
                     .put("body",new JSONObject()).put("credential",credential);
             String endpoint="https://read.example.org:19093";
@@ -658,7 +734,12 @@ public final class ReaderCheck extends Instrumentation {
         h.disableRoutes(); // 与既有远程授权次数验收隔离。
         h.finishPair(h.prepareLogin(h.server(),"alice",secret,routeCert,h.generation()));
         if(!"alice".equals(h.account())||!"alice".equals(h.get("session").getString("account"))||
-                h.get("items?filter=following").getJSONArray("items").length()!=(managed?1:0))throw new AssertionError("alice session");
+                h.get("items?filter=following").getJSONArray("items").length()!=(complete?2:managed?1:0))throw new AssertionError("alice session");
+        if(complete){
+            JSONObject same=h.get("items/"+reportItem);
+            if(!same.getBoolean("read")||!same.getBoolean("starred")||!"DailyFixture".equals(same.getString("title")))
+                throw new AssertionError("LAN and public state differ");
+        }
         String previous=h.generation();
         String[] keys={"article.marker","items?filter=following","shelf.picks","position.marker","columnSpot.following","groupNames","mode.1"};
         for(String key:keys)h.prefs.edit().putString(key,"alice-fixture").apply();

@@ -34,6 +34,7 @@ def frame(payload):
 class Channel:
     def __init__(self,origin,now):
         self.origin=origin
+        self.started=now
         self.deadline=now+35
         self.input,self.output=ssl.MemoryBIO(),ssl.MemoryBIO()
         self.tls=context().wrap_bio(self.input,self.output,server_side=True)
@@ -101,8 +102,18 @@ def exchange(origin,data,login):
             return {'channel':channel,'data':base64.b64encode(session.output.read()).decode()}
     # A single-use channel is consumed before any password verification.
     result=login(credentials)
+    # 已授权的单次阅读也需 TLS 握手。成功后归还该次匿名握手名额，
+    # 失败、登录和未完成的握手仍计费。网关总预算及并发上限保持不变。
+    if ('credential' in credentials and 'error' not in result
+            and credentials['path'].startswith('account/')):
+        with _guard:
+            if session.started in _starts:
+                _starts.remove(session.started)
     encoded=frame(result)
-    if len(encoded)>700000:
+    # 中文长文可能同时包含正文和结构化图文。仅对通过鉴权的阅读响应增加空间。
+    path=credentials.get('path','')
+    large=isinstance(path,str) and (path=='account/sources' or path.startswith('account/items/'))
+    if len(encoded)>(2*1024*1024 if large else 700000):
         encoded=frame({'error':'response_limit','status':413})
     session.tls.write(encoded)
     return {'channel':'','data':base64.b64encode(session.output.read()).decode()}

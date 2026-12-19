@@ -1,8 +1,10 @@
 package cn.shiye.reader;
 
 import org.json.JSONObject;
+import android.content.SharedPreferences;
+import java.util.*;
 
-/** 与同一版正文一起保存字符锚点，图文还可保存图号和图内相对位置。 */
+/** 锚点只属于当前登录和对应修订。最近位置独立于有限的正文缓存。 */
 final class ReadingPosition {
     private final Hub hub;
     private final String id,session;
@@ -28,6 +30,27 @@ final class ReadingPosition {
         for(int i=0;i<s.length();i++)if(content(s.charAt(i))&&n--==0)return i;
         return s.length();
     }
+    private static final int MAX_MARKS=200;
+    static void remember(Hub hub,String id,int revision,int offset){
+        SharedPreferences.Editor editor=hub.prefs.edit();
+        if(offset<=0){editor.remove(key(id)).apply();return;}
+        // 时间队列只保存条目 ID。切号和退出时与个人偏好一起清空。
+        LinkedHashSet<String> order=new LinkedHashSet<>();
+        for(String old:hub.prefs.getString("markOrder","").split(","))
+            if(!old.isEmpty()&&!old.equals(id)&&hub.prefs.contains(key(old)))order.add(old);
+        // 兼容首次升级前仍有正文的旧位置。
+        if(!hub.prefs.contains("markOrder")){
+            for(String k:hub.prefs.getAll().keySet())if(k.matches("position\\.[a-f0-9]{32}")&&!key(id).equals(k))
+                order.add(k.substring(9));
+        }
+        order.add(id);
+        Iterator<String> oldest=order.iterator();
+        while(order.size()>MAX_MARKS){
+            editor.remove(key(oldest.next()));oldest.remove();
+        }
+        editor.putString("markOrder",String.join(",",order))
+              .putLong(key(id),((long)revision<<32)|offset).apply();
+    }
     void resume(){
         long mark=hub.prefs.getLong(key(id),0);
         if(mark!=0&&revision>0&&(mark>>>32)==revision)
@@ -38,8 +61,7 @@ final class ReadingPosition {
         int n=article.anchor();
         synchronized(Hub.class){
             if(!session.equals(hub.generation())||hub.cached("article."+id).optInt("revision")!=revision)return;
-            if(n<=0)hub.prefs.edit().remove(key(id)).apply();
-            else hub.prefs.edit().putLong(key(id),((long)revision<<32)|n).apply();
+            remember(hub,id,revision,n);
         }
     }
 }

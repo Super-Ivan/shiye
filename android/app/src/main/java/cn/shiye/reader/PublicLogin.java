@@ -93,6 +93,15 @@ final class PublicLogin {
             case 429 -> "尝试过于频繁，请稍后再试";
             default -> "未确认注册结果，请先尝试用新账号登录";
         });
+        if("account".equals(action))return new Hub.Problem(code,switch(code){
+            case 401 -> "当前线路授权已失效，请重新登录";
+            case 400,403 -> "此设备未获完整阅读授权，请检查 Hub 版本及设备权限";
+            case 404,410 -> "此内容已撤下或不可见";
+            case 412 -> "内容或分组已更新，请重新读取";
+            case 413 -> "内容过大，暂时无法远程读取";
+            case 429 -> "读取过于频繁，请稍后再试";
+            default -> "无法读取账号内容，请稍后重试";
+        },true);
         if("subscriptions".equals(action))return new Hub.Problem(code,switch(code){
             case 401,403 -> "订阅管理授权失效，请使用阅读账号重新登录";
             case 409 -> "来源或分组已存在，或已达到数量上限";
@@ -141,7 +150,7 @@ final class PublicLogin {
                 ByteArrayOutputStream out=new ByteArrayOutputStream();
                 byte[] buf=new byte[4096];int n;
                 while((n=in.read(buf))!=-1){
-                    if(out.size()+n>(path.equals("connect")?16*MAX:MAX))throw new IOException();
+                    if(out.size()+n>(path.equals("connect")?48*MAX:MAX))throw new IOException();
                     out.write(buf,0,n);
                 }
                 return new JSONObject(out.toString("UTF-8"));
@@ -157,7 +166,7 @@ final class PublicLogin {
         JSONObject request=new JSONObject().put("path",path).put("method",method).put("credential",credential)
                 .put("body",data==null?new JSONObject():data);
         if(request.toString().getBytes(StandardCharsets.UTF_8).length>=4096)
-            throw new Hub.Problem(413,"本次修改太大，请分批操作");
+            throw new Hub.Problem(413,path.startsWith("account/")?"查询条件过长，请缩短后重试":"本次修改太大，请分批操作");
         JSONObject result=remote(endpoint,request,cert,packet->fetch(endpoint,"connect",packet,null,attempt.route==RoutePolicy.DIRECT),attempt);
         return result.toString().getBytes(StandardCharsets.UTF_8);
     }
@@ -168,7 +177,10 @@ final class PublicLogin {
     }
     static JSONObject remote(String origin,JSONObject login,String certificate,Transport transport,
                                      RoutePolicy.Attempt attempt) throws Exception {
-        int capacity=attempt==null?MAX:12*MAX;
+        // 仅账号详情和来源目录允许最多 2 MiB 明文。预留 TLS 记录开销，按实际包长分配。
+        String path=login.optString("path");
+        boolean large=path.equals("account/sources")||path.matches("account/items/[a-f0-9]{32}");
+        int capacity=attempt==null?MAX:large?34*MAX:12*MAX;
         byte[] expected=Base64.decode(certificate,Base64.DEFAULT);
         X509Certificate leaf=(X509Certificate)CertificateFactory.getInstance("X.509")
                 .generateCertificate(new ByteArrayInputStream(expected));
@@ -182,12 +194,12 @@ final class PublicLogin {
         engine.setUseClientMode(true);
         engine.beginHandshake();
         try{
-            ByteBuffer empty=ByteBuffer.allocate(0),output=ByteBuffer.allocate(MAX),app=ByteBuffer.allocate(capacity);
-            ByteBuffer input=ByteBuffer.allocate(capacity);input.flip();
+            ByteBuffer empty=ByteBuffer.allocate(0),output=ByteBuffer.allocate(MAX),app=ByteBuffer.allocate(MAX);
+            ByteBuffer input=empty;
             ByteBuffer request=empty;
             boolean sent=false;
             String channel="";
-            for(int step=0;step<96;step++){
+            for(int step=0;step<192;step++){
                 SSLEngineResult.HandshakeStatus state=engine.getHandshakeStatus();
                 if(state==SSLEngineResult.HandshakeStatus.NEED_TASK){
                     Runnable task;
@@ -224,6 +236,7 @@ final class PublicLogin {
                         Hub.Problem specific=Hub.specificProblem(code,response);
                         if(specific!=null)throw specific;
                         throw problem(code,"DELETE".equals(login.optString("method"))?"logout":
+                                login.optString("path").startsWith("account/")?"account":
                                 attempt!=null?"subscriptions":login.has("invite")?"register":"login");
                     }
                     if(attempt!=null)return response;
@@ -240,7 +253,10 @@ final class PublicLogin {
                 channel=packet.getString("channel");
                 byte[] bytes=Base64.decode(packet.getString("data"),Base64.NO_WRAP);
                 if(bytes.length>capacity)throw new IOException();
-                input.clear();input.put(bytes);input.flip();
+                input=ByteBuffer.wrap(bytes);
+                // 每个握手完成后的服务端响应是一整帧，可能包含多条 TLS 记录。
+                if(app.position()==0&&app.capacity()<bytes.length+MAX)
+                    app=ByteBuffer.allocate(bytes.length+MAX);
             }
             throw new SSLException("TLS exchange limit");
         }finally{engine.closeOutbound();}

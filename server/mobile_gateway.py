@@ -47,7 +47,7 @@ def origins():
     return direct, backup
 
 
-def _query(path, raw):
+def valid_query(path, raw):
     if not raw:
         return True
     if len(raw)>2048 or not raw.isascii() or re.search(r'%(?![0-9a-fA-F]{2})|[\x00-\x20#\x7f]',raw):
@@ -196,7 +196,7 @@ def wrap(app):
         auth_pattern=r'Shiye1 [0-9]{10}\.[a-f0-9]{32}\.[a-f0-9]{64}' if plain else r'Bearer [A-Za-z0-9._~-]{1,256}'
         if opening and ('HTTP_AUTHORIZATION' in env or query):
             return reject(env,start,'entry_fields')
-        if not _query(path,query):
+        if not valid_query(path,query):
             return _error(400)(env,start)
         if not opening and not re.fullmatch(auth_pattern,env.get('HTTP_AUTHORIZATION','')):
             return _error(401)(env,start)

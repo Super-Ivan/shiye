@@ -18,6 +18,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 from flask import Flask, abort, g, request, send_from_directory, has_request_context
 from werkzeug.exceptions import HTTPException
+from werkzeug.datastructures import ImmutableMultiDict
+from urllib.parse import parse_qsl
 
 import feeds
 import mobile_access
@@ -853,6 +855,8 @@ def devices():
             grants=c.execute('SELECT * FROM mobile_grants').fetchall()
             result['remote']=dict(direct=direct,backup=backup,
                 paired_roam=os.getenv('HUB_PAIRED_ROAM')=='1',
+                account_devices=[device_id(r[0]) for r in c.execute('SELECT key FROM devices')
+                                 if mobile_access.account_device(c,r[0])],
                 blocked=[device_id(row['device']) for row in grants if row['sources']=='{}'],
                 sources=[dict(id=k,name=v['name']) for k,v in mobile_access.eligible(c).items()],
                 following=[device_id(row['device']) for row in grants if mobile_access.following(row)],
@@ -952,6 +956,27 @@ def public_connect():
     return login_transport.exchange(request.environ['shiye.origin'],payload(),remote_request)
 
 
+def account_operation(path,method,body):
+    """只选择当前账号的阅读动作。不转发 HTTP、请求头或客户端指定的身份。"""
+    route,sep,raw=path.partition('?')
+    if sep and (not raw or '?' in raw or '#' in raw or not mobile_gateway.valid_query('/api/v1/'+route,raw)):
+        return None,()
+    if method=='GET' and not body:
+        if route in ('items','widget/highlights'):
+            params=ImmutableMultiDict(parse_qsl(raw,strict_parsing=True,errors='strict',max_num_fields=6))
+            return (index if route=='items' else widget),(params,)
+        if route=='sources' and not sep:
+            return sources,()
+        match=re.fullmatch(r'(items|reports)/([a-f0-9]{32})',path)
+        if match:
+            return (detail if match[1]=='items' else report),(match[2],)
+    if method=='PATCH':
+        match=re.fullmatch(r'items/([a-f0-9]{32})/state',path)
+        if match:
+            return state,(match[1],)
+    return None,()
+
+
 def remote_request(data):
     if 'credential' not in data:
         return reader_login(data,True)
@@ -974,6 +999,12 @@ def remote_request(data):
     if match and method==('POST' if match[2] else 'PATCH'):
         action=edit_source if match[2] else toggle
         args=(int(match[1]),)
+    account_read=path.startswith('account/')
+    if account_read:
+        try:
+            action,args=account_operation(path[len('account/'):],method,body)
+        except (ValueError,UnicodeError):
+            return {'status':400,'error':'invalid_input'}
     if not action or (method=='GET' and body):
         return {'status':403,'error':'denied'}
     for name in accounts.readers():
@@ -983,6 +1014,7 @@ def remote_request(data):
                 if not device or not accounts.enabled(c):
                     continue
             g.key,g.personal=device,data
+            g.account_read=account_read
             try:
                 result=action(*args)
                 if isinstance(result,tuple):
@@ -1157,6 +1189,21 @@ def sources():
         groups,_,version=group_snapshot(c)
         keys=dict(c.execute('SELECT label,gid FROM source_group_ids'))
         personal='personal' in g
+        if g.get('account_read'):
+            # 保留订阅编辑合同的版本号，受限来源仅作只读导航，不暴露投递地址。
+            protected=private_groups(c)
+            groups=sorted(set(groups)|protected)
+            entries=[]
+            for row in rows:
+                entry=describe(row)
+                if row['category']!='subscription':
+                    for field_name in ('url','value','platform_url','error'):
+                        entry.pop(field_name,None)
+                    entry['read_only']=True
+                entries.append(entry)
+            return dict(sources=entries,groups=groups,group_version=version,
+                        group_ids={name:keys[name] for name in groups if name in keys},
+                        read_only_groups=sorted(protected),account_read=True,manage=True)
         return {'sources':[describe(r) for r in rows if not personal or r['category']=='subscription'],
                 **({'manage':True} if personal else {}),'groups':groups,'group_version':version,
                 'group_ids':{name:keys[name] for name in groups if name in keys}}
@@ -1487,23 +1534,29 @@ def sync():
 
 
 @app.get('/api/v1/items')
-def index():
+def index(args=None):
+    if args is None:
+        args=request.args
     with reading_db() as c:
-        page=query(c,request.args,allowed=g.get('mobile'))
+        page=query(c,args,allowed=g.get('mobile'))
         if 'mobile' not in g:
             private={r[0] for r in c.execute("SELECT id FROM sources WHERE url LIKE 'local:personal-agent:%'")}
             for item in page['items']:
                 if item['source'] in private:
                     item['private_agent']=True
-        if 'mobile' in g:
+        if 'mobile' in g or g.get('account_read'):
             for item in page['items']:
                 mobile_access.item(item)
-            return page
-        if request.args.get('source'):
-            row=c.execute('SELECT * FROM sources WHERE id=?',(int(request.args['source']),)).fetchone()
+            if 'mobile' in g:
+                return page
+        if args.get('source'):
+            row=c.execute('SELECT * FROM sources WHERE id=?',(int(args['source']),)).fetchone()
             if row:
                 page['source_status']=describe(row)
                 page['source_status'].pop('url')
+                if g.get('account_read'):
+                    for field_name in ('value','platform_url','error'):
+                        page['source_status'].pop(field_name,None)
         return page
 
 
@@ -1531,7 +1584,7 @@ def detail(key):
         if row['category']=='agent' and c.execute(
                 "SELECT 1 FROM sources WHERE id=? AND url LIKE 'local:personal-agent:%'",(row['source'],)).fetchone():
             data['private_agent']=True
-        if 'mobile' in g:
+        if 'mobile' in g or g.get('account_read'):
             mobile_access.item(data)
         if row['category']=='subscription':
             page=current_layout(c,key,row['revision'])
@@ -1637,13 +1690,15 @@ def state(key):
 
 
 @app.get('/api/v1/widget/highlights')
-def widget():
-    mode=request.args.get('mode','picks')
-    limit=min(30,max(1,int(request.args.get('limit',5))))
-    gid=request.args.get('group_id')
+def widget(args=None):
+    if args is None:
+        args=request.args
+    mode=args.get('mode','picks')
+    limit=min(30,max(1,int(args.get('limit',5))))
+    gid=args.get('group_id')
     if mode not in ('latest','picks','group') or (mode=='group')!=(gid is not None):
         raise ValueError()
-    if gid is not None and (not re.fullmatch('[0-9a-f]{32}',gid) or len(request.args.getlist('group_id'))!=1):
+    if gid is not None and (not re.fullmatch('[0-9a-f]{32}',gid) or len(args.getlist('group_id'))!=1):
         raise ValueError()
     order = 'rank,published DESC,seq DESC' if mode=='picks' else 'published DESC,seq DESC'
     with reading_db() as c:

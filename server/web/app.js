@@ -491,19 +491,22 @@ function mobileGrant(box,device,remote){
   const follow=remote.following?.includes(device.id)===true;
   const quick=document.createElement("button"),note=document.createElement("p");
   quick.className="primary grantAll";
-  quick.textContent=follow?"已同步全部订阅":"同步全部订阅";
+  const signedIn=remote.account_devices?.includes(device.id)===true;
+  quick.textContent=signedIn?(follow?"已跟随账号":"跟随账号"):(follow?"已同步全部订阅":"同步全部订阅");
   quick.disabled=follow;
   note.textContent=follow?"新订阅会自动同步，暂停后不再展示。":"开通后自动同步现有和新增的订阅，不含笔记和私人投递。";
-  if(granted)note.textContent+=" 请在内网打开 App 同步。";
-  if(pending)note.textContent="新版拾页连接内网后自动跟随全部订阅，无需勾选。旧版可点上方按钮开通。";
+  if(signedIn)note.textContent=follow?"账号登录 · 新版 App 可在外阅读本账号的文章、日报和笔记。":"选择跟随账号后，可在外阅读本账号的文章、日报和笔记。";
+  if(granted&&!signedIn)note.textContent+=" 请在内网打开 App 同步。";
+  if(pending&&!signedIn)note.textContent="新版拾页连接内网后自动跟随全部订阅，无需勾选。旧版可点上方按钮开通。";
   box.append(quick,note);
-  summary.textContent=(selected.length?"远程阅读 · 已选 "+selected.length+" 个订阅":
+  summary.textContent=(follow&&signedIn?"远程阅读 · 跟随账号":selected.length?"远程阅读 · 已选 "+selected.length+" 个订阅":
     granted?"远程阅读 · 授权保留，暂无可读订阅":pending?"远程阅读 · 待设备同步":"远程阅读 · 未授权")+
     (granted||pending?" · 自定义或关闭":" · 自定义");
   panel.append(summary);
   const hint=document.createElement("p");
   hint.textContent="允许这台手机通过 "+remote.direct+(remote.backup?" 及 "+remote.backup:"")+
     " 阅读所选订阅、同步已读和收藏。保存后请在内网打开 App 同步，凭据有效 90 天，在内网可自动续期。暂停订阅会暂时隐藏内容，恢复后可继续阅读。";
+  if(signedIn)hint.textContent="如改用自定义范围，仅可在外阅读勾选的普通订阅，不包括私人日报和笔记。修改后需在内网更新连接配置。";
   panel.append(hint);
   for(const source of remote.sources){
     const row=document.createElement("label"),input=document.createElement("input");
@@ -528,7 +531,7 @@ function mobileGrant(box,device,remote){
   }
   quick.onclick=run(async()=>{
     if(!confirm("允许这台手机在外阅读所有当前和今后新增的订阅，并同步已读和收藏？\n设备编号 "+device.id+
-                "。不含笔记和私人投递。"+(granted?"会替换原有范围。":"")))return;
+                (signedIn?"。包括本账号的私人日报和笔记，仅应授权自己的设备。":"。不含笔记和私人投递。")+(granted?"会替换原有范围。":"")))return;
     quick.disabled=true;
     try{
       await api("/admin/devices/"+device.id,{mobile_follow:true});

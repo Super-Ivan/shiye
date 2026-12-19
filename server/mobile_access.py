@@ -72,10 +72,15 @@ def _save(c,device,routes,scope):
                  VALUES(?,?,?,?)""",(device,secrets.token_hex(32),binding(routes),scope))
 
 
-def can_manage(c,device,grant):
-    return bool(mobile_gateway.public_login() and mobile_gateway.proxy_http() and following(grant)
+def account_device(c,device):
+    # 线路、设备名和账号标识本身都不证明持有人曾经登录该账号。
+    return bool(mobile_gateway.public_login() and mobile_gateway.proxy_http()
                 and c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_logins'").fetchone()
                 and c.execute('SELECT 1 FROM account_logins WHERE device=?',(device,)).fetchone())
+
+
+def can_manage(c,device,grant):
+    return following(grant) and account_device(c,device)
 
 
 def route_info(c,device):
@@ -93,7 +98,7 @@ def route_info(c,device):
         state='expired'
     else:
         state='follow' if following(row) else 'custom'
-    return dict(route_state=state,route_expires=row['expires'] if row else 0,
+    return dict(account_read=state=='follow' and account_device(c,device),route_state=state,route_expires=row['expires'] if row else 0,
                 route_logout=public_logout())
 
 
@@ -130,7 +135,7 @@ def config(c,device,credential):
         c.execute('UPDATE mobile_grants SET salt=? WHERE device=?',(salt,device))
     result=dict(enabled=True,direct=routes[0],backup=routes[1],count=len(selected),follow=following(grant))
     if can_manage(c,device,grant):
-        result['manage']=True
+        result.update(manage=True,account_read=True)
     if mobile_gateway.proxy_http():
         result['signed']=True
     hashes=[]

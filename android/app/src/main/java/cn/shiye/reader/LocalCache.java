@@ -118,6 +118,12 @@ final class LocalCache {
     static void apply(Hub hub,String session,JSONObject states) throws JSONException {
         if(states.length()==0||session.isEmpty())return;
         SharedPreferences.Editor editor=hub.prefs.edit();
+        for(Iterator<String> it=states.keys();it.hasNext();){
+            String id=it.next(),mark=ReadingPosition.key(id);
+            JSONObject row=states.optJSONObject(id);
+            if(row==null||row.has("revision")&&hub.prefs.getLong(mark,0)>>>32!=row.optInt("revision"))
+                editor.remove(mark);
+        }
         for(String key:hub.prefs.getAll().keySet()){
             if(!content(key)||key.startsWith("shelf."))continue;
             JSONObject data=hub.cached(key);

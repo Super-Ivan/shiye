@@ -131,6 +131,13 @@ final class ReadingPager {
         finish();
         m.startActivityForResult(new android.content.Intent(m,SectionEditor.class),Main.EDIT_SECTIONS);
     }
+    void revealNames(boolean yes){
+        m.sections.revealNames(yes);
+        for(int i=0;i<labels.size();i++){
+            String name=m.sections.name(i);
+            labels.get(i).setText(name);labels.get(i).setContentDescription(name);
+        }
+    }
     void rename(int index){
         TextView label=labels.get(index);
         label.setText(m.sections.name(index));label.setContentDescription(m.sections.name(index));

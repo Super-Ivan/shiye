@@ -38,6 +38,29 @@ public final class RoutePolicyCheck {
         check(!RoutePolicy.samePageScope(10,11,false,false));
         check(!RoutePolicy.samePageScope(10,10,false,true));
         check(!RoutePolicy.samePageScope(10,10,true,false));
+        String id="b".repeat(32),report="reports/"+id;
+        // 旧配置没有 account_read 字段，有签名且有本人管理权限时直接请求内层通道。
+        RoutePolicy oldLogin=new RoutePolicy(V6,CF,A,B,true,true);
+        for(String name:new String[]{"sources","items","items?q=DailyFixture&filter=all","items/"+id,
+                report,"widget/highlights?mode=group&group_id="+id}){
+            check(RoutePolicy.accountRoute(name,"GET"));
+            check(oldLogin.accountRequest(name,"GET"));
+            check(RoutePolicy.personal("account/"+name,"GET"));
+            check(!RoutePolicy.allowed("account/"+name,"GET"));
+            check(!new RoutePolicy(V6,CF,A,B,true,false).accountRequest(name,"GET"));
+            check(!new RoutePolicy(V6,CF,A,B,false,true).accountRequest(name,"GET"));
+            check(!new RoutePolicy(V6,CF,A,B,true,true,false).accountRequest(name,"GET"));
+        }
+        check(!RoutePolicy.allowed(report,"GET")&&!RoutePolicy.canSwitch(report,"GET"));
+        check(RoutePolicy.personal("account/items/"+id+"/state","PATCH"));
+        for(String name:new String[]{"session","admin/accounts","account/items","sources/1","mobile-config",
+                "reports/a","reports/"+id+"/extra","reports/"+id+"?x=y","reports/../admin","items#test",
+                "items?x=x#fragment","items/"+id+"/images/1/2","cache/check","items/"+id+"/state"})
+            check(!RoutePolicy.personal("account/"+name,"GET"));
+        for(String method:new String[]{"POST","PATCH","DELETE","HEAD"})
+            check(!RoutePolicy.personal("account/"+report,method));
+        check(!RoutePolicy.personal("account/sources","POST"));
+        check(!RoutePolicy.personal("account/session","DELETE"));
         String stamp="1710000000."+"0".repeat(32);
         check(RoutePolicy.proof(A,stamp,V6,"GET","items?q=x",new byte[0]).equals(
                 "Shiye1 "+stamp+".f4d276f09551b94961ae0955d9fbdd18188c4ed1c6bc6b9050db2905e3170834"));

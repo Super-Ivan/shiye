@@ -203,7 +203,8 @@ final class Hub {
 
     private static RoutePolicy routes(JSONObject data) throws Exception {
         return new RoutePolicy(data.getString("direct"),data.getString("backup"),
-                data.getString("direct_token"),data.getString("backup_token"),data.optBoolean("signed"),data.optBoolean("manage"));
+                data.getString("direct_token"),data.getString("backup_token"),data.optBoolean("signed"),
+                data.optBoolean("manage"),!data.has("account_read")||Boolean.TRUE.equals(data.opt("account_read")));
     }
     private static byte[] routeContext(String target,String session){
         return ("shiye.routes.v1\n"+target+"\n"+session).getBytes(StandardCharsets.UTF_8);
@@ -230,7 +231,7 @@ final class Hub {
         if(!current.isEmpty()){
             try{
                 RoutePolicy old=decryptRoutes(target,session,current);
-                if(old.signed==checked.signed&&old.manage==checked.manage&&
+                if(old.signed==checked.signed&&old.manage==checked.manage&&old.accountRead==checked.accountRead&&
                    old.direct.equals(checked.direct)&&old.backup.equals(checked.backup)&&
                    old.directToken.equals(checked.directToken)&&old.backupToken.equals(checked.backupToken)
                    &&prefs.getInt("routeCount",-1)==config.optInt("count",-1)
@@ -510,9 +511,14 @@ final class Hub {
 
     // 将来源标记留在内存里，异步回调保存结果时不依赖可能已改变的当前线路。
     private static final class RemoteResult extends JSONObject {
-        RemoteResult(String raw) throws JSONException {super(raw);}
+        final boolean complete;
+        RemoteResult(String raw,boolean complete) throws JSONException {super(raw);this.complete=complete;}
     }
     static boolean remoteResult(JSONObject result){return result instanceof RemoteResult;}
+    // 仅内网或经内层 TLS 认证的完整账号读取能恢复本机保存的私人栏目名称。
+    static boolean completeRead(JSONObject result){return !(result instanceof RemoteResult r)||r.complete;}
+    boolean offlineNames(){return !routesEnabled()&&canReadLocalList();}
+    String routeBinding(){return binding();}
 
     // 内网快照可能含私人报告。不能因为 25 秒选路缓存到期就恢复旧标题。
     boolean canReadLocalList(){
@@ -561,7 +567,7 @@ final class Hub {
         if("session".equals(path)&&"DELETE".equals(method)&&!Boolean.TRUE.equals(new JSONObject(text).opt("ok")))
             throw new Problem(0,"服务器未确认退出");
         if(!reply.remote)return new JSONObject(text);
-        RemoteResult result=new RemoteResult(text);
+        RemoteResult result=new RemoteResult(text,reply.personal&&RoutePolicy.accountRoute(path,method));
         // 普通远程阅读响应不能授予编辑权限。
         if(!reply.personal&&path.equals("sources"))result.remove("manage");
         return result;
@@ -594,13 +600,14 @@ final class Hub {
         boolean logout=path.equals("session")&&method.equals("DELETE");
         if(logout&&data!=null)throw new IOException();
         boolean personal=RoutePolicy.personal(path,method);
+        boolean accountRoute=RoutePolicy.accountRoute(path,method);
         if(checking&&(!path.equals("session")||!method.equals("GET")))throw new IOException();
         RoutePolicy savedRoutes=checking&&candidate.has("routes")?routes(candidate.getJSONObject("routes")):null;
         String iv=checking?candidate.getString("savedId"):binding();
         int last=RoutePolicy.LAN;
         if(checking){
             if(savedRoutes!=null)last=savedRoutes.backup.isEmpty()?RoutePolicy.DIRECT:RoutePolicy.BACKUP;
-        }else if(!iv.isEmpty()&&routesEnabled()&&(RoutePolicy.canSwitch(path,method)||personal))
+        }else if(!iv.isEmpty()&&routesEnabled()&&(RoutePolicy.canSwitch(path,method)||personal||accountRoute))
             last=prefs.getBoolean("routeBackup",false)?RoutePolicy.BACKUP:RoutePolicy.DIRECT;
         long handle=last==RoutePolicy.LAN?0:network();
         int first=last==RoutePolicy.LAN?RoutePolicy.LAN:recent.first(iv,handle,android.os.SystemClock.elapsedRealtime());
@@ -616,13 +623,18 @@ final class Hub {
             boolean remote=attempt.route!=RoutePolicy.LAN;
             HttpsURLConnection conn=null;
             try{
-                boolean signed=false,manage=false;
+                boolean signed=false,manage=false,accountRequest=false;
                 String endpoint=target,credential="";
                 if(remote){
-                    if(path.startsWith("items?")||path.equals("session")&&!checking)allowLocalList(session,false);
+                    if(path.startsWith("items?")||path.equals("sources")||path.equals("session")&&!checking)allowLocalList(session,false);
                     RoutePolicy policy=checking?savedRoutes:decryptRoutes(target,session,iv);
                     // 注销只撤销当前线路凭据所属设备。旧式 Bearer 线路不发送此类请求。
-                    manage=personal&&(logout?policy.signed:policy.manage);
+                    accountRequest=policy.accountRequest(path,method);
+                    manage=accountRequest||personal&&(logout?policy.signed:policy.manage);
+                    if(!accountRequest&&path.startsWith("items?")&&path.contains("&group="))
+                        throw new Problem(403,"请登录阅读账号后阅读此分组",true);
+                    if(!accountRequest&&path.startsWith("reports/"))
+                        throw new Problem(403,"当前设备没有完整阅读权限，请用阅读账号登录",true);
                     if(!manage&&!RoutePolicy.allowed(path,method))
                         throw new Problem(403,"此设备只可远程阅读，管理订阅请连接内网");
                     signed=policy.signed;
@@ -638,7 +650,9 @@ final class Hub {
                     if(!checking)checkSession(target,imported,session,iv);
                 }
                 if(manage){
-                    byte[] bytes=PublicLogin.manage(ctx,endpoint,imported,credential,path,method,data,attempt);
+                    // 仅在密文里使用 account/ 前缀。拒绝时不重试普通阅读接口。
+                    String inner=accountRequest?"account/"+path:path;
+                    byte[] bytes=PublicLogin.manage(ctx,endpoint,imported,credential,inner,method,data,attempt);
                     checkSession(target,imported,session,iv);
                     recent.remember(attempt.route,iv,handle,android.os.SystemClock.elapsedRealtime());
                     return new Reply(bytes,attempt.route,true);
@@ -662,7 +676,12 @@ final class Hub {
                 if(!checking&&switching)recent.remember(attempt.route,iv,handle,android.os.SystemClock.elapsedRealtime());
                 return new Reply(bytes,attempt.route,false);
             }catch(Exception failed){
-                if(remote)recent.invalidate(iv,handle);
+                if(!checking&&failed instanceof Problem p&&p.denied()&&
+                        (path.equals("sources")||path.startsWith("items?")))allowLocalList(session,false);
+                if(remote){
+                    recent.invalidate(iv,handle);
+                    if(failed instanceof Problem p&&!p.remote)throw new Problem(p.status,p.getMessage(),true);
+                }
                 throw failed;
             }finally{if(conn!=null)conn.disconnect();}
         });
