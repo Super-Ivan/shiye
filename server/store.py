@@ -1,4 +1,6 @@
 import os
+import re
+from contextvars import ContextVar
 import sqlite3
 import time
 from collections import Counter
@@ -7,6 +9,44 @@ from pathlib import Path
 from feeds import BRIDGE, DEFAULTS, digest
 
 DATA = Path(os.getenv('HUB_DATA', './data'))
+space = ContextVar('shiye_account',default='admin')
+
+
+def account_root():
+    root=os.getenv('HUB_ACCOUNTS_DIR')
+    if not root:
+        return None
+    folder=Path(root)
+    if (not folder.is_absolute() or not folder.is_dir() or folder.is_symlink()
+            or folder.resolve().is_relative_to(DATA.resolve())):
+        raise RuntimeError('invalid account storage')
+    return folder
+
+
+def member_name(value):
+    return (isinstance(value,str) and value!='admin' and
+            bool(re.fullmatch('[a-z][a-z0-9_]{2,23}',value)))
+
+
+def member_path(name):
+    root=account_root()
+    if root is None or not member_name(name):
+        raise ValueError()
+    path=root/(name+'.sqlite')
+    if path.is_symlink():
+        raise ValueError()
+    return path
+
+
+@contextmanager
+def use(name):
+    if name!='admin' and not member_name(name):
+        raise ValueError()
+    token=space.set(name)
+    try:
+        yield
+    finally:
+        space.reset(token)
 
 
 def now():
@@ -14,8 +54,13 @@ def now():
 
 
 @contextmanager
-def db(write=False):
-    con = sqlite3.connect(DATA / 'hub.sqlite', timeout=10)
+def db(write=False, *, creating=None):
+    # 只有初始化可新建成员文件。丢失或停用绝不能回落到家庭库。
+    name=space.get()
+    if creating is not None or name=='admin':
+        con=sqlite3.connect(creating if creating is not None else DATA/'hub.sqlite',timeout=10)
+    else:
+        con=sqlite3.connect(member_path(name).as_uri()+'?mode=rw',uri=True,timeout=10)
     con.row_factory = sqlite3.Row
     try:
         con.execute('pragma foreign_keys=on')
@@ -26,9 +71,10 @@ def db(write=False):
         con.close()
 
 
-def init():
-    DATA.mkdir(parents=True, exist_ok=True)
-    with db() as c:
+def init(*,creating=None):
+    if creating is None:
+        DATA.mkdir(parents=True, exist_ok=True)
+    with db(creating=creating) as c:
         c.executescript("""
         PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS sources(
@@ -83,7 +129,7 @@ def init():
           agent TEXT, nonce TEXT, accepted INTEGER NOT NULL, PRIMARY KEY(agent,nonce));
         """)
         # 默认源只在空库首次初始化，修改地址后不能在重启时被重新订阅。
-        if not c.execute('SELECT 1 FROM sources LIMIT 1').fetchone():
+        if creating is None and space.get()=='admin' and not c.execute('SELECT 1 FROM sources LIMIT 1').fetchone():
             c.executemany('INSERT INTO sources(name,url,category) VALUES(?,?,?)',DEFAULTS)
 
 

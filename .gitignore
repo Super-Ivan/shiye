@@ -52,6 +52,7 @@ tls/
 
 hub_public.crt
 browser/
+accounts/
 releases/
 
 /android/shiye.local.properties

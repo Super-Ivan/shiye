@@ -58,6 +58,10 @@ class Compose(unittest.TestCase):
         self.assertEqual(services['hub']['ports'][0]['host_ip'],'127.0.0.1')
         self.assertEqual(services['hub']['environment']['HUB_NETWORK'],'127.0.0.1/32')
         self.assertNotIn('ports',services['routes'])
+        self.assertEqual(services['hub']['environment']['HUB_ACCOUNTS_DIR'],'/accounts')
+        account,=[v for v in services['hub']['volumes'] if v['target']=='/accounts']
+        self.assertEqual(Path(account['source']).name,'accounts')
+        self.assertFalse(any(v['target']=='/accounts' for v in services['routes'].get('volumes',[])))
 
     def test_hermes_isolation(self):
         path='server/hermes.compose.yaml'
@@ -70,6 +74,9 @@ class Compose(unittest.TestCase):
             f.write_text('HERMES_BIND=10.47.0.20\nHERMES_NETWORK=10.47.0.0/24\nHERMES_PORT=27546\nLAN_AGENT_MODE=policy\n',encoding='ascii')
             configured=config(f,path)
         writer,edge=configured['writer'],configured['edge']
+        for service in (writer,edge):
+            self.assertNotIn('HUB_ACCOUNTS_DIR',service['environment'])
+            self.assertFalse(any(v['target']=='/accounts' for v in service['volumes']))
         self.assertEqual(writer['environment']['HERMES_ONLY'],'1')
         for service in (edge,writer):
             self.assertEqual(service['environment']['LAN_AGENT_MODE'],'policy')
@@ -94,7 +101,7 @@ class Compose(unittest.TestCase):
         self.assertEqual(hub['ports'][0]['host_ip'],'10.47.0.20')
         self.assertEqual(str(hub['ports'][0]['published']),'27443')
         self.assertEqual(hub['environment']['HUB_NETWORK'],'10.47.0.0/24')
-        self.assertEqual(hub['image'],'shiye/reader-hub:live-0.14.0')
+        self.assertEqual(hub['image'],'shiye/reader-hub:live-0.15.0')
         tls=next(v for v in hub['volumes'] if v['target']=='/tls')
         self.assertTrue(tls['read_only'])
         self.assertEqual(Path(tls['source']).name,'fixture-tls')

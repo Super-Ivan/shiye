@@ -15,9 +15,14 @@ PATH='/admin/remember'
 LIFETIME=90*86400
 SESSION=4*3600
 PREFIX='shiye-scrypt-v1$'
+MEMBER_PREFIX='shiye-scrypt-v2$'
 
 
 def credential():
+    if store.space.get()!='admin':
+        with store.db() as c:
+            row=c.execute('SELECT password FROM profile WHERE username=? AND enabled=1',(store.space.get(),)).fetchone()
+            return row[0] if row else ''
     p=store.DATA/'admin'
     return p.read_text(encoding='utf8').strip() if p.is_file() else ''
 
@@ -25,14 +30,14 @@ def credential():
 def check(secret,record):
     if not record or not isinstance(secret,str) or not 1<=len(secret)<=256:
         return False
-    if not record.startswith(PREFIX):
+    if not record.startswith((PREFIX,MEMBER_PREFIX)):
         return hmac.compare_digest(record.encode(),secret.encode())
     _,salt,expected=record.split('$')
-    return hmac.compare_digest(derive(secret,bytes.fromhex(salt)),bytes.fromhex(expected))
+    return hmac.compare_digest(derive(secret,bytes.fromhex(salt),record.startswith(MEMBER_PREFIX)),bytes.fromhex(expected))
 
 
-def derive(secret,salt):
-    return hashlib.scrypt(secret.encode(),salt=salt,n=32768,r=8,p=1,maxmem=64*1024*1024,dklen=32)
+def derive(secret,salt,member=False):
+    return hashlib.scrypt(secret.encode(),salt=salt,n=32768,r=8,p=3 if member else 1,maxmem=64*1024*1024,dklen=32)
 
 
 def atomic(path,content):
@@ -52,18 +57,32 @@ def atomic(path,content):
         tmp.unlink(missing_ok=True)
 
 
-def replace(secret):
-    if (not isinstance(secret,str) or not 6<=len(secret)<=256 or secret!=secret.strip()
+def password_record(secret,member=False):
+    low,high=(8,128) if member else (6,256)
+    if (not isinstance(secret,str) or not low<=len(secret)<=high or secret!=secret.strip()
             or re.search(r'[\x00-\x1f\x7f]',secret)):
         raise ValueError()
     salt=secrets.token_bytes(16)
-    atomic(store.DATA/'admin',PREFIX+salt.hex()+'$'+derive(secret,salt).hex()+'\n')
+    return (MEMBER_PREFIX if member else PREFIX)+salt.hex()+'$'+derive(secret,salt,member).hex()
+
+
+def replace(secret):
+    if store.space.get()=='admin':
+        atomic(store.DATA/'admin',password_record(secret)+'\n')
+    else:
+        record=password_record(secret,True)
+        with store.db(True) as c:
+            if not c.execute('UPDATE profile SET password=? WHERE username=? AND enabled=1',
+                             (record,store.space.get())).rowcount:
+                raise ValueError()
 
 
 def file():
     override=os.getenv('HUB_BROWSER_DIR')
     folder=Path(override) if override else store.DATA/'browsers'
-    folder.mkdir(mode=0o700,exist_ok=True)
+    if store.space.get()!='admin':
+        folder=folder/('member-'+store.space.get())
+    folder.mkdir(mode=0o700,exist_ok=True,parents=True)
     return folder/'sessions.json'
 
 

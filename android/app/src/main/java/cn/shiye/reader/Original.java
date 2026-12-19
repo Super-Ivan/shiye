@@ -11,7 +11,7 @@ import android.webkit.*;
 import android.widget.*;
 import java.net.URI;
 
-public class Original extends Activity {
+public class Original extends ReaderActivity {
     private WebView web;
     private TextView domain,error;
     private ProgressBar progress;
@@ -59,6 +59,7 @@ public class Original extends Activity {
     }
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
+        if(!bindSession(state))return;
         String url=state==null?null:state.getString("retryUrl");
         if(!valid(url))url=getIntent().getStringExtra("url");
         if(!valid(url)){finish();return;}

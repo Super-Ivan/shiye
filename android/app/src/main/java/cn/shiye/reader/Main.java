@@ -29,8 +29,18 @@ public class Main extends ReaderActivity {
     TextView historyLink;
     PublicArchive.Site site;
     AlertDialog readingSettings,sessionDialog;
+    private String activeSession;
+    private boolean changingSession,loginMode;
+    private EditText password;
     final SharedPreferences.OnSharedPreferenceChangeListener sessionListener=(prefs,key)->{
-        if("signedOut".equals(key)&&!isDestroyed()&&!isFinishing())checkSession();
+        if(isDestroyed()||isFinishing()||changingSession)return;
+        if("signedOut".equals(key)&&!hub.paired()){
+            activeSession=hub.generation();
+            if("pair".equals(page))pair();else checkSession();
+        }else if("iv".equals(key)&&!hub.generation().equals(activeSession)){
+            // 同一应用可有多个窗口。其他窗口换号后，旧页面及弹窗不能再操作新账户。
+            version++;finish();
+        }
     };
     void checkSession(){
         if(!hub.paired()&&!"pair".equals(page)){
@@ -52,6 +62,12 @@ public class Main extends ReaderActivity {
     ReadingPosition readingPosition;
 
     void begin(String name){
+        if(password!=null){password.setText("");password=null;}
+        if("pair".equals(page)){
+            if(sessionDialog!=null)sessionDialog.dismiss();
+            sessionDialog=null;
+            serverAddress=null;profileAction=pairMessage=null;importedCertificate="";
+        }
         if(pager!=null){pager.finish();pager.remember();pager=null;}
         if(readingPosition!=null){readingPosition.save();readingPosition=null;}
         opened=null;
@@ -70,16 +86,17 @@ public class Main extends ReaderActivity {
     interface Failed {void accept(Exception error);}
     void async(Job job,Done done,Failed fail){
         int v=version;
-        Hub.IO.execute(()->{
+        String session=hub.generation();
+        hub.execute(()->{
             try{
                 JSONObject result=job.run();
                 runOnUiThread(()->{
-                    if(v!=version||isDestroyed())return;
+                    if(v!=version||isDestroyed()||isFinishing()||!session.equals(hub.generation()))return;
                     try{done.accept(result);}catch(Exception e){fail.accept(e);}
                 });
             }catch(Exception ex){
                 runOnUiThread(()->{
-                    if(v!=version||isDestroyed())return;
+                    if(v!=version||isDestroyed()||isFinishing()||!session.equals(hub.generation()))return;
                     if(!hub.paired()&&!page.equals("pair")){pair();toast(Hub.message(ex));}
                     else fail.accept(ex);
                 });
@@ -90,8 +107,11 @@ public class Main extends ReaderActivity {
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
         hub=new Hub(this);
+        activeSession=hub.generation();
         hub.prefs.registerOnSharedPreferenceChangeListener(sessionListener);
-        if(state!=null){
+        if(state!=null&&!hub.sessionTag().equals(state.getString("sessionTag"))){
+            if(hub.paired())home();else pair();
+        }else if(state!=null){
             tab=state.getInt("tab");section=state.getInt("section");
             groupView=state.getBoolean("groupView",false);sourceFilter=state.getString("sourceFilter","");
             source=state.getInt("source");sourceName=state.getString("name","");
@@ -99,7 +119,7 @@ public class Main extends ReaderActivity {
             searching=state.getBoolean("searching");query=state.getString("q","");
             selected=state.getString("item","");
             if(!hub.paired()||state.getBoolean("pairing")){
-                pair();
+                pair(state.getBoolean("loginMode"));
                 if(state.containsKey("pairOrigin"))
                     setProfile(state.getString("pairOrigin",""),state.getString("pairCertificate",""));
             }else if(state.getBoolean("connections"))connections();
@@ -108,6 +128,9 @@ public class Main extends ReaderActivity {
     }
     @Override protected void onSaveInstanceState(Bundle s){
         super.onSaveInstanceState(s);
+        if(!activeSession.equals(hub.generation()))return;
+        s.putString("sessionTag",hub.sessionTag());
+        s.putBoolean("loginMode",loginMode);
         s.putBoolean("groupView",groupView);s.putString("sourceFilter",sourceFilter);
         s.putInt("tab",tab);s.putInt("section",section);s.putInt("source",source);s.putString("name",sourceName);
         if(site!=null)s.putString("archiveHome",site.home);
@@ -132,12 +155,13 @@ public class Main extends ReaderActivity {
                 lastRouteCheck>0&&now-lastRouteCheck<60000)return;
         lastRouteCheck=now;
         Hub current=hub;
-        Hub.IO.execute(()->{
+        String session=current.generation();
+        current.execute(()->{
             try{
                 String before=current.prefs.getString("routeIv","");
                 current.syncRoutes();
                 if(!before.equals(current.prefs.getString("routeIv","")))
-                    runOnUiThread(()->{if(!isDestroyed()&&"connections".equals(page)&&current.paired())connections();});
+                    runOnUiThread(()->{if(!isDestroyed()&&"connections".equals(page)&&session.equals(current.generation()))connections();});
             }catch(Exception ignored){/* 外出时保留在家取得的配置。 */}
         });
     }
@@ -153,6 +177,7 @@ public class Main extends ReaderActivity {
         super.onPause();
     }
     @Override protected void onDestroy(){
+        if(password!=null)password.setText("");
         hub.prefs.unregisterOnSharedPreferenceChangeListener(sessionListener);
         super.onDestroy();
     }
@@ -186,7 +211,7 @@ public class Main extends ReaderActivity {
         reset();tab=0;
         if(!hub.paired()){pair();return;}
         if(XPage.RETURN.equals(i.getAction()))tab=Math.max(0,Math.min(2,XPage.returnTab(i)));
-        String key=i.getStringExtra("item");
+        String key=Shelf.clickedItem(hub,i);
         if(key!=null&&key.matches("[a-f0-9]{32}")) detail(key);else home();
     }
     void reset(){
@@ -216,7 +241,7 @@ public class Main extends ReaderActivity {
     }
     void setProfile(String address,String certificate){
         importedCertificate=certificate;
-        serverAddress.setEnabled(certificate.isEmpty());
+        serverAddress.setEnabled(certificate.isEmpty()&&!(loginMode&&hub.paired()));
         serverAddress.setText(address);
         profileAction.setText(certificate.isEmpty()?"导入服务器配置":"移除已导入的配置");
         pairMessage.setText("");
@@ -251,54 +276,85 @@ public class Main extends ReaderActivity {
                 .setPositiveButton("核对一致，导入",(d,i)->setProfile(destination,cert)).show();
         },e->pairMessage.setText(Hub.message(e)));
     }
-    void pair(){
+    void pair(){pair(false);}
+    void pair(boolean login){
         boolean replacing=hub.paired();
+        boolean switching=login&&replacing;
+        loginMode=login;
         sections=null;section=0;
         if(readingSettings!=null)readingSettings.dismiss();
         if(sessionDialog!=null)sessionDialog.dismiss();
         sessionDialog=readingSettings=null;
-        list=null;cards=null;sourceStatus=null;offline=false;lastCheck=0;
+        list=null;cards=null;sourceStatus=null;offline=false;lastCheck=0;checkingCache=false;
+        sourceName=cursor=cacheKey="";note=historyLink=typography=readButton=null;
+        sourceScroll=null;detailStar=null;
         begin("pair");reset();tab=0;sourceFilter="";sourceLabels.clear();groupView=false;
-        if(replacing)header("更换服务器或重新配对",true);
+        if(replacing)header(switching?"切换账号":"更换服务器或重新配对",true);
         ScrollView scroll=new ScrollView(this);screen.addView(scroll);
         LinearLayout panel=box(false);pad(panel,28,30);scroll.addView(panel);
         gap(panel,10);
         ImageView logo=new ImageView(this);logo.setImageResource(R.drawable.mark);add(panel,logo,dp(66),dp(66),0);
         gap(panel,24);
         panel.addView(text("拾页",36,INK,true));gap(panel,10);
-        TextView intro=text(replacing?"新配对成功后才切换。返回或输入错误，不影响原来的连接。":"把每天想读的内容，收在一起。",17,MUTED,false);
+        TextView intro=text(switching?"在家庭网络输入另一账号和密码。验证成功后才会切换，返回或输错密码会保留当前账号。":
+                replacing?"新配对成功后才切换。返回或输入错误，不影响原来的连接。":"把每天想读的内容，收在一起。",17,MUTED,false);
         panel.addView(intro);gap(panel,24);
         panel.addView(text("连接服务器",20,INK,true));gap(panel,8);
         EditText address=serverAddress=edit("域名或 IP，可带端口");
         address.setSaveEnabled(false);
         address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
         address.setText(hub.server());panel.addView(address);gap(panel,10);
-        panel.addView(text(replacing?"同一台 Hub 切换公网域名，请返回选择「切换线路」，无需新码。换服务器请填新地址，再输入新码。":(Hub.DEFAULT.startsWith("https://127.0.0.1")?
+        if(!switching)panel.addView(action(login?"使用配对码":"使用账号密码登录",()->{
+            String target=address.getText().toString(),cert=importedCertificate;
+            pair(!login);
+            if(!replacing)setProfile(target,cert);
+        }));
+        panel.addView(text(login?"请使用管理员提供的账号。管理员可使用 admin 和管理密码。本机不保存密码。":
+            replacing?"同一台 Hub 切换公网域名，请返回选择「切换线路」，无需新码。换服务器请填新地址，再输入新码。":(Hub.DEFAULT.startsWith("https://127.0.0.1")?
             "通用版请先填写家庭服务器地址或导入配置。":"家庭版已预填服务器地址。")+
             "在家庭网络打开管理页，登录后选择「配对手机」。配对码 10 分钟内有效。",15,MUTED,false));
         gap(panel,20);
-        EditText code=edit("8 位配对码");code.setInputType(InputType.TYPE_CLASS_NUMBER);
-        code.setFilters(new InputFilter[]{new InputFilter.LengthFilter(8)});code.setLetterSpacing(.18f);
-        code.setTextSize(23);code.setSaveEnabled(false);panel.addView(code);
+        EditText username=edit("账号"),code=edit(login?"密码":"8 位配对码");
+        if(login){
+            username.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            username.setSaveEnabled(false);username.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+            panel.addView(username);
+            password=code;
+            code.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        }else{
+            code.setInputType(InputType.TYPE_CLASS_NUMBER);
+            code.setFilters(new InputFilter[]{new InputFilter.LengthFilter(8)});code.setLetterSpacing(.18f);
+            code.setTextSize(23);
+        }
+        code.setSaveEnabled(false);code.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);panel.addView(code);
         TextView result=pairMessage=text("",14,RED,false);panel.addView(result);gap(panel,12);
-        TextView connect=primary("连接并开始阅读",()->{});
+        String title=switching?"登录并切换":login?"登录并开始阅读":"连接并开始阅读";
+        TextView connect=primary(title,()->{});
         connect.setOnClickListener(v->{
-            String s=code.getText().toString();
-            if(s.length()!=8){result.setText("请输入完整的 8 位配对码");return;}
+            String user=username.getText().toString().trim();
+            if(login&&(user.isEmpty()||code.length()==0)){result.setText("请输入账号和密码");return;}
+            if(!login&&code.length()!=8){result.setText("请输入完整的 8 位配对码");return;}
             String previous=hub.generation(),target=address.getText().toString(),certificate=importedCertificate;
+            int current=version;
             Runnable submit=()->{
+                if(current!=version||!previous.equals(hub.generation()))return;
+                String s=code.getText().toString();
+                if(login)code.setText("");
                 connect.setEnabled(false);result.setText("");connect.setText("正在连接…");
                 profileAction.setEnabled(false);address.setEnabled(false);
-                async(()->hub.preparePair(Hub.enteredOrigin(target),s,certificate,previous),r->{
-                hub.finishPair(r);
-                hideKeys(code);lastRouteCheck=0;learnRoutes();home();Shelf.refresh(this);
-            },err->{connect.setEnabled(true);profileAction.setEnabled(true);address.setEnabled(certificate.isEmpty());
-                connect.setText("连接并开始阅读");result.setText(Hub.message(err));});
+                async(()->login?hub.prepareLogin(Hub.enteredOrigin(target),user,s,certificate,previous):
+                        hub.preparePair(Hub.enteredOrigin(target),s,certificate,previous),r->{
+                    changingSession=true;
+                    try{hub.finishPair(r);activeSession=hub.generation();}
+                    finally{changingSession=false;}
+                    hideKeys(code);lastRouteCheck=0;learnRoutes();home();Shelf.refresh(this);
+                },err->{connect.setEnabled(true);profileAction.setEnabled(true);address.setEnabled(!switching&&certificate.isEmpty());
+                    connect.setText(title);result.setText(Hub.message(err));});
             };
             if(!replacing)submit.run();
-            else new AlertDialog.Builder(this).setTitle("确认重新配对？")
-                .setMessage("成功后清除本机旧缓存、正文位置和连接设置。原 Hub 保留已读和收藏，旧设备授权请在管理页核对后撤销。")
-                .setNegativeButton("取消",null).setPositiveButton("确认配对",(d,i)->submit.run()).show();
+            else sessionDialog=new AlertDialog.Builder(this).setTitle(login?"切换到 "+user+"？":"确认重新配对？")
+                .setMessage("成功后清除本机旧缓存、正文位置和连接设置，桌面组件将显示新账号内容。原账号保留已读和收藏，请在原管理页撤销旧设备授权。X 登录需单独清除。")
+                .setNegativeButton("取消",null).setPositiveButton(login?"确认切换":"确认配对",(d,i)->submit.run()).show();
         });
         panel.addView(connect);
         profileAction=action("导入服务器配置",()->{
@@ -309,12 +365,12 @@ public class Main extends ReaderActivity {
             }catch(ActivityNotFoundException e){toast("未找到系统文件选择器");}
         });
         setProfile(hub.server(),replacing?hub.prefs.getString("certificate",""):"");
-        panel.addView(profileAction);
+        if(!switching)panel.addView(profileAction);
         ConnectionPage.webLink(this,panel);
         if(XPage.config(this).getInt("xMode",0)!=3)
             panel.addView(action("直接浏览 X 推荐 · 无需配对",()->XPage.open(this)));
         panel.addView(action("X 打开方式",()->XPage.settings(this)));
-        panel.addView(text("自签名服务器请向管理员取得连接配置和证书指纹。远程阅读地址不能用于配对。",13,MUTED,false));
+        panel.addView(text("自签名服务器请向管理员取得连接配置和证书指纹。远程阅读地址不能用于登录或配对。",13,MUTED,false));
         panel.addView(action("帮助与关于",()->ReaderHelp.show(this)));
     }
     void hideKeys(View v){getSystemService(InputMethodManager.class).hideSoftInputFromWindow(v.getWindowToken(),0);}
@@ -626,7 +682,7 @@ public class Main extends ReaderActivity {
         for(JSONObject row:items)visible.add(row.optString("id"));
         if(opened!=null)visible.add(opened.optString("id"));
         checkingCache=true;
-        Hub.IO.execute(()->{
+        hub.execute(()->{
             try{
                 JSONObject states=LocalCache.verify(hub,session,visible);
                 runOnUiThread(()->{
@@ -638,6 +694,7 @@ public class Main extends ReaderActivity {
                 // 兼容不支持批量核对的旧服务。无权访问时由 Hub 清除本机令牌。
             }finally{
                 runOnUiThread(()->{
+                    if(!session.equals(hub.generation()))return;
                     checkingCache=false;
                     if(!isDestroyed())checkSession();
                 });
@@ -676,7 +733,7 @@ public class Main extends ReaderActivity {
     }
     void change(JSONObject x,String key,boolean value){
         String id=x.optString("id"),session=hub.generation();
-        Hub.IO.execute(()->{
+        hub.execute(()->{
             if(session.isEmpty()||!session.equals(hub.generation()))return;
             try{
                 JSONObject response=hub.call("items/"+id+"/state","PATCH",new JSONObject().put(key,value));

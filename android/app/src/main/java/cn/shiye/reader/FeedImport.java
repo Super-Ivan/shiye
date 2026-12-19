@@ -14,7 +14,6 @@ import org.json.*;
 /** 只有在预览页按下确认后才把选中的地址交给 Hub。 */
 public final class FeedImport extends ReaderActivity {
     static final int PICK=117;
-    Hub hub;
     String session,text="",override="";
     RssBatch batch;
     final List<String> labels=new ArrayList<>();
@@ -27,7 +26,8 @@ public final class FeedImport extends ReaderActivity {
     boolean importing,previewing,busy;
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
-        hub=new Hub(this);session=hub.generation();
+        if(!bindSession(state))return;
+        session=hub.generation();
         if(session.isEmpty()){finish();return;}
         input();
     }
@@ -97,7 +97,7 @@ public final class FeedImport extends ReaderActivity {
         if(progress!=null)screen.removeView(progress);
         progress=text("正在核对已有订阅…",14,GREEN,true);progress.setGravity(Gravity.CENTER);pad(progress,4,10);
         screen.addView(progress,1);
-        Hub.IO.execute(()->{
+        hub.execute(()->{
             try{
                 String raw=text;
                 if(file!=null)try(InputStream in=getContentResolver().openInputStream(file)){
@@ -204,7 +204,7 @@ public final class FeedImport extends ReaderActivity {
         body.addView(text("Hub 正在逐条读取。停止后保留已经添加的来源。",14,MUTED,false));
         footer(action("停止后续导入",this::cancelBatch));
         setResult(RESULT_OK);
-        Hub.IO.execute(()->{
+        hub.execute(()->{
             int index=0;
             try{
                 for(RssBatch.Entry row:batch.rows){

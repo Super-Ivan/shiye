@@ -3,7 +3,6 @@ package cn.shiye.reader;
 import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;
 import android.content.*;
-import android.net.Uri;
 import android.os.Build;
 import android.widget.RemoteViews;
 import java.text.Collator;
@@ -30,7 +29,7 @@ final class ShelfPicker {
         groups.add(0,"latest");groups.add(0,"picks");
         return groups;
     }
-    static RemoteViews row(Hub h,int id,String key,JSONObject names){
+    static RemoteViews row(Hub h,int id,String key,JSONObject names,String session){
         RemoteViews item=new RemoteViews(h.ctx.getPackageName(),R.layout.shelf_choice);
         boolean checked=key.equals(h.prefs.getString("mode."+id,"picks"));
         String label=Shelf.group(key)?names.optString(key):Shelf.label(key,new JSONObject());
@@ -39,7 +38,7 @@ final class ShelfPicker {
         item.setTextColor(R.id.choice_name,checked?0xff006855:0xff172f3b);
         item.setTextViewText(R.id.choice_state,checked?"✓":"");
         item.setContentDescription(R.id.choice_row,(checked?"当前已选，":"")+label);
-        item.setOnClickFillInIntent(R.id.choice_row,new Intent().putExtra("key",key));
+        item.setOnClickFillInIntent(R.id.choice_row,new Intent().putExtra("key",key).putExtra("rowSession",session));
         return item;
     }
     static void show(Hub h,int id){
@@ -50,16 +49,18 @@ final class ShelfPicker {
             panel.setOnClickPendingIntent(R.id.cancel_choice,Shelf.control(c,CLOSE,id));
             int flags=PendingIntent.FLAG_UPDATE_CURRENT;
             if(Build.VERSION.SDK_INT>=31)flags|=PendingIntent.FLAG_MUTABLE;
-            Intent pick=new Intent(c,Shelf.class).setAction(CHOOSE).putExtra("widget",id);
+            Intent pick=new Intent(c,Shelf.class).setAction(CHOOSE).putExtra("widget",id)
+                .setData(Shelf.widgetUri(c,"pick",Integer.toString(id)));
             panel.setPendingIntentTemplate(R.id.choices,PendingIntent.getBroadcast(c,id,pick,flags));
             if(Build.VERSION.SDK_INT>=31){
+                String session=h.sessionTag();
                 JSONObject names=h.cached("groupNames");
                 RemoteViews.RemoteCollectionItems.Builder items=new RemoteViews.RemoteCollectionItems.Builder().setViewTypeCount(1);
                 int i=0;
-                for(String key:keys(names))items.addItem(i++,row(h,id,key,names));
+                for(String key:keys(names))items.addItem(i++,row(h,id,key,names,session));
                 panel.setRemoteAdapter(R.id.choices,items.build());
             }else panel.setRemoteAdapter(R.id.choices,new Intent(c,BriefService.class)
-                .setData(Uri.parse("shiye://picker/"+id)));
+                .setData(Shelf.widgetUri(c,"picker",Integer.toString(id))));
             AppWidgetManager mgr=AppWidgetManager.getInstance(c);
             mgr.updateAppWidget(id,panel);
             if(Build.VERSION.SDK_INT<31)mgr.notifyAppWidgetViewDataChanged(id,R.id.choices);

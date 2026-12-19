@@ -30,8 +30,22 @@ public class Shelf extends AppWidgetProvider {
     }
 
     static PendingIntent control(Context c,String action,int id){
-        Intent i=new Intent(c,Shelf.class).setAction(action).putExtra("widget",id);
+        Intent i=new Intent(c,Shelf.class).setAction(action).putExtra("widget",id)
+            .setData(widgetUri(c,"control",Integer.toString(id)));
         return PendingIntent.getBroadcast(c,id,i,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+    // 模板与每一行都绑定本次配对，旧桌面进程拿着缓存行或旧模板均不能打开新账号内容。
+    static android.net.Uri widgetUri(Context c,String type,String path){
+        return android.net.Uri.parse("shiye://"+type+"/"+path).buildUpon()
+            .appendQueryParameter("session",new Hub(c).sessionTag()).build();
+    }
+    static boolean current(Hub h,Intent i){
+        android.net.Uri uri=i.getData();
+        return uri!=null&&uri.isHierarchical()&&h.sessionTag().equals(uri.getQueryParameter("session"));
+    }
+    static String clickedItem(Hub h,Intent i){
+        return h.paired()&&current(h,i)&&h.sessionTag().equals(i.getStringExtra("rowSession"))?
+            i.getStringExtra("item"):null;
     }
     static PendingIntent open(Context c,String item,int id){
         Intent i=new Intent(c,Main.class).putExtra("item",item)
@@ -40,6 +54,7 @@ public class Shelf extends AppWidgetProvider {
     }
 
     static synchronized void draw(Hub h,int id,String mode,boolean failed,boolean pending){
+        String session=h.sessionTag();
         if(ShelfPicker.showing(h,id))return;
         if(!mode.equals(h.prefs.getString("mode."+id,"picks")))return;
         boolean paired=h.paired();
@@ -50,7 +65,7 @@ public class Shelf extends AppWidgetProvider {
         }
         failed=failed||!h.prefs.getString("failed."+mode,"").isEmpty();
         AppWidgetManager mgr=AppWidgetManager.getInstance(h.ctx);
-        RemoteViews view=views(h.ctx,id,mode,paired,data,failed,pending);
+        RemoteViews view=views(h.ctx,id,mode,paired,data,failed,pending,session);
         if(switched.contains(id)){
             resetPosition(view,data);
             if(!pending)switched.remove(id);
@@ -62,7 +77,7 @@ public class Shelf extends AppWidgetProvider {
         JSONArray rows=data.optJSONArray("items");
         if(rows!=null&&rows.length()>0)view.setScrollPosition(R.id.briefs,0);
     }
-    static RemoteViews brief(Context c,JSONObject item){
+    static RemoteViews brief(Context c,JSONObject item,String session){
         RemoteViews row=new RemoteViews(c.getPackageName(),R.layout.brief);
         String name=item.optString("source_name");
         android.text.SpannableString meta=new android.text.SpannableString(name+"   "+Main.stamp(item.optLong("published")));
@@ -72,10 +87,13 @@ public class Shelf extends AppWidgetProvider {
                 android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         row.setTextViewText(R.id.brief_meta,meta);
         row.setTextViewText(R.id.brief_title,item.optString("title"));
-        row.setOnClickFillInIntent(R.id.brief,new Intent().putExtra("item",item.optString("id")));
+        row.setOnClickFillInIntent(R.id.brief,new Intent().putExtra("item",item.optString("id")).putExtra("rowSession",session));
         return row;
     }
     static RemoteViews views(Context c,int id,String mode,boolean paired,JSONObject data,boolean failed,boolean pending){
+        return views(c,id,mode,paired,data,failed,pending,new Hub(c).sessionTag());
+    }
+    private static RemoteViews views(Context c,int id,String mode,boolean paired,JSONObject data,boolean failed,boolean pending,String session){
         long time=data.optLong("updated")*1000L;
         String stamp=time>0?new SimpleDateFormat("MM/dd HH:mm",Locale.CHINA).format(new Date(time)):"";
         RemoteViews v=new RemoteViews(c.getPackageName(),R.layout.shelf);
@@ -99,7 +117,7 @@ public class Shelf extends AppWidgetProvider {
         for(int n=0;list!=null&&n<Math.min(LIMIT,list.length());n++){
             JSONObject item=list.optJSONObject(n);
             if(item==null)continue;
-            children.add(brief(c,item));
+            children.add(brief(c,item,session));
         }
         boolean empty=children.isEmpty();
         v.setViewVisibility(R.id.briefs,empty?View.GONE:View.VISIBLE);
@@ -110,6 +128,7 @@ public class Shelf extends AppWidgetProvider {
         v.setOnClickPendingIntent(R.id.empty_shelf,paired&&group(mode)&&!failed?picker(c,id):open(c,"",id*10));
         // 集合点击需要填入每一行的 ID。固定目标 Activity 和动作，避免与标题入口共用 Intent。
         Intent target=new Intent(c,Main.class).setAction("cn.shiye.reader.BRIEF")
+                .setData(widgetUri(c,"open",Integer.toString(id)))
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
         int flags=PendingIntent.FLAG_UPDATE_CURRENT;
         if(android.os.Build.VERSION.SDK_INT>=31)flags|=PendingIntent.FLAG_MUTABLE;
@@ -120,7 +139,7 @@ public class Shelf extends AppWidgetProvider {
             for(int i=0;i<children.size();i++)builder.addItem(i,children.get(i));
             v.setRemoteAdapter(R.id.briefs,builder.build());
         }else v.setRemoteAdapter(R.id.briefs,new Intent(c,BriefService.class)
-                .setData(android.net.Uri.parse("shiye://briefs/"+id+"/"+mode)));
+                .setData(widgetUri(c,"briefs",id+"/"+mode)));
         return v;
     }
 
@@ -262,14 +281,14 @@ public class Shelf extends AppWidgetProvider {
     }
     private static JSONObject request(Hub h,String mode,String session) throws Exception {
         String query=group(mode)?"group&group_id="+mode.substring(2):mode;
-        JSONObject result=h.get("widget/highlights?mode="+query+"&limit="+LIMIT);
+        JSONObject result=h.call("widget/highlights?mode="+query+"&limit="+LIMIT,"GET",null,session);
         JSONArray rows=result.getJSONArray("items");
         if(group(mode)&&(!mode.substring(2).equals(result.optString("group_id"))||
             !result.has("group_name")||result.optString("group_name").isEmpty()&&rows.length()!=0))
             throw new JSONException("group");
         if(!group(mode)&&!result.has("limit")&&rows.length()==5&&session.equals(h.generation())){
             try{
-                expand(result,h.call("items?filter=following&limit="+LIMIT,"GET",null).getJSONArray("items"));
+                expand(result,h.call("items?filter=following&limit="+LIMIT,"GET",null,session).getJSONArray("items"));
             }catch(Exception unavailable){
                 if(!h.paired()||!session.equals(h.generation()))throw unavailable;
             }
@@ -277,9 +296,8 @@ public class Shelf extends AppWidgetProvider {
         return result;
     }
     // 网络成功但快照在途中被停订或换组作废时重取一次，绝不把旧内容写回。
-    private static boolean fetch(Hub h,String mode,boolean active){
-        String session=h.generation();
-        if(session.isEmpty())return false;
+    private static boolean fetch(Hub h,String mode,boolean active,String session){
+        if(session.isEmpty()||!session.equals(h.generation()))return false;
         for(int attempt=0;attempt<2;attempt++){
             long started=epoch;
             boolean onScreen=visible;
@@ -312,10 +330,12 @@ public class Shelf extends AppWidgetProvider {
     }
     static boolean load(Context c,int[] ids){
         Hub h=new Hub(c);
+        String session=h.generation();
         Map<String,Boolean> saved=new HashMap<>();
         for(int id:ids){
             String mode=h.prefs.getString("mode."+id,"picks");
-            if(!saved.containsKey(mode))saved.put(mode,fetch(h,mode,true));
+            if(!saved.containsKey(mode))saved.put(mode,fetch(h,mode,true,session));
+            if(!session.equals(h.generation()))return false;
             draw(h,id,mode,!saved.get(mode),false);
         }
         return h.paired()&&!saved.containsValue(false);
@@ -344,19 +364,20 @@ public class Shelf extends AppWidgetProvider {
                 if(needed&&!load(h.ctx,ids))return;
                 if(!visible||!session.equals(h.generation()))return;
                 if(!h.prefs.contains("groupNames")||now-h.prefs.getLong("lastGroupCheck",0)>1800000){
-                    try{h.get("sources");}catch(Exception unavailable){return;}
+                    try{h.call("sources","GET",null,session);}catch(Exception unavailable){return;}
                 }
                 int budget=8;
                 for(String mode:ShelfPicker.keys(h.cached("groupNames"))){
                     if(!visible||!session.equals(h.generation())||budget<=0)break;
                     if(bound.contains(mode)||now-h.prefs.getLong("shelf."+mode+".at",0)<1800000)continue;
                     budget--;
-                    if(!fetch(h,mode,false))break;
+                    if(!fetch(h,mode,false,session))break;
                 }
             }finally{warming.set(false);}
         });
     }
     static void redrawAfterPair(Hub h){
+        switched.clear();
         int[] ids=AppWidgetManager.getInstance(h.ctx).getAppWidgetIds(new ComponentName(h.ctx,Shelf.class));
         for(int id:ids)draw(h,id,"picks",false,true);
     }
@@ -389,18 +410,21 @@ public class Shelf extends AppWidgetProvider {
     }
     @Override public void onReceive(Context c,Intent intent){
         String a=intent.getAction();
+        if((ShelfPicker.OPEN.equals(a)||ShelfPicker.CLOSE.equals(a)||ShelfPicker.CHOOSE.equals(a)||
+                CHANGE.equals(a)||RELOAD.equals(a))&&!current(new Hub(c),intent))return;
         if(ShelfPicker.OPEN.equals(a)||ShelfPicker.CLOSE.equals(a)||ShelfPicker.CHOOSE.equals(a)){
             int id=intent.getIntExtra("widget",-1);
             Hub h=new Hub(c);
             if(id<=0||!ShelfPicker.bound(h,id))return;
             if(ShelfPicker.OPEN.equals(a)&&h.paired()){
+                String session=h.generation();
                 h.prefs.edit().putLong("picker."+id,System.currentTimeMillis()).apply();
                 ShelfPicker.show(h,id);
                 PendingResult p=goAsync();
                 work.execute(()->{
                     try{
                         String before=h.prefs.getString("groupNames","");
-                        h.get("sources");
+                        h.call("sources","GET",null,session);
                         if(!before.equals(h.prefs.getString("groupNames","")))ShelfPicker.show(h,id);
                     }catch(Exception ignored){/* 离线保留上次可用分组。 */}
                     finally{p.finish();}
@@ -409,7 +433,7 @@ public class Shelf extends AppWidgetProvider {
             }
             String selected=intent.getStringExtra("key");
             String mode=h.prefs.getString("mode."+id,"picks");
-            boolean change=ShelfPicker.CHOOSE.equals(a)&&h.paired()&&selected!=null&&
+            boolean change=ShelfPicker.CHOOSE.equals(a)&&h.paired()&&h.sessionTag().equals(intent.getStringExtra("rowSession"))&&selected!=null&&
                 ("picks".equals(selected)||"latest".equals(selected)||h.cached("groupNames").has(selected));
             if(change){mode=selected;switched.add(id);}
             h.prefs.edit().remove("picker."+id).putString("mode."+id,mode).apply();

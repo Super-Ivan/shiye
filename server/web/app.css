@@ -2,6 +2,8 @@
 body{margin:0;background:#f6f8f4;color:#192f34;font:16px/1.65 system-ui,sans-serif}
 header,.top,#search{display:flex;align-items:center;gap:12px}
 header{border-bottom:1px solid #d9e4dd;background:white;padding:15px max(5%,(100% - 880px)/2)}
+#identity{overflow-wrap:anywhere;letter-spacing:0}
+header strong,#exit{flex-shrink:0}
 strong{font-size:21px}span{display:inline-block;background:#006855;color:white;padding:2px 9px;border-radius:10px;font: bold 21px/1.55 serif}
 main{width:min(90%,880px);margin:32px auto}
 #login,dialog{border:1px solid #d9e4dd;border-radius:18px;background:white;color:inherit;padding:clamp(20px,5vw,44px);box-shadow:0 16px 52px #2147340c}
@@ -16,7 +18,11 @@ button,summary{cursor:pointer;color:#006855;font-weight:600}button:hover{backgro
 #login .keep[hidden]{display:none}
 #login #remember{width:19px;height:19px;accent-color:#006855;margin:0;padding:0}
 #login .keep+small{display:block;font-weight:400;letter-spacing:0;margin-bottom:10px}
-#changePassword input{display:block;width:100%;margin:4px 0 12px}
+#changePassword input,#memberForm input{display:block;width:100%;margin:4px 0 12px}
+#memberForm small{display:block;margin:-6px 0 12px;font-weight:400;letter-spacing:0}
+#memberForm input:read-only{background:#f6f8f4}
+#memberList section{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+#memberMessage[role=alert]{color:#a33}
 #security p{margin:12px 0}
 #securityNote{color:#a33}
 #revokeBrowsers{margin-top:12px}

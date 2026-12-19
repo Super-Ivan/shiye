@@ -13,7 +13,7 @@ final class ConnectionPage {
     private static final String[] LABELS={"家庭内网","IPv6 直连","Cloudflare 备用"};
     private final Main m;
     private final Hub hub;
-    private TextView status,address,device,mode,description;
+    private TextView status,address,device,mode,description,account;
     private final ArrayList<View> controls=new ArrayList<>();
 
     static void show(Main main){new ConnectionPage(main).render();}
@@ -58,7 +58,9 @@ final class ConnectionPage {
         device=m.text(id.isEmpty()?"已配对":"设备编号  "+id,13,Main.MUTED,false);
         address=m.text(hub.server(),15,Main.INK,false);
         m.gap(info,5);info.addView(status);m.gap(info,7);info.addView(address);m.gap(info,5);
-        info.addView(device);m.gap(info,6);
+        account=m.text("",16,Main.INK,true);
+        info.addView(account);m.gap(info,5);info.addView(device);m.gap(info,6);
+        row(info,"切换账号",()->m.pair(true));
         LinearLayout routes=card(body);
         mode=row(routes,"切换线路",this::choose);
         description=m.text("",14,Main.MUTED,false);
@@ -86,6 +88,7 @@ final class ConnectionPage {
         test(hub.preference(),false);
     }
     private void update(){
+        account.setText("当前账号  "+(hub.account().isEmpty()?"旧配对，待服务器确认":hub.account()));
         int value=hub.preference();
         mode.setText("切换线路   ·   "+(value==Hub.AUTO?"自动选择":LABELS[value]));
         description.setText(value==Hub.AUTO?(hub.routesEnabled()?"家庭内网优先，其次 IPv6，最后使用备用域名。":"当前仅连接家庭内网。"):
@@ -97,7 +100,7 @@ final class ConnectionPage {
             String[] labels=new String[urls.length()+1];
             labels[0]="自动选择（推荐）";
             for(int i=0;i<urls.length();i++)labels[i+1]=LABELS[i]+"\n"+urls.getString(i);
-            new AlertDialog.Builder(m).setTitle("切换线路")
+            m.sessionDialog=new AlertDialog.Builder(m).setTitle("切换线路")
                     .setSingleChoiceItems(labels,hub.preference()+1,(dialog,which)->{
                         dialog.dismiss();
                         if(which==0&&hub.routesDisabled())sync();

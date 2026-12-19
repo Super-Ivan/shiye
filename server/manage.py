@@ -53,6 +53,16 @@ if __name__ == '__main__':
     elif task=='backup':
         path=Path('/backups') / f'hub-{now()}.sqlite'
         print(snapshot(path))
+    elif task=='backup-all':
+        import snapshots
+        print(snapshots.household())
+    elif task=='prepare-all':
+        import snapshots,re
+        if len(sys.argv)!=3 or not re.fullmatch('household-[0-9]+',sys.argv[2]):
+            raise SystemExit('prepare-all household-<timestamp>')
+        target=snapshots.BACKUPS/('staged-'+sys.argv[2])
+        count=snapshots.prepare(snapshots.BACKUPS/sys.argv[2],target)
+        print('已恢复到独立目录',target.name,'库数',count,'未切换服务')
     else:
-        raise SystemExit('pair | init-admin | reset-admin | show-initial | revoke-all | backup')
+        raise SystemExit('pair | init-admin | reset-admin | show-initial | revoke-all | backup | backup-all | prepare-all')
 

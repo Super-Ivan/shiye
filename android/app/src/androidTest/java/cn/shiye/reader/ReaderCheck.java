@@ -67,7 +67,7 @@ public final class ReaderCheck extends Instrumentation {
             pageHint();
         }
         @Override void async(Job job,Done done,Failed fail){
-            if("connections".equals(page)){super.async(job,done,fail);return;}
+            if("connections".equals(page)||"pair".equals(page)){super.async(job,done,fail);return;}
             if(!"detail".equals(page))throw new AssertionError("unexpected request");
             try{done.accept(items.get(34));}catch(Exception e){throw new AssertionError(e);}
         }
@@ -113,6 +113,7 @@ public final class ReaderCheck extends Instrumentation {
     private boolean publicArchives;
     private String routeCert;
     private boolean routeProbe;
+    private boolean accounts;
     private String probeResult="";
     private String publicShare;
     @Override public void onCreate(Bundle args){
@@ -122,6 +123,7 @@ public final class ReaderCheck extends Instrumentation {
         publicArchives=args!=null&&"1".equals(args.getString("publicArchives"));
         routeCert=args==null?null:args.getString("routeCert");
         routeProbe=args!=null&&"1".equals(args.getString("routeProbe"));
+        accounts=args!=null&&"1".equals(args.getString("accounts"));
         publicShare=args==null?null:args.getString("publicShare");
         start();
     }
@@ -464,8 +466,76 @@ public final class ReaderCheck extends Instrumentation {
                     throw new AssertionError("isolation");
                 try{h.finishPair(pending);throw new AssertionError("stale switch");}catch(java.io.IOException expected){}
                 if(h.get("items?filter=following").getJSONArray("items").length()!=1)throw new AssertionError("new session");
+                if(accounts)checkAccounts(h);
             }
         }finally{getTargetContext().deleteSharedPreferences(name);}
+    }
+    private static android.widget.EditText field(View view,String hint){
+        if(view instanceof android.widget.EditText input&&hint.contentEquals(input.getHint()))return input;
+        if(view instanceof ViewGroup group)for(int i=0;i<group.getChildCount();i++){
+            android.widget.EditText input=field(group.getChildAt(i),hint);
+            if(input!=null)return input;
+        }
+        return null;
+    }
+    private void checkAccounts(Hub h) throws Exception {
+        // 仅使用本次模拟器临时证书的随机片段作为虚构数据。
+        final String secret=routeCert.substring(routeCert.length()-28,routeCert.length()-4);
+        if(!"admin".equals(h.account()))throw new AssertionError("pair account");
+        h.disableRoutes(); // 与既有远程授权次数验收隔离。
+        h.finishPair(h.prepareLogin(h.server(),"alice",secret,routeCert,h.generation()));
+        if(!"alice".equals(h.account())||!"alice".equals(h.get("session").getString("account"))||
+                h.get("items?filter=following").getJSONArray("items").length()!=0)throw new AssertionError("alice session");
+        String previous=h.generation();
+        String[] keys={"article.marker","items?filter=following","shelf.picks","position.marker","columnSpot.following","groupNames","mode.1"};
+        for(String key:keys)h.prefs.edit().putString(key,"alice-fixture").apply();
+        Intent oldClick=new Intent().setData(Shelf.widgetUri(h.ctx,"open","1")).putExtra("item","marker")
+                .putExtra("rowSession",h.sessionTag());
+        if(!"marker".equals(Shelf.clickedItem(h,oldClick)))throw new AssertionError("current click");
+        try{h.prepareLogin(h.server(),"bob","wrong-password",routeCert,previous);throw new AssertionError("wrong login");}
+        catch(Hub.Problem denied){if(denied.status!=401)throw denied;}
+        if(!previous.equals(h.generation())||!h.prefs.contains(keys[0])||!"alice".equals(h.get("session").getString("account")))
+            throw new AssertionError("wrong password replaced session");
+        SampleFeed feed=(SampleFeed)startActivitySync(new Intent(getTargetContext(),Main.class)
+                .putExtra("swipe",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        Hub original=feed.hub;
+        try{
+            runOnMainSync(()->{
+                feed.hub=h;feed.connections();
+                if(find(feed.screen,"alice")==null)throw new AssertionError("account display");
+                find(feed.screen,"切换账号").performClick();
+                if(!feed.importedCertificate.equals(routeCert)||feed.serverAddress.isEnabled())
+                    throw new AssertionError("login binding");
+                feed.onBackPressed();
+                if(!previous.equals(h.generation())||!h.prefs.contains(keys[0]))throw new AssertionError("cancel login");
+                feed.query="alice search";feed.searching=true;feed.sourceName="alice source";
+                find(feed.screen,"切换账号").performClick();
+                field(feed.screen,"账号").setText("bob");
+                android.widget.EditText password=field(feed.screen,"密码");
+                if(password.isSaveEnabled()||password.getImportantForAutofill()!=View.IMPORTANT_FOR_AUTOFILL_NO)
+                    throw new AssertionError("password retention");
+                password.setText(secret);
+                find(feed.screen,"登录并切换").performClick();
+                feed.sessionDialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick();
+            });
+            waitForIdleSync();
+            Hub.IO.submit(()->{}).get(20,java.util.concurrent.TimeUnit.SECONDS);
+            waitForIdleSync();
+            runOnMainSync(()->{
+                if(!"feed".equals(feed.page)||feed.searching||!feed.query.isEmpty()||!feed.sourceName.isEmpty()||
+                        !feed.items.isEmpty()||!feed.selected.isEmpty())throw new AssertionError("old page");
+            });
+        }finally{runOnMainSync(()->{feed.hub=original;feed.finish();});waitForIdleSync();}
+        if(previous.equals(h.generation())||!"bob".equals(h.account())||!"bob".equals(h.get("session").getString("account"))||
+                h.get("items?filter=following").getJSONArray("items").length()!=0)throw new AssertionError("bob session");
+        if(Shelf.clickedItem(h,oldClick)!=null||Shelf.clickedItem(h,oldClick.setData(Shelf.widgetUri(h.ctx,"open","1")))!=null||
+                Shelf.clickedItem(h,new Intent().putExtra("item","legacy"))!=null)throw new AssertionError("stale widget click");
+        Shelf.sources(h,previous,new JSONObject().put("sources",new org.json.JSONArray()));
+        try{h.call("session","GET",null,previous);throw new AssertionError("stale background task");}
+        catch(java.io.IOException expected){}
+        for(String key:keys)if(h.prefs.contains(key))throw new AssertionError("stale cache "+key);
+        if(h.prefs.getAll().toString().contains(secret))throw new AssertionError("password stored");
+        probeResult+="; alice/bob login, rejected password, switch and cache isolation";
     }
     private void checkConnectionPage(Hub h) throws Exception {
         SampleFeed feed=(SampleFeed)startActivitySync(new Intent(getTargetContext(),Main.class)
@@ -479,16 +549,22 @@ public final class ReaderCheck extends Instrumentation {
                 if(entry==null||!entry.performClick())throw new AssertionError("connection entry");
                 if(find(feed.screen,"与家庭订阅保持一致")==null)throw new AssertionError("follow mode");
             });
+            Hub.IO.submit(()->{}).get(20,java.util.concurrent.TimeUnit.SECONDS);
             waitForIdleSync();
-            getUiAutomation().waitForIdle(350,5000);
             runOnMainSync(()->{
                 if(!find(feed.screen,"切换线路").performClick())throw new AssertionError("route menu");
             });
-            getUiAutomation().waitForIdle(500,5000);
-            android.view.accessibility.AccessibilityNodeInfo menu=getUiAutomation().getRootInActiveWindow();
-            if(menu==null||menu.findAccessibilityNodeInfosByText("backup.example.org").isEmpty())
-                throw new AssertionError("verified domains");
-            sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+            // 等地址解密及 UI 回调完成，再核对实际弹窗中的条目。无障碍焦点可能仍在背后的页面。
+            Hub.IO.submit(()->{}).get(20,java.util.concurrent.TimeUnit.SECONDS);
+            waitForIdleSync();
+            runOnMainSync(()->{
+                if(feed.sessionDialog==null||!feed.sessionDialog.isShowing())throw new AssertionError("route dialog");
+                android.widget.ListView routes=feed.sessionDialog.getListView();
+                if(routes==null||routes.getCount()!=4||
+                        !routes.getItemAtPosition(3).toString().contains("backup.example.org"))
+                    throw new AssertionError("verified domains");
+                feed.sessionDialog.cancel();
+            });
             waitForIdleSync();
             runOnMainSync(()->{
                 find(feed.screen,"更换服务器或重新配对").performClick();
@@ -505,6 +581,10 @@ public final class ReaderCheck extends Instrumentation {
             waitForIdleSync();
             runOnMainSync(()->{
                 feed.pair();
+                find(feed.screen,"使用账号密码登录").performClick();
+                if(field(feed.screen,"密码")==null)throw new AssertionError("account login");
+                find(feed.screen,"使用配对码").performClick();
+                if(field(feed.screen,"8 位配对码")==null)throw new AssertionError("code login");
                 View help=find(feed.screen,"帮助与关于");
                 if(help==null||!help.performClick())throw new AssertionError("offline help");
             });

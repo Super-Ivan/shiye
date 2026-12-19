@@ -9,6 +9,13 @@ if(lanHttp){
   remember.closest("label").nextElementSibling.textContent="家庭内网 HTTP · 仅在可信 Wi-Fi 下登录，本页会话有效 30 分钟。";
 }
 let token="", cursor="", version=0, sources=[], timeout;
+let account="",owner=false,accountsEnabled=false,epoch=0,restoring,deadline=0;
+const sessionEvents=window.BroadcastChannel?new BroadcastChannel("shiye-session"):null;
+if(sessionEvents)sessionEvents.onmessage=()=>{
+  reset();
+  $("#error").textContent="其他标签页已更改登录状态，请重新登录。";
+};
+window.addEventListener("pagehide",e=>{if(e.persisted)reset()});
 let mode="all",submittedQuery="",detailRequest=0;
 function selectMode(value){
   mode=value;
@@ -16,6 +23,12 @@ function selectMode(value){
 }
 const historyCursors=new Map();
 function reset(){
+  epoch++;restoring=null;
+  account="";owner=accountsEnabled=false;appOrigin=location.origin;document.body.hidden=false;
+  $("#login").reset();$("#identity").textContent="信息中心";
+  if(lanHttp)$("#remember").checked=false;
+  $("#accounts").open=false;$("#accounts").hidden=$("#notes").hidden=$("#agentHelp").hidden=true;
+  clearMemberForm();$("#memberList").replaceChildren();$("#memberMessage").textContent="";
   $("#adminHelp").open=false;
   historyCursors.clear();
   stopPairing();
@@ -31,62 +44,94 @@ function reset(){
   $("#connection").open=false;$("#fingerprint").textContent="";
   $("#notes").open=false;clearNotes(true);
   token="";version++;modal.close();$("#articles").replaceChildren();$("#source").replaceChildren();
+  clearDialog();cursor=listStatus="";$("#more").hidden=true;
   sources=[];$("#query").value="";$("#status").textContent="";$("#desk").hidden=$("#exit").hidden=true;$("#login").hidden=false;
 }
-let restoring;
-function rememberSession(data){
+function rememberSession(data,expected){
+  // 没有账号字段的旧版只支持管理员。续期时不能跟随同浏览器的新身份。
+  const legacy=data.account===undefined&&data.owner===undefined;
+  const name=legacy?"admin":data.account,isOwner=legacy||data.owner===true;
+  if(!data.session||!name||(expected&&name!==expected)||(account&&owner!==isOwner)){
+    reset();throw Error("账号已更换，请重新登录。");
+  }
+  account=name;owner=isOwner;
+  $("#identity").textContent=account+(owner?" · 管理员":"");
+  accountsEnabled=data.accounts_enabled===true;
+  $("#exit").textContent=accountsEnabled?"退出 / 切换":"退出";
+  $("#accounts").hidden=!owner||!accountsEnabled;
+  $("#agentHelp").hidden=$("#notes").hidden=!owner;
+  $("#newPassword").placeholder=owner?"6 至 256 个字符":"8 至 128 个字符";
   token=data.session;
   if(lanHttp){
     appOrigin=data.app_origin;
     $("#retention").textContent="家庭内网临时登录，关闭或刷新本页后需要重新登录。";
+    deadline=Date.now()+data.ttl*1000;
     clearTimeout(timeout);
     timeout=setTimeout(reset,data.ttl*1000);
     return;
   }
   $("#retention").textContent=data.remember?"已记住此设备，90 天内使用可自动续期。":"临时登录，本次最长 4 小时。";
   clearTimeout(timeout);
-  timeout=setTimeout(()=>restore().catch(()=>reset()),Math.min(1200000,Math.max(1000,data.ttl*1000-60000)));
+  timeout=setTimeout(()=>restore().catch(showError),Math.min(1200000,Math.max(1000,data.ttl*1000-60000)));
 }
 async function restore(){
   if(lanHttp)return false;
   if(restoring)return restoring;
-  const active=token;
+  const active=token,start=epoch;
   restoring=(async()=>{
     const response=await fetch("/admin/remember",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}",redirect:"error"});
     if(!response.ok)throw Error("无法验证登录状态");
     const data=await response.json();
-    if(active!==token)return false;
+    if(start!==epoch||active!==token)return false;
     if(!data.session){if(active)reset();return false}
-    rememberSession(data);
+    rememberSession(data,account);
     return true;
-  })().finally(()=>{restoring=null});
+  })().catch(err=>{
+    if(start===epoch)reset();
+    throw err;
+  }).finally(()=>{if(start===epoch)restoring=null});
   return restoring;
 }
 async function api(path,data,retry=true){
-  const active=token,headers={"Content-Type":"application/json"};
+  const active=token,start=epoch,headers={"Content-Type":"application/json"};
+  function checkSession(){
+    if(start!==epoch||active!==token)throw Error("会话已更换");
+  }
   if(token)headers.Authorization="Admin "+token;
   const r=await fetch(path,{method:data?"POST":"GET",headers,body:JSON.stringify(data),redirect:"error"});
-  if(token!==active)return Promise.reject(Error("会话已更换"));
-  if(r.status===401&&token&&retry&&await restore())return api(path,data,false);
-  if(r.status===401){const active=!!token;reset();throw Error(active?"登录已过期，请重新登录":"管理密码不正确")}
+  checkSession();
+  if(r.status===401){
+    if(!active)throw Error("账号或密码不正确");
+    if(retry&&await restore()&&start===epoch){
+      if(data)throw Error("会话已续期，请核对后重新操作。");
+      return api(path,undefined,false);
+    }
+    if(start===epoch)reset();
+    throw Error("登录已过期，请重新登录");
+  }
   if(!r.ok&&path.startsWith("/admin/")){
     const reason=await r.json().catch(()=>({}));
-    const message={wrong_current:"当前口令不正确",new_password:"新口令至少 6 个字符，不能与原口令相同或包含首尾空格",
+    checkSession();
+    const message={wrong_current:"当前口令不正确",new_password:"请检查新口令长度，不能与原口令相同或包含首尾空格",
+      duplicate_account:"此账号已存在，请更换账号名。",account_limit:"最多可创建 8 个成员账号。",
       duplicate:"此来源已存在，请在列表中查看或恢复。",limit:"已达 100 个来源的上限。",
-      invalid_input:"请检查来源类型、名称和地址或账号格式。",feed_unavailable:"暂时无法读取该来源，请检查地址或稍后重试。",
+      invalid_input:path.startsWith("/admin/accounts")?"请检查成员账号和密码格式。":"请检查来源类型、名称和地址或账号格式。",feed_unavailable:"暂时无法读取该来源，请检查地址或稍后重试。",
       unsupported_history:"只支持启用中的 HTTPS 订阅。",
       stale_history:"来源已改变或补取进度已过期，请重新开始。",
       backoff:"该来源正在等待重试，最早可在 "+sourceTime(reason.due)+" 更新。",
-      slow_down:"已有更新任务或距上次手动更新不足 30 秒，请稍后重试。"};
+      slow_down:path.startsWith("/admin/remember/")?"尝试过于频繁，请一分钟后再试。":"已有更新任务或距上次手动更新不足 30 秒，请稍后重试。"};
     if(message[reason.error])throw Object.assign(Error(message[reason.error]),{status:r.status});
   }
   if(r.status===429)throw Error("尝试过于频繁，请一分钟后再试");
   if(!r.ok)throw Error("读取失败，请稍后再试");
-  return r.json();
+  const result=await r.json();
+  checkSession();
+  return result;
 }
+function showError(err){$("#error").textContent=err.message;$("#error").scrollIntoView()}
 function run(fn){return async e=>{
   e.preventDefault();$("#error").textContent="";
-  try{await fn()}catch(err){$("#error").textContent=err.message;$("#error").scrollIntoView()}
+  try{await fn()}catch(err){showError(err)}
 }}
 function display(meta,title,body,url){
   $("#relatedReports").replaceChildren();
@@ -98,7 +143,7 @@ function display(meta,title,body,url){
   original.hidden=!url?.startsWith("https://");if(!original.hidden)original.href=url;
   modal.showModal();modal.scrollTop=0;
 }
-modal.onclose=()=>{
+function clearDialog(){
   if(modal.open)return;
   $("#relatedReports").replaceChildren();
   stopPairing();
@@ -107,36 +152,112 @@ modal.onclose=()=>{
   $("#markRead").onclick=$("#star").onclick=$("#withdraw").onclick=null;
   $("h2").textContent=$("article").textContent=$("#meta").textContent=$("#saveStatus").textContent="";
   $("dialog a").removeAttribute("href");
-};
+}
+modal.onclose=clearDialog;
 $("#close").onclick=()=>modal.close();
 async function enterDesk(){
   $("#login").hidden=true;$("#desk").hidden=$("#exit").hidden=false;
   await reloadSources();
 }
 $("#login").onsubmit=run(async()=>{
+  const username=$("#username").value.trim()||"admin";
   const password=$("#password").value;$("#password").value="";
   const login=$("#login button");login.disabled=true;
   try{
-    rememberSession(await api("/admin/remember/login",{password,remember:$("#remember").checked}));
+    rememberSession(await api("/admin/remember/login",{username,password,remember:!lanHttp&&$("#remember").checked}),username);
+    sessionEvents?.postMessage("changed");
     await enterDesk();
   }finally{login.disabled=false}
 });
 $("#changePassword").onsubmit=run(async()=>{
   const current=$("#currentPassword").value,password=$("#newPassword").value,confirmation=$("#confirmPassword").value;
   const note=$("#securityNote");
-  if(Array.from(password).length<6||Array.from(password).length>256||password.trim()!==password){note.textContent="请输入 6 至 256 个字符，首尾不要留空格。";return}
+  const min=owner?6:8,max=owner?256:128;
+  if(Array.from(password).length<min||Array.from(password).length>max||password.trim()!==password){note.textContent="请输入 "+min+" 至 "+max+" 个字符，首尾不要留空格。";return}
   if(password!==confirmation){note.textContent="两次输入的新口令不一致。";return}
   const button=$("#changePassword button");button.disabled=true;
   try{
     await api("/admin/remember/password",{current,password,confirmation});
-    reset();$("#error").textContent="口令已修改，请用新口令登录。";
+    sessionEvents?.postMessage("changed");reset();$("#error").textContent="口令已修改，请用新口令登录。";
   }catch(e){if(token)note.textContent=e.message;else throw e}
   finally{button.disabled=false;$("#changePassword").reset()}
 });
 $("#revokeBrowsers").onclick=run(async()=>{
-  if(!confirm("退出所有浏览器，包括当前浏览器？已配对的拾页 App 会保留。"))return;
+  if(!confirm("退出此账号的所有浏览器，包括当前浏览器？已配对的拾页 App 会保留。"))return;
   await api("/admin/remember/revoke",{});
-  reset();$("#error").textContent="所有浏览器已退出。";
+  sessionEvents?.postMessage("changed");reset();$("#error").textContent="所有浏览器已退出。";
+});
+function clearMemberForm(){
+  $("#memberForm").reset();
+  $("#memberName").readOnly=false;
+  $("#saveMember").textContent="创建成员";
+  $("#cancelReset").hidden=true;
+}
+$("#cancelReset").onclick=()=>{clearMemberForm();$("#memberMessage").textContent=""};
+function renderMembers(accounts){
+  const list=$("#memberList");
+  list.textContent=accounts.length?"":"还没有成员。";
+  for(const {username,enabled} of accounts){
+    const box=document.createElement("section"),title=document.createElement("b"),actions=document.createElement("div");
+    const edit=document.createElement("button"),toggle=document.createElement("button");
+    title.textContent=username+(enabled?" · 已启用":" · 已停用");
+    actions.className="sourceTools";
+    edit.textContent="重置密码";
+    edit.onclick=()=>{
+      clearMemberForm();
+      $("#memberName").value=username;$("#memberName").readOnly=true;
+      $("#saveMember").textContent="确认重置";
+      $("#cancelReset").hidden=false;
+      $("#memberMessage").textContent="重置会退出该成员的所有浏览器，并撤销其手机配对。";
+      $("#memberPassword").focus();
+    };
+    toggle.textContent=enabled?"停用":"启用";
+    toggle.onclick=memberTask(async()=>{
+      if(enabled&&!confirm("停用 "+username+" 并退出其所有浏览器、撤销全部配对？订阅和阅读记录会保留。"))return;
+      await api("/admin/accounts/"+encodeURIComponent(username),{enabled:!enabled});
+      return (enabled?"已停用 ":"已启用 ")+username;
+    });
+    actions.append(edit,toggle);box.append(title,actions);list.append(box);
+  }
+}
+function memberTask(change){
+  return async event=>{
+    event.preventDefault();
+    if($("#accounts").hidden||!$("#accounts").open||$("#saveMember").disabled)return;
+    const start=epoch,note=$("#memberMessage");
+    const fields=$("#accounts").querySelectorAll("button,input");
+    for(const field of fields)field.disabled=true;
+    note.textContent="";note.setAttribute("role","status");
+    try{
+      if(change){
+        const result=await change();
+        if(!result||start!==epoch)return;
+        note.textContent=result;clearMemberForm();
+      }
+      $("#memberList").replaceChildren();
+      renderMembers((await api("/admin/accounts")).accounts);
+    }catch(err){
+      if(start===epoch){
+        note.setAttribute("role","alert");note.textContent+=(note.textContent?"。":"")+err.message;
+      }
+    }finally{for(const field of fields)field.disabled=false}
+  };
+}
+$("#accounts").ontoggle=e=>{
+  if($("#accounts").open)return memberTask()(e);
+  clearMemberForm();
+};
+$("#memberForm").onsubmit=memberTask(async()=>{
+  const name=$("#memberName"),username=name.value,password=$("#memberPassword").value;
+  if(username==="admin")throw Error("admin 是管理员账号，请换一个名称。");
+  if(password.trim()!==password||[...password].length<8||[...password].length>128)
+    throw Error("请输入 8 至 128 个字符，首尾不要留空格。");
+  const updating=name.readOnly;
+  if(updating&&!confirm("重置 "+username+" 的密码并退出其所有浏览器、撤销全部配对？"))return;
+  $("#memberPassword").value="";
+  if(updating)await api("/admin/accounts/"+encodeURIComponent(username),{password});
+  else await api("/admin/accounts",{username,password});
+  return updating?"已重置 "+username+" 的密码，请重新配对手机。":"已创建 "+username;
 });
 function populateSources(rows,selected){
   renderSources(rows);
@@ -147,15 +268,25 @@ function populateSources(rows,selected){
   $("#source").value=sources.some(s=>String(s.id)===String(selected))?String(selected):"";
 }
 async function reloadSources(selected=""){
-  const active=token,request=++sourceRequest,result=await api("/api/v1/sources");
-  if(token!==active||request!==sourceRequest)return;
+  const request=++sourceRequest,result=await api("/api/v1/sources");
+  if(request!==sourceRequest)return;
   populateSources(result.sources,selected);
   await load();
   return result.sources;
 }
 $("#exit").onclick=run(async()=>{
-  try{await api("/admin/remember/logout",{});reset()}
-  catch(e){reset();throw Error("退出未确认，请联网后重试或清除此站点数据。")}
+  const switching=accountsEnabled,start=epoch;
+  $("#exit").disabled=true;
+  try{
+    // 等待续期完成再退出，避免稍后到达的续期响应重新写入 Cookie。
+    if(!lanHttp&&(switching||restoring)&&(!await restore()||start!==epoch))return;
+    await api("/admin/remember/logout",{},false);
+    sessionEvents?.postMessage("changed");
+    reset();
+    if(switching)location.reload();
+  }catch(e){
+    reset();throw Error("退出未确认，请联网后重试或清除此站点数据。");
+  }finally{$("#exit").disabled=false}
 });
 function mobileGrant(box,device,remote){
   const selected=remote.grants[device.id]||[];
@@ -220,10 +351,10 @@ function mobileGrant(box,device,remote){
   box.append(panel);
 }
 async function devices(){
-  const active=token,list=$("#devicesList");
+  const start=epoch,list=$("#devicesList");
   list.textContent="正在读取…";
   const result=await api("/admin/devices");
-  if(!active||token!==active)return;
+  if(!token||epoch!==start)return;
   list.textContent=result.devices.length?"":"尚无已配对设备";
   for(const d of result.devices){
     const box=document.createElement("section"),title=document.createElement("b"),desc=document.createElement("p");
@@ -257,8 +388,8 @@ async function devices(){
 $("#devices").ontoggle=run(async()=>{if($("#devices").open)await devices()});
 $("#reloadDevices").onclick=run(devices);
 $("#exportServer").onclick=run(async()=>{
-  const active=token,config=await api("/admin/connection");
-  if(!active||active!==token)return;
+  const start=epoch,config=await api("/admin/connection");
+  if(!token||epoch!==start)return;
   if(!appOrigin?.startsWith("https://"))throw Error("无法确认手机连接地址");
   config.origin=appOrigin;
   $("#fingerprint").textContent=config.origin+" · SHA-256 "+config.sha256;
@@ -269,10 +400,10 @@ $("#exportServer").onclick=run(async()=>{
 });
 $("#downloads").ontoggle=run(async()=>{
   if(!$("#downloads").open)return;
-  const active=token,list=$("#files");
+  const start=epoch,list=$("#files");
   list.textContent="正在读取…";
   const result=await api("/admin/releases");
-  if(token!==active)return;
+  if(epoch!==start)return;
   list.textContent=result.files.length?"":"当前没有安装包";
   for(const file of result.files){
     const box=document.createElement("section"),title=document.createElement("b"),
@@ -282,21 +413,23 @@ $("#downloads").ontoggle=run(async()=>{
     const label="下载 · "+(file.size<1048576?Math.ceil(file.size/1024)+" KB":(file.size/1048576).toFixed(1)+" MB");
     button.textContent=label;
     button.onclick=run(async()=>{
+      if(epoch!==start)return;
       button.disabled=true;button.textContent="正在下载…";
       try{
         const r=await fetch("/admin/releases/"+encodeURIComponent(file.name),{
-          headers:{Authorization:"Admin "+active},redirect:"error"});
+          headers:{Authorization:"Admin "+token},redirect:"error"});
+        if(epoch!==start)return;
         if(r.status===401){reset();throw Error("登录已过期，请重新登录")}
         if(!r.ok)throw Error("请刷新安装包列表");
         const blob=await r.blob();
-        if(token!==active)return;
+        if(epoch!==start)return;
         if(blob.size!==file.size)throw Error("文件大小不符，请刷新后重试");
         if(window.crypto?.subtle){
           const sum=await crypto.subtle.digest("SHA-256",await blob.arrayBuffer());
           const hex=Array.from(new Uint8Array(sum),b=>b.toString(16).padStart(2,"0")).join("");
           if(hex!==file.sha256)throw Error("校验失败，请刷新后重试");
         }
-        if(token!==active)return;
+        if(epoch!==start)return;
         const a=document.createElement("a"),url=URL.createObjectURL(blob);
         a.href=url;a.download=file.name;a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);
       }finally{button.disabled=false;button.textContent=label}
@@ -450,7 +583,7 @@ async function load(more=false){
       const article=await api("/api/v1/items/"+item.id);
       if(id!==version||request!==detailRequest||modal.open)return;
       display(meta,article.title,article.body,article.url);
-        for(const report of article.reports||[]){
+        for(const report of owner?article.reports||[]:[]){
           const block=document.createElement("details"),summary=document.createElement("summary"),body=document.createElement("div");
           summary.textContent="所属日报 · "+report.title;
           block.append(summary,body);$("#relatedReports").append(block);
@@ -478,7 +611,7 @@ async function load(more=false){
           };
         }
       readingActions(row,meta,article,id,request);
-      if(sources.some(s=>s.id===article.source&&s.url.startsWith("local:manual:"))){
+      if(owner&&sources.some(s=>s.id===article.source&&s.url.startsWith("local:manual:"))){
         const withdraw=$("#withdraw");
         withdraw.hidden=false;
         withdraw.onclick=run(async()=>{
@@ -532,6 +665,7 @@ function clearNotes(dropFile=false){
 $("#noteFile").onchange=()=>clearNotes();
 $("#notes").ontoggle=()=>{if(!$("#notes").open)clearNotes(true)};
 async function uploadNotes(apply){
+  if(!owner)return;
   const file=$("#noteFile").files[0],msg=$("#noteMessage");
   if(!file)return;
   if(file.size>2000000){msg.textContent="文件过大，请分批导出，每批不超过 2,000,000 字节。";return}
@@ -606,11 +740,11 @@ function sourceTask(fn){
   return async event=>{
     event.preventDefault();
     if(working||!token)return;
-    const active=token;
+    const active=token,start=epoch;
     sourceBusy(true);sourceMessage("");
     try{await fn(active)}
-    catch(err){if(token===active){sourceMessage(err.message,true);$("#sourceMessage").scrollIntoView({block:"nearest"})}}
-    finally{if(token===active)sourceBusy(false)}
+    catch(err){if(epoch===start){sourceMessage(err.message,true);$("#sourceMessage").scrollIntoView({block:"nearest"})}}
+    finally{if(epoch===start)sourceBusy(false)}
   };
 }
 async function fetchHistory(s,active){
@@ -722,8 +856,15 @@ $("#addSource").onsubmit=sourceTask(async active=>{
   if(active===token)sourceMessage("已添加 "+name+"，下方已切换到该来源。");
 });
 
-document.addEventListener("visibilitychange",()=>{
-  if(!document.hidden&&token)restore().catch(()=>reset());
+document.addEventListener("visibilitychange",async()=>{
+  if(!token)return;
+  // 后台标签可能错过切换通知。核对同一身份后才重新展示。
+  if(document.hidden){document.body.hidden=true;return}
+  try{
+    if(!lanHttp)await restore();
+    else if(Date.now()>=deadline)reset();
+  }catch(err){showError(err)}
+  finally{if(!document.hidden)document.body.hidden=false}
 });
 (async()=>{
   const button=$("#login button");button.disabled=true;

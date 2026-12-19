@@ -25,7 +25,7 @@ public final class WeeklyArchive extends ReaderActivity {
 
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
-        hub=new Hub(this);
+        if(!bindSession(state))return;
         issue=getIntent().getIntExtra("issue",0);
         if(issue<0||issue>99999){finish();return;}
         screen=box(false);screen.setBackgroundColor(PAPER);setContentView(screen);

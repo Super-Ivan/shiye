@@ -12,6 +12,7 @@ import org.json.*;
 /** 翻页时只移动内容和栏目指示线，保留标题、导航及两页各自的列表。 */
 final class ReadingPager {
     private final Main m;
+    private final String session;
     final FrameLayout host;
     final HorizontalScrollView strip;
     final LinearLayout tabs;
@@ -64,7 +65,7 @@ final class ReadingPager {
     }
 
     ReadingPager(Main main){
-        m=main;
+        m=main;session=m.hub.generation();
         host=new FrameLayout(m);
         pullHint=m.text("下拉刷新",14,Main.GREEN,true);pullHint.setGravity(Gravity.CENTER);
         pullHint.setVisibility(View.INVISIBLE);
@@ -103,7 +104,6 @@ final class ReadingPager {
     // 仅空闲时预取尚无快照的相邻内置栏目。禁止用预取重排已读过的页面。
     private void warmAdjacent(){
         int version=m.version;
-        String session=m.hub.generation();
         if(session.isEmpty())return;
         host.postDelayed(()->{
             if(m.isDestroyed()||m.pager!=this||m.version!=version||m.loading)return;
@@ -111,7 +111,7 @@ final class ReadingPager {
                 if(index<0||index>=labels.size())continue;
                 String key=m.sections.visible.get(index),route=ReadingSections.route(key);
                 if(ReadingSections.group(key)||m.hub.prefs.contains(route))continue;
-                Hub.IO.execute(()->{
+                m.hub.execute(()->{
                     if(!session.equals(m.hub.generation()))return;
                     try{
                         JSONObject result=m.hub.call(route,"GET",null);
@@ -233,7 +233,10 @@ final class ReadingPager {
             JSONObject spot=new JSONObject().put("index",i).put("top",page.list.getChildAt(0).getTop())
                 .put("id",page.rows.get(i).optString("id"));
             if(i+1<page.rows.size())spot.put("next",page.rows.get(i+1).optString("id"));
-            m.hub.prefs.edit().putString("columnSpot."+page.key,spot.toString()).apply();
+            synchronized(Hub.class){
+                if(session.equals(m.hub.generation()))
+                    m.hub.prefs.edit().putString("columnSpot."+page.key,spot.toString()).apply();
+            }
         }catch(JSONException impossible){throw new IllegalStateException(impossible);}
     }
     boolean resumeColumn(){

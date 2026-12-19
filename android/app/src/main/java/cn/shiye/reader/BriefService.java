@@ -9,6 +9,7 @@ import org.json.JSONObject;
 /** Android 8–11 从同一份本地组件快照加载，不在滚动过程中发请求。 */
 public final class BriefService extends RemoteViewsService {
     @Override public RemoteViewsFactory onGetViewFactory(Intent intent){
+        String session=intent.getData().getQueryParameter("session");
         if("picker".equals(intent.getData().getHost())){
             int id=Integer.parseInt(intent.getData().getLastPathSegment());
             return new RemoteViewsFactory(){
@@ -17,11 +18,12 @@ public final class BriefService extends RemoteViewsService {
                 public void onCreate(){onDataSetChanged();}
                 public synchronized void onDataSetChanged(){
                     choices.clear();
+                    if(!Shelf.current(hub,intent))return;
                     JSONObject names=hub.cached("groupNames");
-                    for(String key:ShelfPicker.keys(names))choices.add(ShelfPicker.row(hub,id,key,names));
+                    for(String key:ShelfPicker.keys(names))choices.add(ShelfPicker.row(hub,id,key,names,session));
                 }
                 public synchronized void onDestroy(){choices.clear();}
-                public synchronized int getCount(){return hub.paired()?choices.size():0;}
+                public synchronized int getCount(){return hub.paired()&&Shelf.current(hub,intent)?choices.size():0;}
                 public synchronized RemoteViews getViewAt(int i){
                     return i>=0&&i<getCount()?choices.get(i):null;
                 }
@@ -37,17 +39,17 @@ public final class BriefService extends RemoteViewsService {
             volatile JSONArray data;
             public void onCreate(){onDataSetChanged();}
             public void onDataSetChanged(){
-                data=hub.paired()?hub.cached("shelf."+mode).optJSONArray("items"):null;
+                data=hub.paired()&&Shelf.current(hub,intent)?hub.cached("shelf."+mode).optJSONArray("items"):null;
             }
             public void onDestroy(){data=null;}
             public int getCount(){
                 JSONArray rows=data;
-                return rows==null||!hub.paired()?0:Math.min(rows.length(),Shelf.LIMIT);
+                return rows==null||!hub.paired()||!Shelf.current(hub,intent)?0:Math.min(rows.length(),Shelf.LIMIT);
             }
             public RemoteViews getViewAt(int i){
                 JSONArray rows=data;
                 JSONObject row=rows==null?null:rows.optJSONObject(i);
-                return row==null||!hub.paired()?null:Shelf.brief(BriefService.this,row);
+                return row==null||!hub.paired()||!Shelf.current(hub,intent)?null:Shelf.brief(BriefService.this,row,session);
             }
             public RemoteViews getLoadingView(){return null;}
             public int getViewTypeCount(){return 1;}

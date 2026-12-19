@@ -10,17 +10,21 @@ import java.util.concurrent.*;
 import javax.net.ssl.HttpsURLConnection;
 
 final class Pictures {
+    private static volatile long epoch;
+    static synchronized void clear(){epoch++;memory.evictAll();}
     private static final ExecutorService workers=Executors.newFixedThreadPool(3);
     private static final LruCache<String,Bitmap> memory=new LruCache<>(16*1024*1024){
         protected int sizeOf(String k,Bitmap v){return v.getByteCount();}
     };
 
     static void show(ImageView target,String url,int width){
+        long started=epoch;
         String key=url+"@"+width;
         target.setTag(key);
         Bitmap cached=memory.get(key);
         if(cached!=null){target.setImageBitmap(cached);return;}
         workers.execute(()->{
+            if(started!=epoch)return;
             HttpsURLConnection c=null;
             try {
                 URL u=new URL(url);
@@ -48,11 +52,14 @@ final class Pictures {
                     opt.inJustDecodeBounds=false;
                     Bitmap image=BitmapFactory.decodeByteArray(bytes,0,bytes.length,opt);
                     if(image==null)throw new IOException();
-                    memory.put(key,image);
-                    target.post(()->{if(key.equals(target.getTag()))target.setImageBitmap(image);});
+                    synchronized(Pictures.class){
+                        if(started!=epoch)return;
+                        memory.put(key,image);
+                    }
+                    target.post(()->{if(started==epoch&&key.equals(target.getTag()))target.setImageBitmap(image);});
                 }
             }catch(Exception e){
-                target.post(()->{if(key.equals(target.getTag()))target.setVisibility(View.GONE);});
+                target.post(()->{if(started==epoch&&key.equals(target.getTag()))target.setVisibility(View.GONE);});
             }finally{if(c!=null)c.disconnect();}
         });
     }

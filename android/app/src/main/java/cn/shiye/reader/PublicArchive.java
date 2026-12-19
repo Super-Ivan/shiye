@@ -125,7 +125,7 @@ public final class PublicArchive extends ReaderActivity {
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
         site=Site.valueOf(getIntent().getStringExtra("site"));
-        hub=new Hub(this);
+        if(!bindSession(state))return;
         screen=catalog=box(false);catalog.setBackgroundColor(PAPER);setContentView(screen);
         header(site.label+" · 往期",true).addView(action("作者网站 ↗",()->Original.open(this,site.home)));
         query=new EditText(this);query.setHint(site==Site.ZHANG?"搜索已加载的标题":"搜索标题或日期");

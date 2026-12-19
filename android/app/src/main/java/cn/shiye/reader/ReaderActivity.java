@@ -11,6 +11,28 @@ import android.widget.*;
 abstract class ReaderActivity extends Activity {
     Hub hub;
     LinearLayout screen;
+    // 通过桌面组件另开主窗口后，后台的编辑、导入或原文页仍可能留在返回栈中。
+    private String boundSession;
+    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener sessionGuard=(prefs,key)->{
+        if(("iv".equals(key)||"signedOut".equals(key))&&!boundSession.equals(hub.sessionTag()))finish();
+    };
+    boolean bindSession(android.os.Bundle state){
+        hub=new Hub(this);
+        boundSession=hub.sessionTag();
+        if(state!=null&&!boundSession.equals(state.getString("boundSession"))){
+            finish();return false;
+        }
+        hub.prefs.registerOnSharedPreferenceChangeListener(sessionGuard);
+        return true;
+    }
+    @Override protected void onSaveInstanceState(android.os.Bundle state){
+        super.onSaveInstanceState(state);
+        if(boundSession!=null)state.putString("boundSession",boundSession);
+    }
+    @Override protected void onDestroy(){
+        if(boundSession!=null)hub.prefs.unregisterOnSharedPreferenceChangeListener(sessionGuard);
+        super.onDestroy();
+    }
     static final int PAPER=0xfffafbf8, INK=0xff172f3b, GREEN=0xff006855, MUTED=0xff576d70,
             MINT=0xffdcefe7, RULE=0xffdfe6e2, RED=0xffb73725;
     static final int MATCH=-1, WRAP=-2;

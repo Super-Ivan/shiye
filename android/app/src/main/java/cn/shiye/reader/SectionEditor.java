@@ -10,7 +10,6 @@ import java.util.*;
 
 /** 只有按下完成后才替换本机的栏目布局。 */
 public final class SectionEditor extends ReaderActivity {
-    private Hub hub;
     private String session;
     private ReadingSections model;
     private LinearLayout body,rows;
@@ -19,7 +18,8 @@ public final class SectionEditor extends ReaderActivity {
 
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
-        hub=new Hub(this);session=hub.generation();
+        if(!bindSession(state))return;
+        session=hub.generation();
         if(session.isEmpty()){finish();return;}
         screen=box(false);screen.setBackgroundColor(PAPER);setContentView(screen);
         LinearLayout header=header("编辑栏目",true);
@@ -31,7 +31,7 @@ public final class SectionEditor extends ReaderActivity {
         pad(done,17,8);done.setMinHeight(dp(40));header.addView(done);line(screen);
         scroll=new ScrollView(this);body=box(false);pad(body,16,10);scroll.addView(body);add(screen,scroll,MATCH,0,1);
         model=new ReadingSections(hub);render();
-        Hub.IO.execute(()->{
+        hub.execute(()->{
             boolean online;
             try{online=hub.get("sources").has("group_ids");}catch(Exception e){online=false;}
             boolean active=online;
