@@ -87,7 +87,7 @@ final class SourceEditor {
         }else{
             form.addView(m.text(method(x)+" · 由系统管理，不能修改地址",14,Main.MUTED,false));
         }
-        TextView help=m.text("修改会同步到同一 Hub 的其他设备。",14,Main.MUTED,false);form.addView(help);
+        TextView help=m.text("修改会同步到同一账号的其他设备。",14,Main.MUTED,false);form.addView(help);
         AlertDialog d=new AlertDialog.Builder(m).setTitle("编辑订阅").setView(scroll)
             .setNeutralButton("归档",(a,n)->archive(m,x,true)).setNegativeButton("取消",null).setPositiveButton("保存",null).show();
         d.getButton(-1).setOnClickListener(save->{

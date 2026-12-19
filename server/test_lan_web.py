@@ -60,6 +60,39 @@ class LanWeb(unittest.TestCase):
         for ip in ('10.47.0.1','203.0.113.1','10.47.1.2'):
             with patch.object(Listener,'getpeername',return_value=(ip,2000)):
                 self.assertEqual(self.web().status_code,403)
+
+    def test_remember_in_same_browser_only(self):
+        import secrets
+        path='/admin/remember'
+        client={'X-Shiye-Browser':secrets.token_hex(32)}
+        start=hub.now()
+        result=self.web(path+'/login',dict(password='temporary',remember=True),headers=client)
+        self.assertTrue(result.json['remember'])
+        cookie=result.headers['Set-Cookie']
+        for flag in ('HttpOnly','SameSite=Strict','Max-Age=7776000','Path=/admin/remember'):
+            self.assertIn(flag,cookie)
+        self.assertNotIn('__Secure-',cookie)
+        hub.admins.clear()
+        self.assertIsNone(self.web(path,{}).json['session'])
+        self.assertIsNone(self.web(path,{},headers={'X-Shiye-Browser':secrets.token_hex(32)}).json['session'])
+        self.assertEqual(self.web(path,{},headers={**client,'Origin':'http://10.47.0.9:9000'}).status_code,403)
+        with patch.object(hub,'now',return_value=start+89*86400):
+            r=self.web(path,{},headers=client)
+            self.assertTrue(r.json['session'])
+            self.assertTrue(r.json['remember'])
+            self.assertIn('Max-Age=7776000',r.headers['Set-Cookie'])
+        with patch.object(hub,'now',return_value=start+180*86400):
+            self.assertIsNone(self.web(path,{},headers=client).json['session'])
+
+    def test_plain_logout_revokes_remembered_session(self):
+        import secrets
+        path='/admin/remember'
+        client={'X-Shiye-Browser':secrets.token_hex(32)}
+        key=self.web(path+'/login',dict(password='temporary',remember=True),headers=client).json['session']
+        self.assertEqual(self.web('/admin/devices',token=key).status_code,200)
+        self.assertEqual(self.web(path+'/logout',{},key,headers=client).status_code,200)
+        self.assertIsNone(self.web(path,{},headers=client).json['session'])
+        self.assertEqual(self.web('/admin/devices',token=key).status_code,401)
         self.assertEqual(self.web('/admin/login',{'password':'temporary'},headers={'Origin':'http://evil.invalid'}).status_code,403)
         self.assertEqual(self.web('/api/v1/session',headers=self.headers).status_code,403)
         self.assertEqual(self.web(env={'gunicorn.socket':Listener(8444)}).status_code,403)

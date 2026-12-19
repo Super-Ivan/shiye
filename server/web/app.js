@@ -2,12 +2,22 @@
 const $=s=>document.querySelector(s), modal=$("dialog");
 const lanHttp=location.protocol==="http:";
 let appOrigin=location.origin;
-if(lanHttp){
-  const remember=$("#remember");
-  remember.checked=false;
-  remember.closest("label").hidden=true;
-  remember.closest("label").nextElementSibling.textContent="内网 HTTP · 仅在可信 Wi-Fi 下登录，本页会话有效 30 分钟。";
+// HTTP Cookie 与同一 IP 的其他端口共享，另用本源随机值绑定浏览器。
+function browserHeaders(create=false){
+  const headers={"Content-Type":"application/json"};
+  if(lanHttp)try{
+    const key="shiye-browser";
+    let value=localStorage.getItem(key);
+    if(create&&!/^[a-f0-9]{64}$/.test(value)){
+      value=Array.from(crypto.getRandomValues(new Uint8Array(32)),v=>v.toString(16).padStart(2,"0")).join("");
+      localStorage.setItem(key,value);
+    }
+    if(/^[a-f0-9]{64}$/.test(value))headers["X-Shiye-Browser"]=value;
+  }catch{} // 隐私设置不允许持久存储时退回临时登录。
+  return headers;
 }
+if(lanHttp)$("#remember").closest("label").nextElementSibling.textContent=
+  "仅在可信内网的个人设备使用。此浏览器可记住 90 天，取消勾选仅登录本页 30 分钟。";
 let token="", cursor="", version=0, sources=[], timeout;
 let account="",owner=false,adminOnly=false,privateReader=false,accountsEnabled=false,epoch=0,restoring,deadline=0;
 const sessionEvents=window.BroadcastChannel?new BroadcastChannel("shiye-session"):null;
@@ -26,7 +36,7 @@ function reset(){
   epoch++;restoring=null;
   account="";owner=adminOnly=privateReader=accountsEnabled=false;appOrigin=location.origin;document.body.hidden=false;
   $("#login").reset();$("#identity").textContent="信息中心";
-  if(lanHttp)$("#remember").checked=false;
+  window.ShiyeUsers.reset();deadline=0;
   $("#accounts").open=false;$("#accounts").hidden=$("#notes").hidden=$("#agentHelp").hidden=true;
   clearMemberForm();$("#memberList").replaceChildren();$("#memberMessage").textContent="";
   $("#adminHelp").open=false;
@@ -70,9 +80,9 @@ function rememberSession(data,expected){
   $("#agentHelp").hidden=$("#notes").hidden=!privateReader;
   $("#newPassword").placeholder=owner?"6 至 256 个字符":"8 至 128 个字符";
   token=data.session;
-  if(lanHttp){
-    appOrigin=data.app_origin;
-    $("#retention").textContent="内网临时登录，关闭或刷新本页后需要重新登录。";
+  if(lanHttp)appOrigin=data.app_origin;
+  if(lanHttp&&!data.remember){
+    $("#retention").textContent="临时登录 30 分钟。自动登录需允许此站点保存数据。";
     deadline=Date.now()+data.ttl*1000;
     clearTimeout(timeout);
     timeout=setTimeout(reset,data.ttl*1000);
@@ -80,14 +90,14 @@ function rememberSession(data,expected){
   }
   $("#retention").textContent=data.remember?"已记住此设备，90 天内使用可自动续期。":"临时登录，本次最长 4 小时。";
   clearTimeout(timeout);
-  timeout=setTimeout(()=>restore().catch(showError),Math.min(1200000,Math.max(1000,data.ttl*1000-60000)));
+  timeout=setTimeout(()=>{if(!document.hidden)restore().catch(showError)},Math.min(1200000,Math.max(1000,data.ttl*1000-60000)));
 }
 async function restore(){
-  if(lanHttp)return false;
+  if(lanHttp&&(deadline||!browserHeaders()["X-Shiye-Browser"]))return false;
   if(restoring)return restoring;
   const active=token,start=epoch;
   restoring=(async()=>{
-    const response=await fetch("/admin/remember",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}",redirect:"error"});
+    const response=await fetch("/admin/remember",{method:"POST",headers:browserHeaders(),body:"{}",redirect:"error"});
     if(!response.ok)throw Error("无法验证登录状态");
     const data=await response.json();
     if(start!==epoch||active!==token)return false;
@@ -101,9 +111,10 @@ async function restore(){
   return restoring;
 }
 async function api(path,data,retry=true){
-  if(adminOnly&&!/^\/admin\/(remember|accounts|connection|releases)(\/|$)/.test(path))
+  if(adminOnly&&!/^\/admin\/(remember|accounts|invitations|connection|releases)(\/|$)/.test(path))
     throw Error("请切换到阅读账号。");
-  const active=token,start=epoch,headers={"Content-Type":"application/json"};
+  const active=token,start=epoch,headers=path.startsWith("/admin/remember/")?
+    browserHeaders(path.endsWith("/login")&&data?.remember):{"Content-Type":"application/json"};
   function checkSession(){
     if(start!==epoch||active!==token)throw Error("会话已更换");
   }
@@ -125,6 +136,7 @@ async function api(path,data,retry=true){
     const message={wrong_current:"当前口令不正确",new_password:"请检查新口令长度，不能与原口令相同或包含首尾空格",
       distinct_password:"阅读密码不能与管理密码相同。请使用独立密码。",
       account_changed:"账号状态已变化，本次未修改密码。请重新打开「管理用户」核对后再操作。",
+      invite_limit:"待使用的邀请已满，请先撤销旧邀请。",invite_missing:"邀请已使用或失效，请重新打开管理用户。",
       duplicate_account:"此账号已存在，请更换账号名。",account_limit:"已达到可创建的账号上限。",
       duplicate:"此来源已存在，请在列表中查看或恢复。",limit:"已达 100 个来源的上限。",
       invalid_input:path.startsWith("/admin/accounts")?"请检查账号和密码格式，或重新打开「管理用户」确认账号状态。":"请检查来源类型、名称和地址或账号格式。",feed_unavailable:"暂时无法读取该来源，请检查地址或稍后重试。",
@@ -178,7 +190,7 @@ $("#login").onsubmit=run(async()=>{
   const password=$("#password").value;$("#password").value="";
   const login=$("#login button");login.disabled=true;
   try{
-    rememberSession(await api("/admin/remember/login",{username,password,remember:!lanHttp&&$("#remember").checked}),username);
+    rememberSession(await api("/admin/remember/login",{username,password,remember:$("#remember").checked}),username);
     sessionEvents?.postMessage("changed");
     await enterDesk();
   }finally{login.disabled=false}
@@ -226,7 +238,7 @@ $("#cancelReset").onclick=()=>{clearMemberForm();$("#memberMessage").textContent
 function renderMembers(accounts,firstLoad){
   const list=$("#memberList");
   list.textContent=accounts.length?"":"还没有阅读账号。";
-  for(const {username,enabled,primary,needs_password} of accounts){
+  for(const {username,enabled,primary,needs_password,usage} of accounts){
     const initial=primary===true&&needs_password===true;
     const box=document.createElement("section"),title=document.createElement("b"),actions=document.createElement("div");
     const edit=document.createElement("button"),toggle=document.createElement("button");
@@ -238,7 +250,12 @@ function renderMembers(accounts,firstLoad){
       editPassword(username,initial);
       $("#memberPassword").focus();
     };
-    actions.append(edit);box.append(title,actions);list.append(box);
+    actions.append(edit);box.append(title);
+    if(usage){
+      const line=document.createElement("small");
+      line.textContent=window.ShiyeUsers.formatUsage(usage);box.append(line);
+    }
+    box.append(actions);list.append(box);
     if(primary){
       if(firstLoad&&initial&&$("#accounts").open)editPassword(username,true);
       continue;
@@ -252,7 +269,7 @@ function renderMembers(accounts,firstLoad){
     actions.append(toggle);
   }
 }
-function memberTask(change){
+function memberTask(change,firstLoad=!change){
   return async event=>{
     event.preventDefault();
     if($("#accounts").hidden||!$("#accounts").open||$("#saveMember").disabled)return;
@@ -267,7 +284,10 @@ function memberTask(change){
         note.textContent=result;clearMemberForm();
       }
       $("#memberList").replaceChildren();
-      renderMembers((await api("/admin/accounts")).accounts,!change);
+      const data=await api("/admin/accounts");
+      if(start!==epoch||!$("#accounts").open)return;
+      renderMembers(data.accounts,firstLoad);
+      window.ShiyeUsers.render(data,{api,refresh:()=>memberTask(null,false)({preventDefault(){}}),showError});
     }catch(err){
       if(start===epoch){
         note.setAttribute("role","alert");note.textContent+=(note.textContent?"。":"")+err.message;
@@ -277,7 +297,7 @@ function memberTask(change){
 }
 $("#accounts").ontoggle=e=>{
   if($("#accounts").open)return memberTask()(e);
-  clearMemberForm();
+  window.ShiyeUsers.reset();clearMemberForm();
 };
 $("#memberForm").onsubmit=memberTask(async()=>{
   const name=$("#memberName"),username=name.value,password=$("#memberPassword").value;
@@ -315,7 +335,7 @@ $("#exit").onclick=run(async()=>{
   $("#exit").disabled=true;
   try{
     // 等待续期完成再退出，避免稍后到达的续期响应重新写入 Cookie。
-    if(!lanHttp&&(switching||restoring)&&(!await restore()||start!==epoch))return;
+    if(!deadline&&(switching||restoring)&&(!await restore()||start!==epoch))return;
     await api("/admin/remember/logout",{},false);
     sessionEvents?.postMessage("changed");
     reset();
@@ -897,7 +917,7 @@ document.addEventListener("visibilitychange",async()=>{
   // 后台标签可能错过切换通知。核对同一身份后才重新展示。
   if(document.hidden){document.body.hidden=true;return}
   try{
-    if(!lanHttp)await restore();
+    if(!deadline)await restore();
     else if(Date.now()>=deadline)reset();
   }catch(err){showError(err)}
   finally{if(!document.hidden)document.body.hidden=false}

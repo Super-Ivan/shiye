@@ -105,6 +105,8 @@ public final class FeedImport extends ReaderActivity {
                 }
                 if(!session.equals(hub.generation()))throw new IOException();
                 JSONObject catalog=hub.get("sources");
+                if(Hub.remoteResult(catalog)&&!catalog.optBoolean("manage"))
+                    throw new Hub.Problem(403,"此设备只可远程阅读，导入订阅请连接内网");
                 JSONArray sources=catalog.getJSONArray("sources");
                 RssBatch list=retry?batch.retry(sources):RssBatch.parse(raw,sources);
                 String original=raw;

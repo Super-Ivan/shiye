@@ -87,7 +87,7 @@ final class ConnectionPage {
         TextView sync=m.action(hub.routesDisabled()?"恢复自动切换":"同步线路",this::sync);
         access.addView(sync);controls.add(sync);
         LinearLayout manage=card(body);
-        row(manage,"更换服务器或重新配对",()->m.pair(false));
+        row(manage,"更换服务器或重新配对",()->m.pair(LoginPage.Mode.PAIR));
         m.line(manage);
         row(manage,"连接与桌面检查",m::checks);
         m.line(manage);

@@ -149,7 +149,7 @@ class Contract(unittest.TestCase):
         self.assertFalse(self.call('widget/highlights').json['items'])
 
     def test_portal(self):
-        for path in ('/','/app.js','/app.css'):
+        for path in ('/','/app.js','/users.js','/app.css'):
             with self.api.get(path) as r:
                 self.assertEqual(r.status_code,200)
         self.assertEqual(self.api.post('/admin/code',headers=self.headers).status_code,401)

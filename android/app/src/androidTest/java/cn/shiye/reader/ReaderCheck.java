@@ -67,7 +67,9 @@ public final class ReaderCheck extends Instrumentation {
             pageHint();
         }
         @Override void async(Job job,Done done,Failed fail){
-            if("connections".equals(page)||"pair".equals(page)){super.async(job,done,fail);return;}
+            if("connections".equals(page)||"pair".equals(page)||"sources".equals(page)&&getIntent().getBooleanExtra("manage",false)){
+                super.async(job,done,fail);return;
+            }
             if(!"detail".equals(page))throw new AssertionError("unexpected request");
             try{done.accept(items.get(34));}catch(Exception e){throw new AssertionError(e);}
         }
@@ -115,6 +117,8 @@ public final class ReaderCheck extends Instrumentation {
     private boolean inspectPublic;
     private boolean routeProbe;
     private boolean accounts;
+    private boolean register,manage;
+    private String invite;
     private String sample;
     private String probeResult="";
     private String publicShare;
@@ -130,7 +134,10 @@ public final class ReaderCheck extends Instrumentation {
         expectedLan=args==null?"":args.getString("expectedLan","");
         probeUser=args==null?"alice":args.getString("probeUser","alice");
         inspectPublic=args!=null&&"1".equals(args.getString("inspectPublic"));
-        sample=accounts||!publicOrigin.isEmpty()?args.getString("sample"):null;
+        register=args!=null&&"1".equals(args.getString("register"));
+        manage=register&&"1".equals(args.getString("manage"));
+        invite=register?args.getString("invite",""):"";
+        sample=register||accounts||!publicOrigin.isEmpty()?args.getString("sample"):null;
         publicShare=args==null?null:args.getString("publicShare");
         start();
     }
@@ -178,7 +185,10 @@ public final class ReaderCheck extends Instrumentation {
                 a.onBackPressed();
                 if(!a.isFinishing())throw new AssertionError("back");
             }catch(Throwable error){
-                result.putString("failure",error.getClass().getSimpleName()+" "+error.getMessage());
+                StringBuilder trace=new StringBuilder(error.getClass().getSimpleName());
+            for(StackTraceElement frame:error.getStackTrace())if(frame.getClassName().startsWith("cn.shiye.reader"))
+                trace.append(" ").append(frame.getMethodName()).append(":").append(frame.getLineNumber());
+            result.putString("failure",trace.toString());
                 a.finish();
             }
         });
@@ -409,9 +419,19 @@ public final class ReaderCheck extends Instrumentation {
         };
         Hub h=new Hub(isolated);
         try{
+            if(register){
+                if(sample==null||sample.length()<16||publicOrigin.isEmpty()&&routeCert==null)
+                    throw new AssertionError("missing registration fixture");
+                checkRegistration(h);
+                if(publicOrigin.isEmpty()){
+                    if(!probeUser.equals(h.get("session").getString("account")))
+                        throw new AssertionError("registration session");
+                    return;
+                }
+            }
             if(!publicOrigin.isEmpty()){
                 if(sample==null||sample.length()<16)throw new AssertionError("missing temporary account");
-                h.finishPair(h.prepareLogin(publicOrigin,probeUser,sample,routeCert==null?"":routeCert,h.generation()));
+                if(!register)h.finishPair(h.prepareLogin(publicOrigin,probeUser,sample,routeCert==null?"":routeCert,h.generation()));
                 Hub reopened=new Hub(isolated);
                 String[] addresses=reopened.addresses();
                 int route=java.util.Arrays.asList(addresses).indexOf(Hub.enteredOrigin(publicOrigin));
@@ -425,7 +445,7 @@ public final class ReaderCheck extends Instrumentation {
                     throw new AssertionError("unexpected route");
                 if(inspectPublic&&!probeUser.equals(reopened.inspectRoute(connected,true).getString("account")))
                     throw new AssertionError("public session");
-                probeResult=" line="+connected;
+                probeResult+=" line="+connected;
                 return;
             }
             h.pair("https://127.0.0.1:19243","12345678",routeCert);
@@ -504,6 +524,72 @@ public final class ReaderCheck extends Instrumentation {
         }
         return null;
     }
+    private void checkRegistration(Hub h) throws Exception {
+        SampleFeed feed=(SampleFeed)startActivitySync(new Intent(getTargetContext(),Main.class)
+                .putExtra("swipe",true).putExtra("manage",manage).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        Hub original=feed.hub;
+        String target=publicOrigin.isEmpty()?"https://127.0.0.1:19243":publicOrigin;
+        try{
+            runOnMainSync(()->{
+                feed.hub=h;feed.pair();
+                feed.setProfile(target,routeCert==null?"":routeCert);
+                feed.loginRemember.setChecked(false);
+                find(feed.screen,"注册账号").performClick();
+                if(feed.loginRemember.isChecked()||!target.contentEquals(feed.serverAddress.getText()))
+                    throw new AssertionError("lost registration settings");
+                field(feed.screen,"账号").setText(probeUser);
+                field(feed.screen,"密码").setText(sample);
+                field(feed.screen,"确认密码").setText(sample);
+                field(feed.screen,"邀请码").setText(invite);
+                find(feed.screen,"注册并登录").performClick();
+            });
+            Hub.IO.submit(()->{}).get(40,java.util.concurrent.TimeUnit.SECONDS);
+            waitForIdleSync();
+            runOnMainSync(()->{
+                if(!"feed".equals(feed.page)||!h.paired()||!probeUser.equals(h.account())||h.remember())
+                    throw new AssertionError("registration did not activate account");
+            });
+            String prefs=h.prefs.getAll().toString();
+            if(prefs.contains(sample)||!invite.isEmpty()&&prefs.contains(invite))
+                throw new AssertionError("registration secret stored");
+            if(manage)checkManagement(feed,h);
+        }finally{runOnMainSync(()->{feed.hub=original;feed.finish();});waitForIdleSync();}
+    }
+    // 仅在本次新注册的空账号测试，不访问外部订阅。
+    private void checkManagement(SampleFeed feed,Hub h) throws Exception {
+        boolean remote=!publicOrigin.isEmpty();
+        int line=remote?h.prefs.getInt("loginRoute",-1):RoutePolicy.LAN;
+        if(remote&&line<RoutePolicy.DIRECT)throw new AssertionError("expected remote registration");
+        // 登录回调在主线程排入首次线路同步，等它完成再检查线路。
+        Hub.IO.submit(()->{}).get(40,java.util.concurrent.TimeUnit.SECONDS);
+        h.inspectRoute(line,true);
+        JSONObject catalog=h.get("sources");
+        if(Hub.remoteResult(catalog)!=remote||remote&&!catalog.optBoolean("manage")||
+                catalog.getJSONArray("sources").length()!=0||catalog.getJSONArray("groups").length()!=0)
+            throw new AssertionError("expected empty personal catalog");
+        runOnMainSync(()->find(feed.screen,"点此查看或添加订阅源").performClick());
+        Hub.IO.submit(()->{}).get(40,java.util.concurrent.TimeUnit.SECONDS);
+        waitForIdleSync();
+        runOnMainSync(()->{
+            if(!find(feed.screen,"＋ 添加订阅").isShown()||!find(feed.screen,"批量导入 RSS").isShown()||
+                    !find(feed.screen,"新建分组").isShown())throw new AssertionError("missing subscription tools");
+        });
+        String name="fixture_group";
+        for(String action:new String[]{"create","delete"}){
+            boolean create="create".equals(action);
+            JSONObject body=new JSONObject().put("version",catalog.getString("group_version")).put("action",action)
+                    .put("before",create?"":name).put("after",create?name:"");
+            if(create)body.put("members",new org.json.JSONArray());
+            JSONObject edited=h.call("source-groups/edit","POST",body);
+            catalog=h.get("sources");
+            if(remote!=Hub.remoteResult(edited)||remote!=Hub.remoteResult(catalog)||
+                    catalog.getJSONObject("group_ids").has(name)!=create)
+                throw new AssertionError("personal group "+action);
+            if(remote&&(h.prefs.contains("sourceIndex")||h.prefs.getAll().toString().contains(name)))
+                throw new AssertionError("remote catalog stored");
+        }
+        probeResult+="; empty subscriptions, personal group create and delete";
+    }
     private void checkAccounts(Hub h) throws Exception {
         // 与会被保存的测试证书完全独立，仅来自本次临时服务器。
         final String secret=sample;
@@ -516,6 +602,25 @@ public final class ReaderCheck extends Instrumentation {
         });
         if(!"alice".equals(remote.getString("account"))||!remote.getJSONObject("routes").getBoolean("enabled"))
             throw new AssertionError("remote TLS login");
+        boolean managed=remote.getJSONObject("routes").optBoolean("manage");
+        if(managed){
+            String credential=remote.getJSONObject("routes").getString("direct_token");
+            PublicLogin.Transport transport=packet->{
+                if(packet.toString().contains(credential))throw new AssertionError("plaintext credential");
+                return PublicLogin.fetch(h.server(),"connect",packet,h.factory(routeCert));
+            };
+            for(String method:new String[]{"POST","GET"}){
+                JSONObject payload=new JSONObject();
+                if(method.equals("POST"))payload.put("name","Fixture").put("url","https://example.org/feed");
+                JSONObject req=new JSONObject().put("method",method).put("path","sources")
+                        .put("credential",credential).put("body",payload);
+                RoutePolicy.Attempt attempt=new RoutePolicy.Attempt(RoutePolicy.DIRECT);
+                JSONObject result=PublicLogin.remote("https://read.example.org:19093",req,routeCert,transport,attempt);
+                if(!attempt.sent||method.equals("GET")&&(!result.getBoolean("manage")||
+                        result.getJSONArray("sources").length()!=1))throw new AssertionError("remote management");
+            }
+            probeResult+="; encrypted source add and list";
+        }
         String primary=h.account();
         if(!"admin".equals(primary)&&!"reader_fixture".equals(primary))throw new AssertionError("pair account");
         if("reader_fixture".equals(primary)){
@@ -528,7 +633,7 @@ public final class ReaderCheck extends Instrumentation {
         h.disableRoutes(); // 与既有远程授权次数验收隔离。
         h.finishPair(h.prepareLogin(h.server(),"alice",secret,routeCert,h.generation()));
         if(!"alice".equals(h.account())||!"alice".equals(h.get("session").getString("account"))||
-                h.get("items?filter=following").getJSONArray("items").length()!=0)throw new AssertionError("alice session");
+                h.get("items?filter=following").getJSONArray("items").length()!=(managed?1:0))throw new AssertionError("alice session");
         String previous=h.generation();
         String[] keys={"article.marker","items?filter=following","shelf.picks","position.marker","columnSpot.following","groupNames","mode.1"};
         for(String key:keys)h.prefs.edit().putString(key,"alice-fixture").apply();
@@ -549,6 +654,15 @@ public final class ReaderCheck extends Instrumentation {
                 find(feed.screen,"切换账号").performClick();
                 if(!feed.importedCertificate.equals(routeCert)||feed.serverAddress.isEnabled())
                     throw new AssertionError("login binding");
+                find(feed.screen,"注册账号").performClick();
+                field(feed.screen,"账号").setText("canceled_fixture");
+                field(feed.screen,"密码").setText(secret);
+                field(feed.screen,"确认密码").setText(secret);
+                find(feed.screen,"注册并切换").performClick();
+                feed.sessionDialog.cancel();
+                feed.onBackPressed();
+                if(!feed.importedCertificate.equals(routeCert)||field(feed.screen,"密码").length()!=0)
+                    throw new AssertionError("cancel registration");
                 feed.onBackPressed();
                 if(!previous.equals(h.generation())||!h.prefs.contains(keys[0]))throw new AssertionError("cancel login");
                 feed.query="alice search";feed.searching=true;feed.sourceName="alice source";
@@ -641,6 +755,14 @@ public final class ReaderCheck extends Instrumentation {
         throw new AssertionError("saved profile missing");
     }
     private static void checkLoginRules() throws Exception {
+        String shortPass="x2345678",longPass=new String(new char[128]).replace('\0','x');
+        if(!LoginPage.registrationError("a_1",shortPass,shortPass).isEmpty()||
+                !LoginPage.registrationError("a23456789012345678901234",longPass,longPass).isEmpty())
+            throw new AssertionError("valid registration limits");
+        for(String name:new String[]{"ab","admin","1abc","A_1","a234567890123456789012345"})
+            if(LoginPage.registrationError(name,shortPass,shortPass).isEmpty())throw new AssertionError("account name");
+        for(String pass:new String[]{"","1234567"," "+shortPass,shortPass+"　",longPass+"9"})
+            if(LoginPage.registrationError("abc",pass,pass).isEmpty())throw new AssertionError("password limits");
         if(!Hub.enteredOrigin("127.0.0.1").equals("https://127.0.0.1:18443")||
                 !Hub.enteredOrigin("reader.example.org").equals("https://reader.example.org")||
                 !Hub.enteredOrigin("READER.example.org:443/").equals("https://reader.example.org")||
@@ -705,6 +827,24 @@ public final class ReaderCheck extends Instrumentation {
             runOnMainSync(()->{
                 feed.pair();
                 if(field(feed.screen,"密码")==null)throw new AssertionError("account login");
+                feed.setProfile("reader.example.org","");
+                find(feed.screen,"注册账号").performClick();
+                for(String name:new String[]{"密码","确认密码","邀请码"}){
+                    android.widget.EditText field=field(feed.screen,name);
+                    if(field.isSaveEnabled()||field.getImportantForAutofill()!=View.IMPORTANT_FOR_AUTOFILL_NO)
+                        throw new AssertionError("registration retention");
+                }
+                View submit=find(feed.screen,"注册并登录");
+                field(feed.screen,"账号").setText("1bad");submit.performClick();
+                if(!feed.pairMessage.getText().toString().contains("账号"))throw new AssertionError("invalid username");
+                field(feed.screen,"账号").setText("test_user");
+                field(feed.screen,"密码").setText(" invalid");submit.performClick();
+                if(!feed.pairMessage.getText().toString().contains("首尾"))throw new AssertionError("password spaces");
+                field(feed.screen,"密码").setText("sample_password");submit.performClick();
+                if(!feed.pairMessage.getText().toString().contains("不一致"))throw new AssertionError("password mismatch");
+                feed.onBackPressed();
+                if(field(feed.screen,"密码").length()!=0||field(feed.screen,"邀请码")!=null)
+                    throw new AssertionError("back from registration");
                 find(feed.screen,"使用配对码").performClick();
                 if(field(feed.screen,"8 位配对码")==null)throw new AssertionError("code login");
                 View help=find(feed.screen,"帮助与关于");
@@ -1093,6 +1233,10 @@ public final class ReaderCheck extends Instrumentation {
         try{
             if(!getTargetContext().getPackageName().equals("cn.shiye.reader.lab"))throw new AssertionError("debug only");
             checkLoginRules();
+            if(register){
+                pairedRoutes();result.putString("result","PASS registration, auto login and credential storage"+probeResult);
+                finish(Activity.RESULT_OK,result);return;
+            }
             if(!publicOrigin.isEmpty()){
                 pairedRoutes();result.putString("result","PASS public login, routes and credential storage"+(inspectPublic?", public session":"")+probeResult);
                 finish(Activity.RESULT_OK,result);return;
@@ -1155,7 +1299,10 @@ public final class ReaderCheck extends Instrumentation {
             result.putString("result","PASS missing provider, new window link, back, renderer retry, copy, unread and starred scroll, widget cache and batch");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable error){
-            result.putString("failure",error.getClass().getSimpleName()+" "+error.getMessage());
+            StringBuilder trace=new StringBuilder(error.getClass().getSimpleName());
+            for(StackTraceElement frame:error.getStackTrace())if(frame.getClassName().startsWith("cn.shiye.reader"))
+                trace.append(" ").append(frame.getMethodName()).append(":").append(frame.getLineNumber());
+            result.putString("failure",trace.toString());
             finish(Activity.RESULT_CANCELED,result);
         }
     }

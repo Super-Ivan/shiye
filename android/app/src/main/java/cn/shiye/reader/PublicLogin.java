@@ -20,9 +20,9 @@ final class PublicLogin {
     private PublicLogin(){}
 
     static JSONObject exchange(Context ctx,String target,String imported,String action,JSONObject body) throws Exception {
-        if(!"login".equals(action)&&!"pair".equals(action))throw new IOException();
+        if(!"login".equals(action)&&!"pair".equals(action)&&!"register".equals(action))throw new IOException();
         final Hub hub=new Hub(ctx);
-        if(action.equals("login")&&!BuildConfig.SHIYE_DIRECT.isEmpty()&&
+        if(!action.equals("pair")&&!BuildConfig.SHIYE_DIRECT.isEmpty()&&
                 (target.equals(BuildConfig.SHIYE_DIRECT)||target.equals(Hub.DEFAULT)&&imported.isEmpty())){
             String[] urls={Hub.DEFAULT,BuildConfig.SHIYE_DIRECT,BuildConfig.SHIYE_BACKUP};
             // 只自动重试无密码的入口探测。登录请求发出后禁止重放。
@@ -51,12 +51,20 @@ final class PublicLogin {
             factory=hub.factory(imported);
             entry=fetch(target,"entry",null,factory);
         }catch(Hub.Problem e){
-            if(local&&factory!=null&&(e.status==404||e.status==405))
+            if(local&&factory!=null&&!action.equals("register")&&(e.status==404||e.status==405)){
+                if(attempt!=null)attempt.sent=true;
                 return fetch(target,action,body,factory);
+            }
             throw e;
         }
         if(attempt!=null)attempt.sent=true;
         if(!"shiye-1".equals(entry.optString("protocol")))throw new Hub.Problem(0,"无法识别拾页服务器，请核对地址");
+        if("register".equals(action)){
+            String mode=entry.optString("registration");
+            if("invite".equals(mode)&&body.optString("invite").isEmpty())
+                throw new Hub.Problem(400,"请向管理员索取邀请码并填写");
+            if(!"invite".equals(mode)&&!"open".equals(mode))throw problem(403,action);
+        }
         if("login".equals(action)&&"admin".equalsIgnoreCase(body.optString("username"))&&
                 entry.optBoolean("split_admin",true))throw new Hub.Problem(403,MANAGEMENT);
         if("lan".equals(entry.optString("mode"))){
@@ -65,13 +73,29 @@ final class PublicLogin {
             return fetch(target,action,body,factory);
         }
         if(!"remote".equals(entry.optString("mode")))throw new Hub.Problem(403,"该入口没有开启远程登录");
-        if(!"login".equals(action))throw new Hub.Problem(403,"公网请使用账号密码，配对码只在内网使用");
+        if("pair".equals(action))throw new Hub.Problem(403,"公网请使用账号密码，配对码只在内网使用");
         String cert=hub.identityCert(Hub.DEFAULT,imported);
         if(cert.isEmpty())throw new Hub.Problem(0,"首次连接此 Hub 请先导入它的服务器配置");
         return remote(target,body,cert,packet->fetch(target,"connect",packet,null)).put("entryOrigin",target);
     }
 
     private static Hub.Problem problem(int code,String action){
+        if("register".equals(action))return new Hub.Problem(code,switch(code){
+            case 400 -> "请检查账号和密码格式";
+            case 401 -> "邀请码无效、已使用或过期，请向管理员获取新邀请";
+            case 403 -> "服务器未开放注册，请联系管理员";
+            case 409 -> "该账号已存在，请换一个账号名";
+            case 422 -> "服务器账号已满，请联系管理员";
+            case 429 -> "尝试过于频繁，请稍后再试";
+            default -> "未确认注册结果，请先尝试用新账号登录";
+        });
+        if("subscriptions".equals(action))return new Hub.Problem(code,switch(code){
+            case 401,403 -> "订阅管理授权失效，请使用阅读账号重新登录";
+            case 409 -> "来源或分组已存在，或已达到数量上限";
+            case 412 -> "订阅有更新，请刷新后重试";
+            case 422 -> "无法读取此来源，请检查订阅地址";
+            default -> "未确认操作结果，请刷新订阅列表";
+        });
         return new Hub.Problem(code,switch(code){
             case 401 -> "pair".equals(action)?"配对码无效或已过期":"账号或密码错误，或账号已停用";
             case 403 -> "此入口不允许登录，请核对地址或联系管理员";
@@ -82,14 +106,17 @@ final class PublicLogin {
     }
 
     static JSONObject fetch(String origin,String path,JSONObject data,SSLSocketFactory factory) throws Exception {
+        return fetch(origin,path,data,factory,origin.equals(BuildConfig.SHIYE_DIRECT));
+    }
+    private static JSONObject fetch(String origin,String path,JSONObject data,SSLSocketFactory factory,boolean direct) throws Exception {
         HttpsURLConnection c=(HttpsURLConnection)new URL(origin+"/api/v1/"+path).openConnection(Proxy.NO_PROXY);
         try{
             c.setInstanceFollowRedirects(false);c.setUseCaches(false);
             c.setConnectTimeout(path.equals("entry")?(origin.equals(Hub.DEFAULT)?1600:3600):5500);
-            c.setReadTimeout(path.equals("entry")?4000:10000);
+            c.setReadTimeout(path.equals("entry")?4000:path.equals("connect")?35000:10000);
             c.setRequestProperty("Cache-Control","no-store");
             if(factory!=null)c.setSSLSocketFactory(factory);
-            else if(origin.equals(BuildConfig.SHIYE_DIRECT))
+            else if(direct)
                 c.setSSLSocketFactory(new RouteSocketFactory(c.getSSLSocketFactory()));
             if(data!=null){
                 byte[] bytes=data.toString().getBytes(StandardCharsets.UTF_8);
@@ -105,7 +132,7 @@ final class PublicLogin {
                 ByteArrayOutputStream out=new ByteArrayOutputStream();
                 byte[] buf=new byte[4096];int n;
                 while((n=in.read(buf))!=-1){
-                    if(out.size()+n>MAX)throw new IOException();
+                    if(out.size()+n>(path.equals("connect")?16*MAX:MAX))throw new IOException();
                     out.write(buf,0,n);
                 }
                 return new JSONObject(out.toString("UTF-8"));
@@ -113,8 +140,26 @@ final class PublicLogin {
         }finally{c.disconnect();}
     }
 
+    static byte[] manage(Context ctx,String endpoint,String imported,String credential,String path,
+                         String method,JSONObject data,RoutePolicy.Attempt attempt) throws Exception {
+        if(!RoutePolicy.personal(path,method)||attempt.route==RoutePolicy.LAN)throw new IOException();
+        String cert=new Hub(ctx).identityCert(Hub.DEFAULT,imported);
+        if(cert.isEmpty())throw new Hub.Problem(403,"请重新导入服务器配置");
+        JSONObject request=new JSONObject().put("path",path).put("method",method).put("credential",credential)
+                .put("body",data==null?new JSONObject():data);
+        if(request.toString().getBytes(StandardCharsets.UTF_8).length>=4096)
+            throw new Hub.Problem(413,"本次修改太大，请分批操作");
+        JSONObject result=remote(endpoint,request,cert,packet->fetch(endpoint,"connect",packet,null,attempt.route==RoutePolicy.DIRECT),attempt);
+        return result.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
     interface Transport { JSONObject send(JSONObject packet) throws Exception; }
     static JSONObject remote(String origin,JSONObject login,String certificate,Transport transport) throws Exception {
+        return remote(origin,login,certificate,transport,null);
+    }
+    static JSONObject remote(String origin,JSONObject login,String certificate,Transport transport,
+                                     RoutePolicy.Attempt attempt) throws Exception {
+        int capacity=attempt==null?MAX:12*MAX;
         byte[] expected=Base64.decode(certificate,Base64.DEFAULT);
         X509Certificate leaf=(X509Certificate)CertificateFactory.getInstance("X.509")
                 .generateCertificate(new ByteArrayInputStream(expected));
@@ -128,8 +173,8 @@ final class PublicLogin {
         engine.setUseClientMode(true);
         engine.beginHandshake();
         try{
-            ByteBuffer empty=ByteBuffer.allocate(0),output=ByteBuffer.allocate(MAX),app=ByteBuffer.allocate(MAX);
-            ByteBuffer input=ByteBuffer.allocate(MAX);input.flip();
+            ByteBuffer empty=ByteBuffer.allocate(0),output=ByteBuffer.allocate(MAX),app=ByteBuffer.allocate(capacity);
+            ByteBuffer input=ByteBuffer.allocate(capacity);input.flip();
             ByteBuffer request=empty;
             boolean sent=false;
             String channel="";
@@ -160,11 +205,14 @@ final class PublicLogin {
                                 ||!origin.equals(response.getString("origin"))||!response.getBoolean("ready"))
                             throw new SSLException("Hub identity mismatch");
                         request=ByteBuffer.wrap((login.toString()+"\n").getBytes(StandardCharsets.UTF_8));
+                        if(attempt!=null)attempt.sent=true;
                         sent=true;
                         continue;
                     }
                     if(!channel.isEmpty())throw new IOException();
-                    if(response.has("error"))throw problem(response.optInt("status",401),"login");
+                    if(response.has("error"))throw problem(response.optInt("status",401),
+                            attempt!=null?"subscriptions":login.has("invite")?"register":"login");
+                    if(attempt!=null)return response;
                     String lan=Hub.origin(response.getString("lan"));
                     JSONObject routes=response.getJSONObject("routes");
                     if(!routes.optBoolean("enabled")||(!origin.equals(routes.optString("direct"))&&
@@ -177,7 +225,7 @@ final class PublicLogin {
                 JSONObject packet=transport.send(new JSONObject().put("channel",channel).put("data",record));
                 channel=packet.getString("channel");
                 byte[] bytes=Base64.decode(packet.getString("data"),Base64.NO_WRAP);
-                if(bytes.length>MAX)throw new IOException();
+                if(bytes.length>capacity)throw new IOException();
                 input.clear();input.put(bytes);input.flip();
             }
             throw new SSLException("TLS exchange limit");

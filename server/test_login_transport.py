@@ -25,7 +25,7 @@ LAN='https://127.0.0.1:18443'
 class Split(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ,HUB_PRIMARY_USER='',HUB_ACCOUNTS_DIR='',HUB_MOBILE_HTTP='0',
-            HUB_PUBLIC_LOGIN='0',HUB_BROWSER_DIR=''))
+            HUB_PUBLIC_LOGIN='0',HUB_BROWSER_DIR='',HUB_REGISTRATION='closed'))
         test_hub.Contract.setUp(self)
         self.admin=secrets.token_urlsafe()
         self.password=secrets.token_urlsafe()
@@ -96,10 +96,95 @@ class Split(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             accounts.validate_primary()
 
+    def invite(self):
+        return self.api.post('/admin/invitations',json={},headers=self.auth)
+
+    def signup(self,code,name='reader_two',**extra):
+        return self.api.post('/api/v1/register',base_url=LAN,
+                             json=dict(username=name,password=self.password,invite=code,**extra))
+
+    def test_registration_policies(self):
+        self.assertEqual(self.signup('').status_code,403)
+        self.assertEqual(self.invite().status_code,403)
+        with patch.dict(os.environ,HUB_REGISTRATION='open'):
+            self.assertEqual(self.signup('',role='owner').status_code,400)
+            self.assertEqual(self.signup('','admin').status_code,403)
+            self.assertEqual(self.signup('').json['account'],'reader_two')
+            self.assertEqual(self.signup('').status_code,409)
+        self.assertEqual(self.signup('','reader_other').status_code,403)
+
+    def test_invitations(self):
+        os.environ['HUB_REGISTRATION']='invite'
+        ticket=self.invite().json
+        code=ticket['code']
+        self.assertNotIn(code,(self.root/'invitations.json').read_text())
+        listing=self.api.get('/admin/accounts',headers=self.auth).json
+        self.assertNotIn(code,repr(listing))
+        self.assertEqual(len(listing['invitations']),1)
+        self.assertEqual(self.signup(code,USER).status_code,409)
+        self.assertEqual(self.signup(code).status_code,200)
+        self.assertEqual(self.signup(code,'reader_other').status_code,401)
+        reader=self.login('reader_two',self.password)
+        self.assertEqual(self.api.post('/admin/invitations',headers=reader,json={}).status_code,403)
+        ticket=self.invite().json
+        self.assertEqual(self.api.post('/admin/invitations/'+ticket['id'],headers=self.auth,json={'revoke':True}).status_code,200)
+        self.assertEqual(self.signup(ticket['code'],'reader_other').status_code,401)
+        ticket=self.invite().json
+        with patch.object(store,'now',return_value=ticket['expires']):
+            self.assertEqual(self.signup(ticket['code'],'reader_other').status_code,401)
+        self.assertEqual(accounts.members(),['reader_two'])
+
+    def test_personal_scope(self):
+        os.environ.update(HUB_REGISTRATION='invite',HUB_MOBILE_HTTP='1')
+        ticket=self.invite().json
+        with hub.app.test_request_context():
+            result=hub.reader_login(dict(username='second',password=self.password,invite=ticket['code']),True)
+        routes=result['routes']
+        self.assertTrue(routes['manage'])
+        def call(path='sources',method='GET',credential=routes['direct_token'],**body):
+            with hub.app.test_request_context(environ_overrides={'shiye.origin':DIRECT}):
+                return hub.remote_request(dict(path=path,method=method,credential=credential,body=body))
+        self.assertEqual(call()['sources'],[])
+        for bad in (routes['backup_token'],result['token'],''):
+            self.assertEqual(call(credential=bad)['status'],401)
+        self.assertEqual(call('admin/accounts')['status'],403)
+        with patch.object(hub.feeds,'download',return_value=test_hub.xml()):
+            key=call('sources','POST',name='private_fixture',url='https://example.org/feed')['id']
+        self.assertEqual(call()['sources'][0]['name'],'private_fixture')
+        self.assertFalse(call('sources/'+str(key),'PATCH',enabled=False)['enabled'])
+        self.assertEqual(call()['sources'][0]['enabled'],0)
+        self.assertNotIn('private_fixture',repr(self.api.get('/api/v1/sources',headers=self.headers).json))
+        stats=self.api.get('/admin/accounts',headers=self.auth).json['accounts'][1]
+        self.assertNotIn('private_fixture',repr(stats))
+        self.assertEqual(stats['usage']['sources'],1)
+        with store.use('second'),store.db(True) as c:
+            import mobile_access
+            paired=accounts.new_device(c)['token']
+            device=store.digest(paired)
+            mobile_access.follow(c,device)
+            config=mobile_access.config(c,device,paired)
+            self.assertNotIn('manage',config)
+            c.execute("UPDATE source_options SET label='mixed' WHERE id=?",(key,))
+            for label in ('mixed','internal_only'):
+                sid=c.execute("INSERT INTO sources(name,url,category) VALUES(?,?,'manual')",(label,label)).lastrowid
+                c.execute('INSERT INTO source_options(id,label) VALUES(?,?)',(sid,label))
+                hub.register_labels(c,label)
+        catalog=call()
+        self.assertEqual(catalog['groups'],['mixed'])
+        self.assertNotIn('internal_only',repr(catalog))
+        self.assertEqual(call('sources/'+str(sid),'PATCH',enabled=False)['status'],404)
+        self.assertEqual(call('source-groups/edit','POST',action='delete',before='mixed',
+                              version=catalog['group_version'])['status'],403)
+        self.assertEqual(call('source-groups/rename','POST',before='mixed',after='other')['status'],403)
+        self.assertEqual(call()['group_ids'],catalog['group_ids'])
+        self.assertEqual(call(credential=config['direct_token'])['status'],401)
+        self.api.post('/admin/accounts/second',headers=self.auth,json={'password':secrets.token_urlsafe()})
+        self.assertEqual(call()['status'],401)
+
     def test_default_deny(self):
         self.assertEqual(self.remote('entry').json['mode'],'remote')
         self.assertEqual(self.api.get('/api/v1/entry',base_url=LAN).json['mode'],'lan')
-        for path in ('login','pair','mobile-config'):
+        for path in ('login','register','pair','mobile-config','sources'):
             self.assertEqual(self.remote(path,method='POST',json={}).status_code,403)
         self.assertEqual(self.remote('connect',method='POST',json={'password':'fake'}).status_code,400)
         self.assertEqual(self.remote('connect',method='POST',headers=self.headers,json={}).status_code,403)
@@ -119,8 +204,11 @@ class Split(unittest.TestCase):
         ctx.num_tickets=0
         self.enterContext(patch.object(login_transport,'context',return_value=ctx))
         self.activate()
+        os.environ['HUB_REGISTRATION']='invite'
+        invitation=self.invite().json['code']
         for origin,name,secret,code in [(DIRECT,'admin',self.admin,403),(BACKUP,USER,secrets.token_urlsafe(),401),
-                                         (DIRECT,USER,self.password,200),(BACKUP,USER,self.password,200)]:
+                                         (DIRECT,USER,self.password,200),(BACKUP,USER,self.password,200),
+                                         (BACKUP,'reader_tls',self.password,200),(DIRECT,'reader_reuse',self.password,401)]:
             client=ssl.create_default_context(cafile=str(crt))
             inp,out=ssl.MemoryBIO(),ssl.MemoryBIO()
             tls=client.wrap_bio(inp,out,server_hostname='localhost')
@@ -142,16 +230,20 @@ class Split(unittest.TestCase):
                     break
                 except ssl.SSLWantReadError:pump()
             self.assertEqual(json.loads(tls.read(2048))['origin'],origin)
-            tls.write(login_transport.frame(dict(username=name,password=secret)))
+            body=dict(username=name,password=secret)
+            if name in ('reader_tls','reader_reuse'):
+                body['invite']=invitation
+            tls.write(login_transport.frame(body))
             pump()
             self.assertFalse(channel)
             result=json.loads(tls.read(8192))
             self.assertEqual(result.get('status',200),code)
             if code==200:
-                self.assertEqual((result['account'],result['lan']),(USER,LAN))
+                self.assertNotIn('manage',result['routes'])
+                self.assertEqual((result['account'],result['lan']),(name,LAN))
                 for host,label in [(DIRECT,'direct'),(BACKUP,'backup')]:
                     auth={'Authorization':'Bearer '+result['routes'][label+'_token']}
-                    self.assertEqual(self.remote('session',host,headers=auth).json['account'],USER)
+                    self.assertEqual(self.remote('session',host,headers=auth).json['account'],name)
                 self.assertEqual(self.remote('session',headers={'Authorization':'Bearer '+result['token']}).status_code,401)
             else:
                 self.assertNotIn('token',result)

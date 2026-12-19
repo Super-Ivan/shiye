@@ -203,7 +203,7 @@ final class Hub {
 
     private static RoutePolicy routes(JSONObject data) throws Exception {
         return new RoutePolicy(data.getString("direct"),data.getString("backup"),
-                data.getString("direct_token"),data.getString("backup_token"),data.optBoolean("signed",false));
+                data.getString("direct_token"),data.getString("backup_token"),data.optBoolean("signed"),data.optBoolean("manage"));
     }
     private static byte[] routeContext(String target,String session){
         return ("shiye.routes.v1\n"+target+"\n"+session).getBytes(StandardCharsets.UTF_8);
@@ -230,7 +230,8 @@ final class Hub {
         if(!current.isEmpty()){
             try{
                 RoutePolicy old=decryptRoutes(target,session,current);
-                if(old.signed==checked.signed&&old.direct.equals(checked.direct)&&old.backup.equals(checked.backup)&&
+                if(old.signed==checked.signed&&old.manage==checked.manage&&
+                   old.direct.equals(checked.direct)&&old.backup.equals(checked.backup)&&
                    old.directToken.equals(checked.directToken)&&old.backupToken.equals(checked.backupToken)
                    &&prefs.getInt("routeCount",-1)==config.optInt("count",-1)
                    &&prefs.getBoolean("followAll",false)==config.optBoolean("follow",false))return;
@@ -340,12 +341,16 @@ final class Hub {
     JSONObject prepareLogin(String address,String username,String password,String imported,String previous) throws Exception {
         return prepare(address,"login",new JSONObject().put("username",username).put("password",password),imported,previous);
     }
+    JSONObject prepareRegistration(String address,String username,String password,String invite,String imported,String previous) throws Exception {
+        return prepare(address,"register",new JSONObject().put("username",username).put("password",password)
+                .put("invite",invite),imported,previous);
+    }
     private JSONObject prepare(String address,String action,JSONObject body,String imported,String previous) throws Exception {
         if(!previous.equals(generation()))throw new IOException();
         String target=origin(address);
         JSONObject response=PublicLogin.exchange(ctx,target,imported,action,body);
         String user=response.optString("account","");
-        if(action.equals("login")&&(user.isEmpty()||!user.equalsIgnoreCase(body.getString("username"))))
+        if(!action.equals("pair")&&(user.isEmpty()||!user.equalsIgnoreCase(body.getString("username"))))
             throw new Problem(0,"服务器返回的账号不一致");
         String base=origin(response.optString("lan",target));
         String cert=response.has("lan")?response.getString("certificate"):imported;
@@ -493,10 +498,12 @@ final class Hub {
     JSONObject call(String path,String method,JSONObject data,String session) throws Exception {
         if(!session.equals(generation()))throw new IOException();
         JSONObject result=request(server(),prefs.getString("certificate",""),path,method,data,session);
-        if(remoteResult(result))return result;
         // 网络写入成功即更新桌面，即使用户已离开编辑页、回调被丢弃。
         if(path.equals("sources")||path.startsWith("sources/")||path.startsWith("source-groups/")){
-            if(method.equals("GET"))Shelf.sources(this,session,result);
+            // 远程目录仅在内存中使用。修改后仍要清除本机旧快照。
+            if(method.equals("GET")){
+                if(!remoteResult(result))Shelf.sources(this,session,result);
+            }
             else Shelf.changed(this,session,path,data);
         }
         return result;
@@ -509,7 +516,11 @@ final class Hub {
     private JSONObject request(String target,String imported,String path,String method,JSONObject data,String session) throws Exception {
         Reply reply=receive(target,imported,path,method,data,session);
         String text=new String(reply.bytes,StandardCharsets.UTF_8);
-        return reply.remote?new RemoteResult(text):new JSONObject(text);
+        if(!reply.remote)return new JSONObject(text);
+        RemoteResult result=new RemoteResult(text);
+        // 普通远程阅读响应不能授予编辑权限。
+        if(!reply.personal&&path.equals("sources"))result.remove("manage");
+        return result;
     }
     byte[] picture(String path,String session) throws Exception {
         if(!path.matches("items/[0-9a-f]{32}/images/[0-9]+/[0-9]+")||session.isEmpty())throw new IOException();
@@ -518,9 +529,11 @@ final class Hub {
 
     private static final class Reply {
         final byte[] bytes;
-        final boolean remote;
+        final boolean remote,personal;
         final int route;
-        Reply(byte[] bytes,int route){this.bytes=bytes;this.route=route;this.remote=route!=RoutePolicy.LAN;}
+        Reply(byte[] bytes,int route,boolean personal){
+            this.bytes=bytes;this.route=route;this.remote=route!=RoutePolicy.LAN;this.personal=personal;
+        }
     }
 
     private Reply receive(String target,String imported,String path,String method,JSONObject data,String session) throws Exception {
@@ -532,15 +545,16 @@ final class Hub {
     private Reply receive(String target,String imported,String path,String method,JSONObject data,String session,
                           Integer probe,JSONObject candidate) throws Exception {
         if(jobSession.get()!=null&&!session.equals(jobSession.get()))throw new IOException();
-        if(path.equals("pair")||path.equals("login"))throw new IOException();
+        if(path.equals("pair")||path.equals("login")||path.equals("register"))throw new IOException();
         boolean checking=candidate!=null;
+        boolean personal=RoutePolicy.personal(path,method);
         if(checking&&(!path.equals("session")||!method.equals("GET")))throw new IOException();
         RoutePolicy savedRoutes=checking&&candidate.has("routes")?routes(candidate.getJSONObject("routes")):null;
         String iv=checking?candidate.getString("savedId"):binding();
         int last=RoutePolicy.LAN;
         if(checking){
             if(savedRoutes!=null)last=savedRoutes.backup.isEmpty()?RoutePolicy.DIRECT:RoutePolicy.BACKUP;
-        }else if(!iv.isEmpty()&&routesEnabled()&&RoutePolicy.canSwitch(path,method))
+        }else if(!iv.isEmpty()&&routesEnabled()&&(RoutePolicy.canSwitch(path,method)||personal))
             last=prefs.getBoolean("routeBackup",false)?RoutePolicy.BACKUP:RoutePolicy.DIRECT;
         long handle=last==RoutePolicy.LAN?0:network();
         int first=last==RoutePolicy.LAN?RoutePolicy.LAN:recent.first(iv,handle,android.os.SystemClock.elapsedRealtime());
@@ -556,10 +570,13 @@ final class Hub {
             boolean remote=attempt.route!=RoutePolicy.LAN;
             HttpsURLConnection conn=null;
             try{
-                boolean signed=false;
+                boolean signed=false,manage=false;
                 String endpoint=target,credential="";
                 if(remote){
                     RoutePolicy policy=checking?savedRoutes:decryptRoutes(target,session,iv);
+                    manage=policy.manage&&personal;
+                    if(!manage&&!RoutePolicy.allowed(path,method))
+                        throw new Problem(403,"此设备只可远程阅读，管理订阅请连接内网");
                     signed=policy.signed;
                     boolean direct=attempt.route==RoutePolicy.DIRECT;
                     endpoint=direct?policy.direct:policy.backup;
@@ -571,6 +588,12 @@ final class Hub {
                 if(attempt.route==RoutePolicy.DIRECT){
                     RoutePolicy.requireDirect(InetAddress.getAllByName(url.getHost()));
                     if(!checking)checkSession(target,imported,session,iv);
+                }
+                if(manage){
+                    byte[] bytes=PublicLogin.manage(ctx,endpoint,imported,credential,path,method,data,attempt);
+                    checkSession(target,imported,session,iv);
+                    recent.remember(attempt.route,iv,handle,android.os.SystemClock.elapsedRealtime());
+                    return new Reply(bytes,attempt.route,true);
                 }
                 conn=(HttpsURLConnection)(remote?url.openConnection(Proxy.NO_PROXY):url.openConnection());
                 if(attempt.route==RoutePolicy.DIRECT)
@@ -588,7 +611,7 @@ final class Hub {
                 byte[] bytes=exchange(conn,path,method,payload,session,attempt,switching,target,imported,iv,checking);
                 if(!checking)checkSession(target,imported,session,remote?iv:null);
                 if(!checking&&switching)recent.remember(attempt.route,iv,handle,android.os.SystemClock.elapsedRealtime());
-                return new Reply(bytes,attempt.route);
+                return new Reply(bytes,attempt.route,false);
             }catch(Exception failed){
                 if(remote)recent.invalidate(iv,handle);
                 throw failed;

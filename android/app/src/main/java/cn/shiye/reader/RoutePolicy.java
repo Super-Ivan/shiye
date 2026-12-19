@@ -15,12 +15,16 @@ final class RoutePolicy {
     private static final String ITEM="items/[0-9a-f]{32}";
     private static final String DOMAIN="(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}";
     final String direct,backup,directToken,backupToken;
-    final boolean signed;
+    final boolean signed,manage;
 
     RoutePolicy(String direct,String backup,String directToken,String backupToken) throws IOException {
         this(direct,backup,directToken,backupToken,false);
     }
     RoutePolicy(String direct,String backup,String directToken,String backupToken,boolean signed) throws IOException {
+        this(direct,backup,directToken,backupToken,signed,false);
+    }
+    RoutePolicy(String direct,String backup,String directToken,String backupToken,boolean signed,boolean manage) throws IOException {
+        this.manage=signed&&manage;
         this.signed=signed;
         this.direct=endpoint(direct);
         this.backup=backup.isEmpty()?"":endpoint(backup);
@@ -61,6 +65,13 @@ final class RoutePolicy {
             }
         }catch(URISyntaxException ignored){}
         throw new IOException();
+    }
+
+    // 仅可通过单次端到端加密会话执行，不增加普通远程 HTTP 路由。
+    static boolean personal(String path,String method){
+        return ("sources".equals(path)&&("GET".equals(method)||"POST".equals(method)))
+                ||("PATCH".equals(method)&&path.matches("sources/[1-9][0-9]{0,9}"))
+                ||("POST".equals(method)&&path.matches("sources/[1-9][0-9]{0,9}/edit|source-groups/(edit|rename)"));
     }
 
     static boolean allowed(String path,String method){

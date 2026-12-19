@@ -60,7 +60,9 @@ class Channel:
                     raise ValueError()
                 if self.body.endswith(b'\n'):
                     data=json.loads(bytes(self.body).decode('utf8'))
-                    if not isinstance(data,dict) or set(data)!={'username','password'}:
+                    if not isinstance(data,dict) or set(data) not in (
+                            {'username','password'},{'username','password','invite'},
+                            {'credential','method','path','body'}):
                         raise ValueError()
                     return data
         except ssl.SSLWantReadError:
@@ -99,5 +101,8 @@ def exchange(origin,data,login):
             return {'channel':channel,'data':base64.b64encode(session.output.read()).decode()}
     # A single-use channel is consumed before any password verification.
     result=login(credentials)
-    session.tls.write(frame(result))
+    encoded=frame(result)
+    if len(encoded)>700000:
+        encoded=frame({'error':'response_limit','status':413})
+    session.tls.write(encoded)
     return {'channel':'','data':base64.b64encode(session.output.read()).decode()}

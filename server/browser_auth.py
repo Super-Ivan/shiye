@@ -11,6 +11,7 @@ import tempfile
 import store
 
 COOKIE='__Secure-shiye-browser'
+HTTP_COOKIE='shiye-lan-browser'
 PATH='/admin/remember'
 LIFETIME=90*86400
 SESSION=4*3600
@@ -113,19 +114,21 @@ def save(grants):
     atomic(file(),json.dumps(grants))
 
 
-def identify(cookie):
-    if not cookie or not re.fullmatch('[A-Za-z0-9_-]{43}',cookie):
+def identify(cookie,binding=''):
+    if binding is None or not cookie or not re.fullmatch('[A-Za-z0-9_-]{43}',cookie):
         return ''
-    return hashlib.sha256(cookie.encode()).hexdigest()
+    return hashlib.sha256((binding+cookie).encode()).hexdigest()
 
 
-def issue(now,remember,previous):
+def issue(now,remember,previous,binding=''):
+    if binding is None:
+        raise ValueError()
     grants=active(now)
-    grants.pop(identify(previous),None)
+    grants.pop(identify(previous,binding),None)
     while len(grants)>=24:
         del grants[min(grants,key=lambda k:grants[k]['expires'])]
     cookie=secrets.token_urlsafe(32)
-    key=identify(cookie)
+    key=identify(cookie,binding)
     grants[key]=dict(expires=now+(LIFETIME if remember else SESSION),remember=remember,
                      epoch=hashlib.sha256(credential().encode()).hexdigest())
     save(grants)

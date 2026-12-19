@@ -72,6 +72,25 @@ def _save(c,device,routes,scope):
                  VALUES(?,?,?,?)""",(device,secrets.token_hex(32),binding(routes),scope))
 
 
+def can_manage(c,device,grant):
+    return bool(mobile_gateway.public_login() and mobile_gateway.proxy_http() and following(grant)
+                and c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_logins'").fetchone()
+                and c.execute('SELECT 1 FROM account_logins WHERE device=?',(device,)).fetchone())
+
+
+def personal_device(c,origin,credential):
+    # 凭据只在 Hub 内层 TLS 中接收，不能把外层代理的请求头当作管理凭据。
+    routes=mobile_gateway.origins()
+    if not origin or origin not in routes or not isinstance(credential,str) or not re.fullmatch(r'[a-zA-Z0-9_-]{43}',credential):
+        return None
+    column='direct_hash' if routes[0]==origin else 'backup_hash'
+    row=c.execute(f"""SELECT g.* FROM mobile_grants g JOIN devices d ON d.key=g.device
+                      WHERE g.{column}=? AND g.binding=? AND g.expires>?""",
+                  (feeds.digest(credential),binding(routes),store.now())).fetchone()
+    if row and can_manage(c,row['device'],row):
+        return row['device']
+
+
 def config(c,device,credential):
     routes=mobile_gateway.origins()
     if not routes[0]:
@@ -85,6 +104,8 @@ def config(c,device,credential):
         salt=secrets.token_hex(32)
         c.execute('UPDATE mobile_grants SET salt=? WHERE device=?',(salt,device))
     result=dict(enabled=True,direct=routes[0],backup=routes[1],count=len(selected),follow=following(grant))
+    if can_manage(c,device,grant):
+        result['manage']=True
     if mobile_gateway.proxy_http():
         result['signed']=True
     hashes=[]

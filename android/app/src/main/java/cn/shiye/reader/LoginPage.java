@@ -9,30 +9,33 @@ import android.widget.*;
 import java.util.Arrays;
 import org.json.*;
 
-/** 登录、切换和重新配对共用同一个表单。所有成功回调均受发起页及原会话约束。 */
+/** 登录、注册和配对共用地址与切换确认。所有成功回调均受发起页及原会话约束。 */
 final class LoginPage {
+    enum Mode { LOGIN, REGISTER, PAIR }
+    final Mode mode;
     private final Main m;
     private final Hub hub;
-    private final boolean login,replacing;
+    private final boolean replacing;
     private final String previous;
     private final int version;
-    private EditText address,username,code;
+    private EditText address,username,code,confirm,invite;
     private CheckBox remember;
     private TextView connect,choices;
     private boolean busy;
 
-    LoginPage(Main main,boolean login){
-        m=main;hub=m.hub;this.login=login;
+    LoginPage(Main main,Mode mode){
+        m=main;hub=m.hub;this.mode=mode;
         previous=hub.generation();replacing=hub.paired();version=m.version;
     }
-    private boolean current(){
-        return !busy&&version==m.version&&previous.equals(hub.generation())&&!m.isFinishing()&&!m.isDestroyed();
+    private boolean active(){
+        return version==m.version&&previous.equals(hub.generation())&&!m.isFinishing()&&!m.isDestroyed();
     }
+    private boolean current(){return !busy&&active();}
     void show(){
         ScrollView scroll=new ScrollView(m);
         m.add(m.screen,scroll,Main.MATCH,0,1);
         LinearLayout panel=m.box(false);m.pad(panel,24,22);scroll.addView(panel);
-        if(!replacing){
+        if(!replacing&&mode!=Mode.REGISTER){
             LinearLayout brand=m.box(true);
             ImageView logo=new ImageView(m);logo.setImageResource(R.drawable.mark);m.add(brand,logo,m.dp(44),m.dp(44),0);
             brand.addView(m.text("  拾页",29,Main.INK,true));panel.addView(brand);
@@ -40,47 +43,55 @@ final class LoginPage {
         }
         choices=m.action("选择已记住的账号",this::list);
         choices.setBackground(m.round(Main.MINT,14));
-        choices.setVisibility(hub.saved.any()?View.VISIBLE:View.GONE);panel.addView(choices);
+        choices.setVisibility(mode!=Mode.REGISTER&&hub.saved.any()?View.VISIBLE:View.GONE);panel.addView(choices);
         m.gap(panel,10);
-        if(!login)panel.addView(m.text("在内网管理页选择「配对手机」，输入 10 分钟内有效的一次性码。",14,Main.MUTED,false));
+        if(mode==Mode.PAIR)panel.addView(m.text("在内网管理页选择「配对手机」，输入 10 分钟内有效的一次性码。",14,Main.MUTED,false));
+        if(mode==Mode.REGISTER)panel.addView(m.text("创建个人阅读账号，注册成功后自动登录。",14,Main.MUTED,false));
         LinearLayout label=m.box(true);
         m.fill(label,m.text("服务器地址",14,Main.MUTED,true));
-        if(login&&!BuildConfig.SHIYE_DIRECT.isEmpty())
+        if(mode!=Mode.PAIR&&!BuildConfig.SHIYE_DIRECT.isEmpty())
             label.addView(m.action("预设线路",this::presets));
         panel.addView(label);
         address=m.serverAddress=m.edit("域名或 IP，可带端口");
         address.setSaveEnabled(false);
         address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
         panel.addView(address);
-        if(replacing&&login&&hub.routesEnabled())panel.addView(m.action("选择已验证的线路",this::endpoints));
-        username=m.edit("账号");code=m.password=m.edit(login?"密码":"8 位配对码");
-        if(login){
+        if(replacing&&mode!=Mode.PAIR&&hub.routesEnabled())panel.addView(m.action("选择已验证的线路",this::endpoints));
+        username=m.edit("账号");code=secretField(mode==Mode.PAIR?"8 位配对码":"密码");
+        if(mode!=Mode.PAIR){
             username.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
             username.setSaveEnabled(false);username.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
             panel.addView(username);
-            code.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            if(mode==Mode.REGISTER)panel.addView(m.text("3–24 位，小写字母开头，可用小写字母、数字和下划线。",13,Main.MUTED,false));
         }else{
             code.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
             code.setFilters(new InputFilter[]{new InputFilter.LengthFilter(8)});code.setLetterSpacing(.18f);
         }
-        code.setSaveEnabled(false);code.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);panel.addView(code);
+        panel.addView(code);
+        if(mode==Mode.REGISTER){
+            panel.addView(m.text("8–128 个字符，首尾不能有空格。",13,Main.MUTED,false));
+            confirm=secretField("确认密码");panel.addView(confirm);
+            invite=secretField("邀请码");panel.addView(invite);
+            panel.addView(m.text("私有站点需邀请码，请向管理员索取。开放站点可留空。",13,Main.MUTED,false));
+        }
         remember=m.loginRemember=new CheckBox(m);remember.setText("记住此账号，切换时免输密码");
         remember.setTextColor(Main.INK);remember.setChecked(true);panel.addView(remember);
         m.pairMessage=m.text("",14,Main.RED,false);panel.addView(m.pairMessage);m.gap(panel,8);
         connect=m.primary(title(),this::submit);panel.addView(connect);
-        panel.addView(m.action(login?"使用配对码":"使用账号密码登录",()->{
-            if(!current())return;
-            String target=address.getText().toString(),cert=m.importedCertificate;
-            m.pair(!login);m.setProfile(target,cert);m.loginRemember.setChecked(remember.isChecked());
-        }));
+        if(mode==Mode.LOGIN){
+            m.gap(panel,10);
+            TextView register=m.action("注册账号",()->changeTo(Mode.REGISTER));
+            register.setBackground(m.round(Main.MINT,14));panel.addView(register);
+            panel.addView(m.action("使用配对码",()->changeTo(Mode.PAIR)));
+        }else panel.addView(m.action("使用账号密码登录",()->changeTo(Mode.LOGIN)));
         m.profileAction=m.action("导入服务器配置",this::importProfile);
         String initial=hub.server();
         if(!replacing&&initial.equals("https://127.0.0.1:18443"))initial="";
         m.setProfile(initial,replacing?hub.prefs.getString("certificate",""):"");
-        if(login){
+        if(mode!=Mode.PAIR){
             m.editDomain=m.action("使用此证书连接公网域名",()->{
                 if(!current())return;
-                address.setEnabled(true);address.setText("");address.requestFocus();code.setText("");
+                address.setEnabled(true);address.setText("");address.requestFocus();clearSecrets();
                 m.editDomain.setVisibility(View.GONE);
             });
             m.editDomain.setVisibility(m.importedCertificate.isEmpty()?View.GONE:View.VISIBLE);
@@ -95,7 +106,23 @@ final class LoginPage {
         ConnectionPage.webLink(m,extra);
         if(XPage.config(m).getInt("xMode",0)!=3)extra.addView(m.action("直接浏览 X 推荐",()->XPage.open(m)));
         extra.addView(m.action("X 打开方式",()->XPage.settings(m)));
-        extra.addView(m.text("只加密保存设备授权，不保存密码。共享设备请取消记住并在使用后退出。",13,Main.MUTED,false));
+        extra.addView(m.text("只加密保存设备授权，不保存密码或邀请码。共享设备请取消记住并在使用后退出。",13,Main.MUTED,false));
+    }
+    private EditText secretField(String hint){
+        EditText field=m.edit(hint);
+        field.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        field.setSaveEnabled(false);field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        return field;
+    }
+    void clearSecrets(){
+        code.setText("");
+        if(confirm!=null){confirm.setText("");invite.setText("");}
+    }
+    void changeTo(Mode next){
+        if(!active()||busy&&mode!=Mode.REGISTER)return;
+        String target=address.getText().toString(),cert=m.importedCertificate;
+        m.pair(next);m.setProfile(target,cert);m.loginRemember.setChecked(remember.isChecked());
+        if(busy)m.pairMessage.setText("已取消自动登录。注册请求可能已送达，请尝试登录。");
     }
     private void presets(){
         if(!current())return;
@@ -103,12 +130,12 @@ final class LoginPage {
         String[] labels={"自动选择（推荐）","IPv6 直连\n"+urls[1],"备用域名\n"+urls[2]};
         m.sessionDialog=new AlertDialog.Builder(m).setTitle("选择登录线路")
             .setItems(Arrays.copyOf(labels,urls[2].isEmpty()?2:3),(dialog,i)->{
-                if(current()){m.setProfile(urls[i],"");code.setText("");}
+                if(current())m.setProfile(urls[i],"");
             }).setNegativeButton("取消",null).show();
     }
     private void importProfile(){
         if(!current())return;
-        if(!m.importedCertificate.isEmpty()){m.setProfile("","");code.setText("");return;}
+        if(!m.importedCertificate.isEmpty()){m.setProfile("","");return;}
         try{
             m.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                     .setType("*/*"),Main.OPEN_PROFILE);
@@ -126,25 +153,49 @@ final class LoginPage {
             }).setNegativeButton("取消",null).show();
         },e->m.pairMessage.setText(Hub.message(e)));
     }
-    private String title(){return login?(replacing?"登录并切换":"登录"):"确认配对";}
+    private String title(){
+        if(mode==Mode.REGISTER)return replacing?"注册并切换":"注册并登录";
+        return mode==Mode.LOGIN?(replacing?"登录并切换":"登录"):"确认配对";
+    }
+    static String registrationError(String name,String password,CharSequence confirmation){
+        if(name.equals("admin"))return "admin 为保留名称，请换一个账号";
+        if(!name.matches("[a-z][a-z0-9_]{2,23}"))
+            return "账号需以小写字母开头，限 3–24 位小写字母、数字或下划线";
+        int count=password.codePointCount(0,password.length());
+        if(count<8||count>128||Character.isSpaceChar(password.codePointAt(0))||
+                Character.isSpaceChar(password.codePointBefore(password.length()))||
+                password.matches("(?s).*[\\x00-\\x1f\\x7f].*"))
+            return "密码需为 8–128 个字符，首尾不能有空格";
+        return password.contentEquals(confirmation)?"":"两次输入的密码不一致";
+    }
     private void submit(){
         if(!current())return;
-        String user=username.getText().toString().trim();
+        String user=mode==Mode.REGISTER?username.getText().toString():username.getText().toString().trim();
         String target;
         try{target=Hub.enteredOrigin(address.getText().toString());}
         catch(Hub.Problem e){m.pairMessage.setText(e.getMessage());return;}
-        if(login&&(user.isEmpty()||code.length()==0)){m.pairMessage.setText("请输入账号和密码");return;}
-        if(!login&&code.length()!=8){m.pairMessage.setText("请输入完整的 8 位配对码");return;}
+        if(mode==Mode.REGISTER){
+            String error=registrationError(user,code.getText().toString(),confirm.getText());
+            if(!error.isEmpty()){m.pairMessage.setText(error);return;}
+            if(invite.length()>128){m.pairMessage.setText("邀请码过长，请核对后再试");return;}
+        }
+        if(mode==Mode.LOGIN&&(user.isEmpty()||code.length()==0)){m.pairMessage.setText("请输入账号和密码");return;}
+        if(mode==Mode.PAIR&&code.length()!=8){m.pairMessage.setText("请输入完整的 8 位配对码");return;}
         String cert=m.importedCertificate;
         boolean keep=remember.isChecked();
         Runnable send=()->{
             if(!current())return;
-            String secret=code.getText().toString();code.setText("");
-            run(()->(login?hub.prepareLogin(target,user,secret,cert,previous):
-                    hub.preparePair(target,secret,cert,previous)).put("remember",keep));
+            String secret=code.getText().toString(),invitation=invite==null?"":invite.getText().toString().trim();
+            clearSecrets();
+            run(()->(switch(mode){
+                case REGISTER -> hub.prepareRegistration(target,user,secret,invitation,cert,previous);
+                case LOGIN -> hub.prepareLogin(target,user,secret,cert,previous);
+                case PAIR -> hub.preparePair(target,secret,cert,previous);
+            }).put("remember",keep));
         };
         if(!replacing)send.run();
-        else m.sessionDialog=new AlertDialog.Builder(m).setTitle(login?"切换到 "+user+"？":"确认重新配对？")
+        else m.sessionDialog=new AlertDialog.Builder(m).setTitle(mode==Mode.PAIR?"确认重新配对？":
+                (mode==Mode.REGISTER?"注册并切换到 ":"切换到 ")+user+"？")
                 .setMessage(target+"\n\n"+notice()).setNegativeButton("取消",null)
                 .setPositiveButton("确认切换",(d,i)->send.run()).show();
     }
@@ -157,11 +208,13 @@ final class LoginPage {
         busy=true;choices.setEnabled(false);connect.setEnabled(false);connect.setText("正在验证…");
         boolean editable=address.isEnabled();
         remember.setEnabled(false);username.setEnabled(false);code.setEnabled(false);
+        if(confirm!=null){confirm.setEnabled(false);invite.setEnabled(false);}
         m.profileAction.setEnabled(false);address.setEnabled(false);m.pairMessage.setText("");
         m.async(job,m::activate,e->{
-            busy=false;choices.setEnabled(true);choices.setVisibility(hub.saved.any()?View.VISIBLE:View.GONE);
+            busy=false;choices.setEnabled(true);choices.setVisibility(mode!=Mode.REGISTER&&hub.saved.any()?View.VISIBLE:View.GONE);
             connect.setEnabled(true);connect.setText(title());m.profileAction.setEnabled(true);
             remember.setEnabled(true);username.setEnabled(true);code.setEnabled(true);
+            if(confirm!=null){confirm.setEnabled(true);invite.setEnabled(true);}
             address.setEnabled(editable);m.pairMessage.setText(Hub.message(e));
         });
     }

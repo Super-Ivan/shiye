@@ -77,7 +77,7 @@ def change_primary(changes):
     return None
 
 
-def create(name,password):
+def create(name,password,*,before_publish=None):
     if not store.member_name(name):
         raise ValueError()
     dest=store.member_path(name)
@@ -94,6 +94,8 @@ def create(name,password):
             c.execute('INSERT INTO profile VALUES(?,?,1)',(name,record))
         path.chmod(0o600)
         # 原子发布，重名时不覆盖其他库。
+        if before_publish:
+            before_publish()
         os.link(path,dest)
     return None
 
@@ -135,7 +137,12 @@ def verify(name,password):
     return browser.check(password,record)
 
 
-def new_device(c):
+def new_device(c,*,account_login=False):
     token=secrets.token_urlsafe(32)
     c.execute('INSERT INTO devices VALUES(?,?)',(store.digest(token),store.now()))
+    # 只有新版本的密码登录可管理远程订阅。旧设备与配对设备保持阅读权限。
+    if account_login:
+        c.execute("""CREATE TABLE IF NOT EXISTS account_logins(
+            device TEXT PRIMARY KEY REFERENCES devices(key) ON DELETE CASCADE)""")
+        c.execute('INSERT INTO account_logins VALUES(?)',(store.digest(token),))
     return {'token':token,'account':store.space.get()}

@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>拾页 · 信息中心</title><link rel="stylesheet" href="/app.css"><script defer src="/app.js"></script>
+<title>拾页 · 信息中心</title><link rel="stylesheet" href="/app.css">
+<script defer src="/users.js"></script><script defer src="/app.js"></script>
 <header><strong><span>拾</span> 拾页</strong><small id="identity">信息中心</small><button hidden id="exit">退出 / 切换</button></header>
 <main>
 <form id="login" method="post">
@@ -10,7 +11,7 @@
 <label class="keep"><input id="remember" type="checkbox" checked>记住这台设备</label>
 <small>个人设备保留 90 天，经常使用自动续期。共用设备请取消勾选。</small>
 <button class="primary">登录</button>
-<details><summary>如何获取账号或找回密码？</summary><p>请联系管理员创建账号或重置密码。管理员首次用 admin 和管理密码登录，按提示为主阅读账号设置密码。</p></details>
+<details><summary>如何获取账号或找回密码？</summary><p>可在 App 点「注册账号」。如需邀请码、代建账号或重置密码，请联系管理员。管理员首次用 admin 和管理密码登录，按提示为主阅读账号设置密码。</p></details>
 </form>
 <p id="error" role="alert"></p>
 <section hidden id="desk">
@@ -28,6 +29,7 @@
 <button id="revokeBrowsers">退出所有浏览器</button>
 <p id="securityNote" role="status"></p></details>
 <details hidden id="accounts"><summary>管理用户</summary>
+<div id="userOverview" hidden></div>
 <p id="accountHint">每个阅读账号有独立的订阅、设备和阅读记录。</p>
 <form id="memberForm" method="post" autocomplete="off">
 <label>阅读账号<input id="memberName" required pattern="[a-z][a-z0-9_]{2,23}" maxlength="24" autocapitalize="none" spellcheck="false" aria-describedby="nameHint"></label>
@@ -36,7 +38,24 @@
 <div class="sourceTools"><button class="primary" id="saveMember">创建用户</button>
 <button type="button" hidden id="cancelReset">取消</button></div>
 </form>
-<p id="memberMessage" role="status"></p><div id="memberList"></div>
+<p id="memberMessage" role="status"></p>
+<section id="invitePanel" hidden>
+<b>注册邀请</b>
+<div id="inviteCreate">
+<p>每个邀请码可注册一个阅读账号，24 小时内有效。用完或失效后请重新生成。</p>
+<button type="button" id="inviteNew">生成邀请码</button>
+</div>
+<div id="inviteResult" hidden>
+<b id="inviteReference"></b>
+<p>邀请码仅显示这一次，1 分钟后自动隐藏。请只发给受邀人。</p>
+<code id="inviteCode" tabindex="0" aria-label="邀请码"></code>
+<div class="sourceTools"><button type="button" id="inviteCopy">复制邀请码</button>
+<button type="button" id="inviteHide">立即隐藏</button></div>
+<p role="status" id="inviteMessage"></p>
+</div>
+<div id="inviteList" aria-live="polite"></div>
+</section>
+<div id="memberList"></div>
 </details>
 <details id="subscriptions"><summary>管理订阅源</summary>
 <p>这里的更改会同步到此账号的所有配对设备。暂停后保留已有内容和收藏。</p>

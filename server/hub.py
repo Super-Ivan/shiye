@@ -29,6 +29,7 @@ import browser_auth as browser
 import store
 import accounts
 import login_transport
+import registration
 from manage import make_code
 from store import init, ingest, now, query, expose, FIELDS, JOIN
 
@@ -51,6 +52,9 @@ def db(write=False):
             raise PermissionError('disabled account')
         if has_request_context():
             if 'key' in g and not c.execute('SELECT 1 FROM devices WHERE key=?',(g.key,)).fetchone():
+                abort(401)
+            if 'personal' in g and mobile_access.personal_device(
+                    c,request.environ['shiye.origin'],g.personal['credential'])!=g.key:
                 abort(401)
             if 'admin' in g and not valid_admin(g.admin):
                 abort(401)
@@ -232,6 +236,8 @@ def failure(exc):
 
 
 def payload():
+    if 'personal' in g:
+        return g.personal['body']
     data = request.get_json(silent=True)
     if not isinstance(data,dict):
         raise ValueError()
@@ -265,7 +271,7 @@ def auth():
         if ipaddress.ip_address(request.remote_addr) not in lan:
             return {'error':'lan_only'},403
     if request.environ.get('shiye.web'):
-        if (request.endpoint in ('pair','resume') or request.headers.get('Authorization','').startswith('Bearer ')
+        if (request.endpoint=='pair' or request.headers.get('Authorization','').startswith('Bearer ')
                 or (request.method not in ('GET','HEAD') and request.headers.get('Origin')!='http://'+request.host)):
             return {'error':'denied'},403
     if request.endpoint in ('health','pair','portal','login','resume','phone_login','entry'):
@@ -279,10 +285,10 @@ def auth():
                 store.space.set(admins[g.admin][4])
             if valid_admin(g.admin):
                 if store.space.get()==accounts.OWNER and store.primary_user()!=accounts.OWNER and request.endpoint not in (
-                        'manage_accounts','change_account','downloads','download','connection','logout',
+                        'manage_accounts','change_account','invitation','downloads','download','connection','logout',
                         'change_password','revoke_browsers'):
                     return {'error':'management_only'},403
-                if store.space.get()!=accounts.OWNER and request.endpoint in ('manage_accounts','change_account'):
+                if store.space.get()!=accounts.OWNER and request.endpoint in ('manage_accounts','change_account','invitation'):
                     return {'error':'denied'},403
                 if not store.original_space() and request.endpoint in ('import_notes','withdraw_note'):
                     return {'error':'denied'},403
@@ -316,6 +322,7 @@ def private(response):
 
 
 @app.get('/')
+@app.get('/users.js')
 @app.get('/app.js')
 @app.get('/app.css')
 def portal():
@@ -329,7 +336,7 @@ def valid_admin(key):
     expires,epoch,grant,web,name=entry
     if web!=bool(request.environ.get('shiye.web')) or name!=store.space.get():
         return False
-    if request.path.startswith(browser.PATH+'/') and grant and browser.identify(request.cookies.get(browser.COOKIE))!=grant:
+    if request.path.startswith(browser.PATH+'/') and grant and browser.identify(browser_cookie(),browser_binding())!=grant:
         return False
     return expires>now() and epoch==feeds.digest(browser.credential()) and (not grant or grant in browser.active(now()))
 
@@ -350,17 +357,37 @@ def same_site():
             and request.headers.get('Sec-Fetch-Site','same-origin')=='same-origin')
 
 
+def browser_binding():
+    # Cookie 没有端口隔离。HTTP 还需独立的同源浏览器随机值，不能凭 Cookie 单独续期。
+    if not request.environ.get('shiye.web'):
+        return ''
+    marker=request.headers.get('X-Shiye-Browser','')
+    if re.fullmatch('[a-f0-9]{64}',marker):
+        return 'http://'+request.host+'\n'+marker+'\n'
+    return None
+
+
+def cookie_name():
+    return browser.HTTP_COOKIE if request.environ.get('shiye.web') else browser.COOKIE
+
+
+def browser_cookie():
+    return request.cookies.get(cookie_name())
+
+
 def forget_cookie(response):
-    if request.environ.get('shiye.web'):
-        return response
-    response.delete_cookie(browser.COOKIE,path=browser.PATH,secure=True,httponly=True,samesite='Strict')
+    if browser_cookie():
+        response.delete_cookie(cookie_name(),path=browser.PATH,secure=request.is_secure,httponly=True,samesite='Strict')
     return response
 
 
 def issue_session(cookie=None,grant=None,*,write_cookie=True):
     current=now()
+    identity=browser.identify(cookie,browser_binding())
     if cookie:
-        key=hmac.new(browser_seed,cookie.encode(),hashlib.sha256).hexdigest()
+        if not identity:
+            raise ValueError()
+        key=hmac.new(browser_seed,identity.encode(),hashlib.sha256).hexdigest()
         ttl=min(browser.SESSION,grant['expires']-current)
     else:
         key=secrets.token_urlsafe(32)
@@ -372,13 +399,13 @@ def issue_session(cookie=None,grant=None,*,write_cookie=True):
         del admins[next(iter(admins))]
     web=request.environ.get('shiye.web')
     name=store.space.get()
-    admins[feeds.digest(key)]=(current+ttl,feeds.digest(browser.credential()),browser.identify(cookie),bool(web),name)
+    admins[feeds.digest(key)]=(current+ttl,feeds.digest(browser.credential()),identity,bool(web),name)
     response=app.json.response(session=key,ttl=ttl,remember=bool(grant and grant['remember']),
                                split_admin=store.primary_user()!=accounts.OWNER,primary=name==store.primary_user(),
                                account=name,owner=name==accounts.OWNER,accounts_enabled=store.account_root() is not None,
                                **({'app_origin':web} if web else {}))
     if cookie and write_cookie:
-        response.set_cookie(browser.COOKIE,cookie,path=browser.PATH,secure=True,httponly=True,
+        response.set_cookie(cookie_name(),cookie,path=browser.PATH,secure=request.is_secure,httponly=True,
                             samesite='Strict',max_age=browser.LIFETIME if grant['remember'] else None)
     return response
 
@@ -398,22 +425,23 @@ def login():
             limited(name,True)
             return {'error':'unauthorized'},401
         store.space.set(name)
-        if not interactive or request.environ.get('shiye.web'):
+        if not interactive:
             return issue_session()
-        previous=request.cookies.get(browser.COOKIE)
-        key=browser.identify(previous)
+        binding=browser_binding()
+        previous=browser_cookie()
+        key=browser.identify(previous,binding)
         if key:
             # 先使同浏览器旧账号的凭据作废，迟到的续期响应不能恢复它。
             for other in accounts.web_names():
-                if other==name:
-                    continue
                 with store.use(other):
                     grants=browser.active(now())
                     if key in grants:
                         del grants[key]
                         browser.save(grants)
                         break
-        cookie,grant=browser.issue(now(),data['remember'],previous)
+        if request.environ.get('shiye.web') and (not data['remember'] or binding is None):
+            return forget_cookie(issue_session())
+        cookie,grant=browser.issue(now(),data['remember'],previous,binding)
         return issue_session(cookie,grant)
 
 
@@ -421,8 +449,8 @@ def login():
 def resume():
     if not same_site():
         return {'error':'denied'},403
-    cookie=request.cookies.get(browser.COOKIE)
-    key=browser.identify(cookie)
+    cookie=browser_cookie()
+    key=browser.identify(cookie,browser_binding())
     with lock:
         if not key:
             return {'session':None}
@@ -606,13 +634,30 @@ def manage_accounts():
             return {'ok':True}
         rows=[]
         if store.primary_user()!=accounts.OWNER:
-            with store.use(store.primary_user()):
-                rows.append(dict(username=store.primary_user(),enabled=True,primary=True,
+            with store.use(store.primary_user()),store.db() as c:
+                rows.append(dict(usage=registration.usage(c),username=store.primary_user(),enabled=True,primary=True,
                                  needs_password=not browser.credential()))
         for name in accounts.members():
             with store.use(name),store.db() as c:
                 rows.append(dict(username=name,enabled=accounts.enabled(c)))
+                if store.primary_user()!=accounts.OWNER:
+                    rows[-1]['usage']=registration.usage(c)
+        if store.primary_user()!=accounts.OWNER:
+            return dict(accounts=rows,registration=registration.mode(),invitations=registration.invitations())
         return {'accounts':rows}
+
+
+@app.post('/admin/invitations')
+@app.post('/admin/invitations/<key>')
+def invitation(key=None):
+    with lock:
+        if store.space.get()!=accounts.OWNER or store.primary_user()==accounts.OWNER or not valid_admin(g.admin):
+            abort(403)
+        if key is None and not payload():
+            return registration.issue()
+        if key and payload()=={'revoke':True}:
+            return registration.revoke(key)
+        raise ValueError()
 
 
 @app.post('/admin/accounts/<username>')
@@ -708,11 +753,15 @@ def health():
 
 
 @app.post('/api/v1/login')
+@app.post('/api/v1/register')
 def phone_login():
     if not request.is_secure or request.environ.get('shiye.web') or ipaddress.ip_address(request.remote_addr) not in lan:
         return {'error':'lan_only'},403
     data=payload()
-    if set(data)!={'username','password'}:
+    fields={'username','password'}
+    if request.path.endswith('/register'):
+        fields.add('invite')
+    if set(data)!=fields:
         raise ValueError()
     result=reader_login(data,False)
     status_code=result.pop('status',200)
@@ -722,17 +771,54 @@ def phone_login():
 @app.get('/api/v1/entry')
 def entry():
     if request.environ.get('shiye.connect'):
-        return {'protocol':'shiye-1','mode':'remote'}
+        return {'protocol':'shiye-1','registration':registration.mode(),'mode':'remote'}
     if not request.is_secure or request.environ.get('shiye.web') or ipaddress.ip_address(request.remote_addr) not in lan:
         return {'error':'lan_only'},403
-    return {'protocol':'shiye-1','mode':'lan','split_admin':store.primary_user()!=accounts.OWNER}
+    return {'protocol':'shiye-1','registration':registration.mode(),'mode':'lan','split_admin':store.primary_user()!=accounts.OWNER}
 
 
 @app.post('/api/v1/connect')
 def public_connect():
     if not request.environ.get('shiye.connect') or not mobile_gateway.public_login():
         abort(403)
-    return login_transport.exchange(request.environ['shiye.origin'],payload(),lambda data:reader_login(data,True))
+    return login_transport.exchange(request.environ['shiye.origin'],payload(),remote_request)
+
+
+def remote_request(data):
+    if 'credential' not in data:
+        return reader_login(data,True)
+    path,method,body=data['path'],data['method'],data['body']
+    if not isinstance(path,str) or not isinstance(method,str) or not isinstance(body,dict):
+        raise ValueError()
+    action={('GET','sources'):sources,('POST','sources'):add,
+            ('POST','source-groups/edit'):edit_group,('POST','source-groups/rename'):rename_group}.get((method,path))
+    match=re.fullmatch(r'sources/([1-9][0-9]{0,9})(/edit)?',path)
+    args=()
+    if match and method==('POST' if match[2] else 'PATCH'):
+        action=edit_source if match[2] else toggle
+        args=(int(match[1]),)
+    if not action or (method=='GET' and body):
+        return {'status':403,'error':'denied'}
+    for name in accounts.readers():
+        with store.use(name):
+            with store.db() as c:
+                device=mobile_access.personal_device(c,request.environ['shiye.origin'],data['credential'])
+                if not device or not accounts.enabled(c):
+                    continue
+            g.key,g.personal=device,data
+            try:
+                result=action(*args)
+                if isinstance(result,tuple):
+                    value,status=result
+                    if status>=400:
+                        value['status']=status
+                    return value
+                return result
+            except (TypeError,ValueError,OverflowError):
+                return {'status':400,'error':'invalid_input'}
+            except HTTPException as exc:
+                return {'status':exc.code,'error':'denied'}
+    return {'status':401,'error':'unauthorized'}
 
 
 def reader_login(data,remote):
@@ -743,11 +829,16 @@ def reader_login(data,remote):
     with lock:
         if limited(data['username']):
             return {'error':'slow_down','status':429}
-        if not accounts.verify(data['username'],data['password']):
+        if 'invite' in data:
+            failure=registration.register(**data)
+            if failure:
+                limited(data['username'],True)
+                return {'error':failure[0],'status':failure[1]}
+        elif not accounts.verify(data['username'],data['password']):
             limited(data['username'],True)
             return {'error':'unauthorized','status':401}
         with store.use(data['username']),db(True) as c:
-            result=accounts.new_device(c)
+            result=accounts.new_device(c,account_login=True)
             if remote:
                 device=feeds.digest(result['token'])
                 mobile_access.follow(c,device)
@@ -820,11 +911,26 @@ def describe(row):
     return result
 
 
+def private_groups(c):
+    return {r[0] for r in c.execute("""SELECT DISTINCT o.label FROM source_options o
+        JOIN sources s ON s.id=o.id WHERE o.label<>'' AND s.category IS NOT 'subscription'""")}
+
+
+def check_personal_groups(c,*labels):
+    if 'personal' in g and private_groups(c).intersection(labels):
+        abort(403)
+
+
 def group_snapshot(c):
     groups=[r[0] for r in c.execute("""SELECT label FROM source_groups
                UNION SELECT label FROM source_options WHERE label<>'' ORDER BY label""")]
     members=[tuple(r) for r in c.execute("""SELECT s.id,coalesce(o.label,''),coalesce(o.version,0),
         coalesce(o.archived,0) FROM sources s LEFT JOIN source_options o ON s.id=o.id ORDER BY s.id""")]
+    if has_request_context() and 'personal' in g:
+        editable={row[0] for row in c.execute("SELECT id FROM sources WHERE category='subscription'")}
+        members=[m for m in members if m[0] in editable]
+        hidden=private_groups(c)-{m[1] for m in members}
+        groups=[label for label in groups if label not in hidden]
     return groups,members,feeds.digest(json.dumps([groups,members],separators=(',',':')))
 
 
@@ -863,7 +969,9 @@ def sources():
             GROUP BY s.id ORDER BY s.id""")
         groups,_,version=group_snapshot(c)
         keys=dict(c.execute('SELECT label,gid FROM source_group_ids'))
-        return {'sources':[describe(r) for r in rows],'groups':groups,'group_version':version,
+        personal='personal' in g
+        return {'sources':[describe(r) for r in rows if not personal or r['category']=='subscription'],
+                **({'manage':True} if personal else {}),'groups':groups,'group_version':version,
                 'group_ids':{name:keys[name] for name in groups if name in keys}}
 
 
@@ -897,7 +1005,8 @@ def add():
         if c.execute('SELECT 1 FROM sources WHERE '+match,(url,)).fetchone():
             return {'error':'duplicate'},409
         groups,_,_=group_snapshot(c)
-        if label and label not in groups and len(groups)>=100:
+        check_personal_groups(c,label)
+        if label and label not in groups and len(set(groups)|private_groups(c))>=100:
             return {'error':'group_limit'},409
         if c.execute('SELECT count(*) FROM sources').fetchone()[0]>=100:
             return {'error':'limit'},409
@@ -919,6 +1028,7 @@ def rename_group():
     after=field(data.get('after'),30,True)
     with db(True) as c:
         groups,_,_=group_snapshot(c)
+        check_personal_groups(c,before,after)
         if before not in groups:
             return {'error':'stale'},412
         register_labels(c,*groups)
@@ -943,6 +1053,7 @@ def edit_group():
         raise ValueError()
     with db(True) as c:
         groups,members,version=group_snapshot(c)
+        check_personal_groups(c,before,after)
         if data.get('version')!=version or (before and before not in groups):
             return {'error':'stale'},412
         if action=='merge':
@@ -950,7 +1061,7 @@ def edit_group():
                 raise ValueError()
         elif after and after!=before and after in groups:
             return {'error':'duplicate_group'},409
-        if action=='create' and len(groups)>=100:
+        if action=='create' and len(set(groups)|private_groups(c))>=100:
             return {'error':'group_limit'},409
         selected=set()
         if action in ('create','save'):
@@ -995,7 +1106,7 @@ def edit_source(sid):
         raise ValueError()
     with db() as c:
         row=c.execute('SELECT * FROM sources WHERE id=?',(sid,)).fetchone()
-        if not row:
+        if not row or ('personal' in g and row['category']!='subscription'):
             return {'error':'missing'},404
         old=row['url']
         kind,url='',old
@@ -1022,7 +1133,8 @@ def edit_source(sid):
         if c.execute('SELECT 1 FROM sources WHERE id<>? AND '+match,(sid,url)).fetchone():
             return {'error':'duplicate'},409
         groups,_,_=group_snapshot(c)
-        if label and label not in groups and len(groups)>=100:
+        check_personal_groups(c,label)
+        if label and label not in groups and len(set(groups)|private_groups(c))>=100:
             return {'error':'group_limit'},409
         register_labels(c,*groups)
         c.execute('INSERT OR IGNORE INTO source_options(id) VALUES(?)',(sid,))
@@ -1046,6 +1158,8 @@ def toggle(sid):
     if not isinstance(enabled,bool) or not isinstance(archive,bool) or (enabled and archive):
         raise ValueError()
     with db(True) as c:
+        if 'personal' in g and not c.execute("SELECT 1 FROM sources WHERE id=? AND category='subscription'",(sid,)).fetchone():
+            return {'error':'missing'},404
         if not c.execute('UPDATE sources SET enabled=?,due=CASE WHEN failures>0 THEN due ELSE 0 END WHERE id=?',(enabled,sid)).rowcount:
             return {'error':'missing'},404
         if enabled or archive:

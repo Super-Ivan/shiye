@@ -61,6 +61,7 @@ class Compose(unittest.TestCase):
         self.assertEqual(services['hub']['environment']['HUB_NETWORK'],'127.0.0.1/32')
         self.assertNotIn('ports',services['routes'])
         self.assertEqual(services['hub']['environment']['HUB_ACCOUNTS_DIR'],'/accounts')
+        self.assertEqual(services['hub']['environment']['HUB_REGISTRATION'],'closed')
         self.assertEqual(services['hub']['environment']['HUB_PRIMARY_USER'],'reader')
         account,=[v for v in services['hub']['volumes'] if v['target']=='/accounts']
         self.assertEqual(Path(account['source']).name,'accounts')
@@ -104,7 +105,7 @@ class Compose(unittest.TestCase):
         self.assertEqual(hub['ports'][0]['host_ip'],'10.47.0.20')
         self.assertEqual(str(hub['ports'][0]['published']),'27443')
         self.assertEqual(hub['environment']['HUB_NETWORK'],'10.47.0.0/24')
-        self.assertEqual(hub['image'],'shiye/reader-hub:live-0.16.0')
+        self.assertEqual(hub['image'],'shiye/reader-hub:live-0.17.0')
         tls=next(v for v in hub['volumes'] if v['target']=='/tls')
         self.assertTrue(tls['read_only'])
         self.assertEqual(Path(tls['source']).name,'fixture-tls')

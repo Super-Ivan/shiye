@@ -30,8 +30,8 @@ public class Main extends ReaderActivity {
     PublicArchive.Site site;
     AlertDialog readingSettings,sessionDialog;
     private String activeSession;
-    private boolean changingSession,loginMode;
-    EditText password;
+    private boolean changingSession;
+    private LoginPage loginPage;
     CheckBox loginRemember;
     final SharedPreferences.OnSharedPreferenceChangeListener sessionListener=(prefs,key)->{
         if(isDestroyed()||isFinishing()||changingSession)return;
@@ -63,7 +63,7 @@ public class Main extends ReaderActivity {
     ReadingPosition readingPosition;
 
     void begin(String name){
-        if(password!=null){password.setText("");password=null;}
+        if(loginPage!=null){loginPage.clearSecrets();loginPage=null;}
         if("pair".equals(page)){
             if(sessionDialog!=null)sessionDialog.dismiss();
             sessionDialog=null;
@@ -120,7 +120,8 @@ public class Main extends ReaderActivity {
             searching=state.getBoolean("searching");query=state.getString("q","");
             selected=state.getString("item","");
             if(!hub.paired()||state.getBoolean("pairing")){
-                pair(state.getBoolean("loginMode",true));
+                pair(state.getBoolean("registration",false)?LoginPage.Mode.REGISTER:
+                        state.getBoolean("loginMode",true)?LoginPage.Mode.LOGIN:LoginPage.Mode.PAIR);
                 loginRemember.setChecked(state.getBoolean("remember",true));
                 if(state.containsKey("pairOrigin"))
                     setProfile(state.getString("pairOrigin",""),state.getString("pairCertificate",""));
@@ -132,7 +133,6 @@ public class Main extends ReaderActivity {
         super.onSaveInstanceState(s);
         if(!activeSession.equals(hub.generation()))return;
         s.putString("sessionTag",hub.sessionTag());
-        s.putBoolean("loginMode",loginMode);
         s.putBoolean("groupView",groupView);s.putString("sourceFilter",sourceFilter);
         s.putInt("tab",tab);s.putInt("section",section);s.putInt("source",source);s.putString("name",sourceName);
         if(site!=null)s.putString("archiveHome",site.home);
@@ -142,6 +142,8 @@ public class Main extends ReaderActivity {
         s.putBoolean("pairing","pair".equals(page));
         // 切到浏览器取码时进程可能被回收。仅保留合法地址及已确认的公开证书。
         if("pair".equals(page)){
+            s.putBoolean("loginMode",loginPage.mode==LoginPage.Mode.LOGIN);
+            s.putBoolean("registration",loginPage.mode==LoginPage.Mode.REGISTER);
             s.putBoolean("remember",loginRemember.isChecked());
             try{
                 s.putString("pairOrigin",Hub.enteredOrigin(serverAddress.getText().toString()));
@@ -180,7 +182,7 @@ public class Main extends ReaderActivity {
         super.onPause();
     }
     @Override protected void onDestroy(){
-        if(password!=null)password.setText("");
+        if(loginPage!=null)loginPage.clearSecrets();
         hub.prefs.unregisterOnSharedPreferenceChangeListener(sessionListener);
         super.onDestroy();
     }
@@ -223,6 +225,7 @@ public class Main extends ReaderActivity {
         selected="";source=0;query="";searching=false;items.clear();savedIndex=savedTop=0;
     }
     @Override public void onBackPressed(){
+        if(loginPage!=null&&loginPage.mode==LoginPage.Mode.REGISTER){loginPage.changeTo(LoginPage.Mode.LOGIN);return;}
         if(page.equals("pair")&&hub.paired()){connections();return;}
         if(page.equals("connections")){home();return;}
         if(page.equals("checks")){connections();return;}
@@ -244,7 +247,7 @@ public class Main extends ReaderActivity {
     }
     void setProfile(String address,String certificate){
         importedCertificate=certificate;
-        if(password!=null)password.setText("");
+        if(loginPage!=null)loginPage.clearSecrets();
         serverAddress.setEnabled(certificate.isEmpty());
         serverAddress.setText(address);
         profileAction.setText(certificate.isEmpty()?"导入服务器配置":"移除当前证书并填写新地址");
@@ -281,10 +284,9 @@ public class Main extends ReaderActivity {
                 .setPositiveButton("核对一致，导入",(d,i)->setProfile(destination,cert)).show();
         },e->pairMessage.setText(Hub.message(e)));
     }
-    void pair(){pair(true);}
-    void pair(boolean login){
+    void pair(){pair(LoginPage.Mode.LOGIN);}
+    void pair(LoginPage.Mode mode){
         boolean replacing=hub.paired();
-        loginMode=login;
         sections=null;section=0;
         if(readingSettings!=null)readingSettings.dismiss();
         if(sessionDialog!=null)sessionDialog.dismiss();
@@ -293,8 +295,10 @@ public class Main extends ReaderActivity {
         sourceName=cursor=cacheKey="";note=historyLink=typography=readButton=null;
         sourceScroll=null;detailStar=null;
         begin("pair");reset();tab=0;sourceFilter="";sourceLabels.clear();groupView=false;
-        if(replacing)header(login?"切换账号":"使用配对码",true);
-        new LoginPage(this,login).show();
+        if(mode==LoginPage.Mode.REGISTER)header("注册账号",true);
+        else if(replacing)header(mode==LoginPage.Mode.LOGIN?"切换账号":"使用配对码",true);
+        loginPage=new LoginPage(this,mode);
+        loginPage.show();
     }
     void activate(JSONObject pending) throws Exception {
         changingSession=true;
@@ -395,6 +399,9 @@ public class Main extends ReaderActivity {
                     Original.open(this,url);
                 }:null);
             note.setTextColor(RED);
+        }else if(items.isEmpty()&&"following".equals(filter())){
+            hint("还没有订阅内容，点此查看或添加订阅源",()->{tab=2;reset();sources();});
+            note.setTextColor(GREEN);
         }else{
             hint(items.isEmpty()?(tab==1?"还没有收藏，点击文章旁的书签即可保存":"没有匹配的内容"):"",null);
         }
@@ -898,7 +905,7 @@ public class Main extends ReaderActivity {
         find.setEnabled(false);add(bar,find,dp(44),dp(46),0);
         TextView addSource=primary("＋ 添加订阅",this::newSource);
         addSource.setTextSize(14);pad(addSource,12,6);addSource.setMinHeight(dp(40));
-        bar.addView(addSource);
+        addSource.setVisibility(View.INVISIBLE);bar.addView(addSource);
         button(bar,R.drawable.ic_more,"阅读设置与桌面组件",()->new AlertDialog.Builder(this)
               .setItems(new String[]{"连接与设备","阅读设置","添加桌面组件","重新加载订阅源","帮助与关于"},(dialog,i)->{
                   if(i==0)connections();else if(i==1)settings();else if(i==2)pin();else if(i==3)sources();else ReaderHelp.show(this);
@@ -912,14 +919,14 @@ public class Main extends ReaderActivity {
         LinearLayout rss=sourceTool(R.drawable.ic_rss,"批量导入 RSS",()->startActivityForResult(new Intent(this,FeedImport.class),IMPORT_RSS));
         LinearLayout create=sourceTool(R.drawable.ic_plus,"新建分组",()->{});create.setEnabled(false);
         fill(tools,rss);add(tools,new Space(this),dp(10),dp(1),0);fill(tools,create);
-        gap(body,10);body.addView(tools);
+        tools.setVisibility(View.GONE);gap(body,10);body.addView(tools);
         LinearLayout search=box(true);body.addView(search);search.setVisibility(View.GONE);
         EditText field=edit("名称、分组或域名");fill(search,field);
         LinearLayout content=box(false);body.addView(content);
         TextView msg=text("正在获取订阅…",14,MUTED,false);pad(msg,0,14);body.addView(msg);
         async(()->hub.get("sources"),obj->{
-            if(Hub.remoteResult(obj)){
-                addSource.setVisibility(View.GONE);tools.setVisibility(View.GONE);
+            if(Hub.remoteResult(obj)&&!obj.optBoolean("manage")){
+                addSource.setVisibility(View.GONE);
                 find.setVisibility(View.GONE);
                 msg.setText(hub.routeLabel()+(hub.prefs.getBoolean("followAll",false)?" · 与账号订阅同步":" · 自定义范围")+"，管理请连接内网");
                 JSONArray visible=obj.getJSONArray("sources");
@@ -934,7 +941,8 @@ public class Main extends ReaderActivity {
                 return;
             }
             SourceGroups groups=new SourceGroups(this,obj);
-            Shelf.syncVisible(hub,true);
+            addSource.setVisibility(View.VISIBLE);tools.setVisibility(View.VISIBLE);
+            if(!Hub.remoteResult(obj))Shelf.syncVisible(hub,true);
             create.setOnClickListener(v->groups.edit(""));
             create.setEnabled(true);
             find.setEnabled(true);

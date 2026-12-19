@@ -27,6 +27,18 @@ button,summary{cursor:pointer;color:#006855;font-weight:600}button:hover{backgro
 #memberMessage{color:#006855;margin-bottom:12px}
 #memberList:not(:empty){margin-top:16px}
 #memberList section{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+#userOverview,#inviteResult{margin-top:12px;padding:12px 14px;border-radius:10px;background:#ebf6ef}
+#userOverview,#inviteList,#memberList small{font-size:14px;color:#365851}
+#userOverview,#inviteList span,#memberList b,#memberList small{text-wrap:balance}
+#memberList small{font-weight:400;letter-spacing:0}
+#desk #invitePanel{margin-top:16px;padding-bottom:0}
+#invitePanel p{margin:6px 0 10px}
+#inviteCode{display:block;margin:8px 0 12px;color:#006855;font:bold clamp(16px,5.25vw,20px)/1.5 monospace;user-select:all}
+#inviteMessage:empty{display:none}
+#inviteList{margin-top:12px}
+#inviteList>div{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:8px}
+#inviteList button{color:#9a361c}
+#invitePanel button:disabled{opacity:.6;cursor:wait}
 #memberMessage[role=alert]{color:#a33}
 #security p{margin:12px 0}
 #securityNote{color:#a33}
