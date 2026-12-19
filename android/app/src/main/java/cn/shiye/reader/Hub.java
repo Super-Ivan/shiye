@@ -20,6 +20,12 @@ final class Hub {
     static final ExecutorService IO = Executors.newSingleThreadExecutor();
     static final String DEFAULT = BuildConfig.SHIYE_ORIGIN;
     String server(){return prefs.getString("origin",DEFAULT);}
+    static final int AUTO=-1;
+    static String enteredOrigin(String input) throws Problem {
+        String raw=input.trim();
+        if(!raw.isEmpty()&&!raw.contains("://"))raw="https://"+raw;
+        return origin(raw);
+    }
     static String origin(String input) throws Problem {
         try{
             URI u=new URI(input.trim()).parseServerAuthority();
@@ -123,7 +129,12 @@ final class Hub {
         android.net.Network net=cm==null?null:cm.getActiveNetwork();
         return net==null?0:net.getNetworkHandle();
     }
-    private int activeRoute(){return routesEnabled()?recent.first(binding(),network(),android.os.SystemClock.elapsedRealtime()):RoutePolicy.LAN;}
+    int preference(){return routesDisabled()?RoutePolicy.LAN:prefs.getInt("preferredRoute",AUTO);}
+    private int activeRoute(){
+        if(!routesEnabled())return RoutePolicy.LAN;
+        int chosen=preference();
+        return chosen==AUTO?recent.first(binding(),network(),android.os.SystemClock.elapsedRealtime()):chosen;
+    }
     boolean remoteActive(){return activeRoute()!=RoutePolicy.LAN;}
     String routeLabel(){
         return switch(activeRoute()){
@@ -133,14 +144,16 @@ final class Hub {
         };
     }
     void enableRoutes(){
-        synchronized(Hub.class){routeEpoch++;prefs.edit().remove("lanOnly").apply();}
+        synchronized(Hub.class){routeEpoch++;prefs.edit().remove("lanOnly").remove("preferredRoute").apply();}
     }
     void disableRoutes(){removeRoutes(true);}
     void clearRoutes(){removeRoutes(false);}
     private void removeRoutes(boolean disable){
         synchronized(Hub.class){
             routeEpoch++;
-            SharedPreferences.Editor editor=prefs.edit().remove("routeIv").remove("routeData").remove("routeBackup");
+            SharedPreferences.Editor editor=prefs.edit().remove("routeIv").remove("routeData").remove("routeBackup")
+                    .remove("routeCount").remove("followAll");
+            if(disable||preference()!=RoutePolicy.LAN)editor.remove("preferredRoute");
             if(disable)editor.putBoolean("lanOnly",true);
             editor.apply();
         }
@@ -176,7 +189,9 @@ final class Hub {
             try{
                 RoutePolicy old=decryptRoutes(target,session,current);
                 if(old.signed==checked.signed&&old.direct.equals(checked.direct)&&old.backup.equals(checked.backup)&&
-                   old.directToken.equals(checked.directToken)&&old.backupToken.equals(checked.backupToken))return;
+                   old.directToken.equals(checked.directToken)&&old.backupToken.equals(checked.backupToken)
+                   &&prefs.getInt("routeCount",-1)==config.optInt("count",-1)
+                   &&prefs.getBoolean("followAll",false)==config.optBoolean("follow",false))return;
             }catch(Exception unavailable){/* 已认证的内网响应可替换损坏的远程配置。 */}
         }
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
@@ -186,10 +201,38 @@ final class Hub {
         synchronized(Hub.class){
             if(epoch!=routeEpoch||routesDisabled()||!session.equals(generation())||!target.equals(server()))return;
             routeEpoch++;
-            prefs.edit().putString("routeIv",Base64.encodeToString(cipher.getIV(),Base64.NO_WRAP))
+            SharedPreferences.Editor update=prefs.edit();
+            if(checked.backup.isEmpty()&&preference()==RoutePolicy.BACKUP)update.remove("preferredRoute");
+            update.putString("routeIv",Base64.encodeToString(cipher.getIV(),Base64.NO_WRAP))
                 .putString("routeData",Base64.encodeToString(encrypted,Base64.NO_WRAP))
+                .putInt("routeCount",config.optInt("count",-1)).putBoolean("followAll",config.optBoolean("follow",false))
                 .putBoolean("routeBackup",!checked.backup.isEmpty()).apply();
         }
+    }
+
+    String[] addresses() throws Exception {
+        String base=server();
+        if(!routesEnabled())return new String[]{base};
+        RoutePolicy r=decryptRoutes(base,generation(),binding());
+        return r.backup.isEmpty()?new String[]{base,r.direct}:new String[]{base,r.direct,r.backup};
+    }
+
+    // 只试已配对入口和它下发的两个地址，绝不将凭据发送到输入框中的新域名。
+    JSONObject inspectRoute(int choice,boolean save) throws Exception {
+        String session=generation(),iv=binding(),target=server();
+        Reply reply=receive(target,prefs.getString("certificate",""),"session","GET",null,session,choice);
+        JSONObject info=new JSONObject(new String(reply.bytes,StandardCharsets.UTF_8));
+        String id=info.getString("id");
+        if(!id.matches("[a-f0-9]{16}"))throw new IOException();
+        synchronized(Hub.class){
+            if(!session.equals(generation())||!iv.equals(binding())||!id.equals(prefs.getString("deviceId",id)))
+                throw new IOException();
+            SharedPreferences.Editor e=prefs.edit().putString("deviceId",id);
+            if(reply.route==RoutePolicy.LAN)e.putString("localWeb",info.optString("local_web",""));
+            if(save)e.putInt("preferredRoute",choice);
+            e.apply();
+        }
+        return info.put("line",reply.route);
     }
 
     private RoutePolicy decryptRoutes(String target,String session,String iv) throws Exception {
@@ -207,15 +250,31 @@ final class Hub {
     }
 
     void pair(String address,String code,String imported) throws Exception {
+        finishPair(preparePair(address,code,imported,generation()));
+    }
+
+    JSONObject preparePair(String address,String code,String imported,String previous) throws Exception {
+        if(!previous.equals(generation()))throw new IOException();
         String target=origin(address);
         String token=request(target,imported,"pair","POST",new JSONObject().put("code",code)).getString("token");
+        if(!token.matches("[A-Za-z0-9_-]{43}"))throw new IOException();
         Cipher c=Cipher.getInstance("AES/GCM/NoPadding");
         c.init(Cipher.ENCRYPT_MODE,key());
+        return new JSONObject().put("previous",previous).put("origin",target).put("certificate",imported)
+                .put("iv",Base64.encodeToString(c.getIV(),Base64.NO_WRAP))
+                .put("device",Base64.encodeToString(c.doFinal(token.getBytes(StandardCharsets.UTF_8)),Base64.NO_WRAP));
+    }
+
+    void finishPair(JSONObject pending) throws Exception {
         synchronized(Hub.class){
-            prefs.edit().clear().putBoolean("lanOnly",routesDisabled()).putString("origin",target).putString("certificate",imported)
-                .putString("iv",Base64.encodeToString(c.getIV(),Base64.NO_WRAP))
-                .putString("device",Base64.encodeToString(c.doFinal(token.getBytes(StandardCharsets.UTF_8)),Base64.NO_WRAP)).apply();
+            if(!generation().equals(pending.getString("previous")))throw new IOException();
+            routeEpoch++;
+            prefs.edit().clear().putBoolean("lanOnly",routesDisabled()).putString("origin",pending.getString("origin"))
+                .putString("certificate",pending.getString("certificate")).putString("iv",pending.getString("iv"))
+                .putString("device",pending.getString("device")).apply();
         }
+        ArticlePicture.clear(this);
+        Shelf.redrawAfterPair(this);
     }
 
     private String token() throws Exception {
@@ -275,10 +334,14 @@ final class Hub {
     private static final class Reply {
         final byte[] bytes;
         final boolean remote;
-        Reply(byte[] bytes,boolean remote){this.bytes=bytes;this.remote=remote;}
+        final int route;
+        Reply(byte[] bytes,int route){this.bytes=bytes;this.route=route;this.remote=route!=RoutePolicy.LAN;}
     }
 
     private Reply receive(String target,String imported,String path,String method,JSONObject data,String session) throws Exception {
+        return receive(target,imported,path,method,data,session,null);
+    }
+    private Reply receive(String target,String imported,String path,String method,JSONObject data,String session,Integer probe) throws Exception {
         String iv=binding();
         int last=RoutePolicy.LAN;
         if(!iv.isEmpty()&&routesEnabled()&&RoutePolicy.canSwitch(path,method))
@@ -286,6 +349,12 @@ final class Hub {
         long handle=last==RoutePolicy.LAN?0:network();
         int first=last==RoutePolicy.LAN?RoutePolicy.LAN:recent.first(iv,handle,android.os.SystemClock.elapsedRealtime());
         boolean switching=last!=RoutePolicy.LAN;
+        if(switching||probe!=null){
+            int mode=probe==null?preference():probe;
+            if(mode<AUTO||mode>last)throw new Problem(0,"请在家同步远程授权");
+            if(mode!=AUTO)first=last=mode;
+            else if(probe!=null)first=RoutePolicy.LAN;
+        }
         byte[] payload=data==null?null:data.toString().getBytes(StandardCharsets.UTF_8);
         return RoutePolicy.run(first,last,attempt->{
             boolean remote=attempt.route!=RoutePolicy.LAN;
@@ -312,7 +381,10 @@ final class Hub {
                 if(attempt.route==RoutePolicy.DIRECT)
                     conn.setSSLSocketFactory(new RouteSocketFactory(conn.getSSLSocketFactory()));
                 if(!remote&&(DEFAULT.equals(target)||!imported.isEmpty()))conn.setSSLSocketFactory(factory(imported));
-                if(path.equals("mobile-config"))conn.setRequestProperty("X-Shiye-Mobile","1");
+                if(path.equals("mobile-config")){
+                    conn.setRequestProperty("X-Shiye-Mobile","1");
+                    conn.setRequestProperty("X-Shiye-Roam","1");
+                }
                 if(signed){
                     String stamp=System.currentTimeMillis()/1000+"."+java.util.UUID.randomUUID().toString().replace("-","");
                     conn.setRequestProperty("Authorization",RoutePolicy.proof(credential,stamp,endpoint,method,path,
@@ -321,7 +393,7 @@ final class Hub {
                 byte[] bytes=exchange(conn,path,method,payload,session,attempt,switching,target,imported,iv);
                 if(!path.equals("pair"))checkSession(target,imported,session,remote?iv:null);
                 if(switching)recent.remember(attempt.route,iv,handle,android.os.SystemClock.elapsedRealtime());
-                return new Reply(bytes,remote);
+                return new Reply(bytes,attempt.route);
             }catch(Exception failed){
                 if(remote)recent.invalidate(iv,handle);
                 throw failed;

@@ -459,10 +459,13 @@ def devices():
         result={'devices':[dict(id=device_id(r['key']),created=r['created'],name=r['name']) for r in rows]}
         direct,backup=mobile_gateway.origins()
         if direct:
+            grants=c.execute('SELECT * FROM mobile_grants').fetchall()
             result['remote']=dict(direct=direct,backup=backup,
+                paired_roam=os.getenv('HUB_PAIRED_ROAM')=='1',
+                blocked=[device_id(row['device']) for row in grants if row['sources']=='{}'],
                 sources=[dict(id=k,name=v['name']) for k,v in mobile_access.eligible(c).items()],
-                grants={device_id(row['device']):mobile_access.selection(c,row)
-                        for row in c.execute('SELECT * FROM mobile_grants')})
+                following=[device_id(row['device']) for row in grants if mobile_access.following(row)],
+                grants={device_id(row['device']):mobile_access.selection(c,row) for row in grants if row['sources']!='{}'})
         return result
 
 
@@ -477,6 +480,8 @@ def edit_device(identifier):
             c.execute('DELETE FROM devices WHERE key=?',(keys[0],))
         elif set(data)=={'mobile_sources'}:
             mobile_access.authorize(c,keys[0],data['mobile_sources'])
+        elif set(data)=={'mobile_follow'} and data['mobile_follow'] is True:
+            mobile_access.follow(c,keys[0])
         elif set(data)=={'name'} and isinstance(data['name'],str) and 0<len(data['name'].strip())<=32:
             c.execute('INSERT OR REPLACE INTO device_names VALUES(?,?)',(keys[0],data['name'].strip()))
         else:
@@ -486,7 +491,10 @@ def edit_device(identifier):
 
 @app.get('/api/v1/session')
 def session_info():
-    return {'id':device_id(g.key)}
+    result={'id':device_id(g.key)}
+    if 'mobile' not in g and os.getenv('HUB_WEB_HOST'):
+        result['local_web']='http://'+os.environ['HUB_WEB_HOST']
+    return result
 
 
 @app.get('/api/v1/mobile-config')
@@ -495,6 +503,15 @@ def mobile_config():
     if not mobile_gateway.origins()[0] or (mobile_gateway.proxy_http() and request.headers.get('X-Shiye-Mobile')!='1'):
         return {'enabled':False}
     with db(True) as c:
+        # 设备须经已配对内网 TLS 会话领取。旧客户端、明确关闭和自定义授权均不自动扩权。
+        if (os.getenv('HUB_PAIRED_ROAM')=='1' and request.is_secure
+                and ipaddress.ip_address(request.remote_addr) in lan
+                and request.headers.get('X-Shiye-Roam')=='1'
+                and request.headers.get('X-Shiye-Mobile')=='1'
+                and not c.execute('SELECT 1 FROM mobile_grants WHERE device=?',(g.key,)).fetchone()):
+            if not c.execute('SELECT 1 FROM devices WHERE key=?',(g.key,)).fetchone():
+                return {'error':'unauthorized'},401
+            mobile_access.follow(c,g.key)
         return mobile_access.config(c,g.key,request.headers['Authorization'][7:])
 
 

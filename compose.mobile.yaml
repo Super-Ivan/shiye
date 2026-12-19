@@ -4,6 +4,7 @@ services:
     ports:
       - "${HUB_BIND:-127.0.0.1}:${HUB_MOBILE_PORT:-18444}:8444"
     environment:
+      HUB_PAIRED_ROAM: "${HUB_PAIRED_ROAM:-0}"
       HUB_MOBILE_HTTP: "${HUB_MOBILE_HTTP:-0}"
       HUB_MOBILE_DIRECT: "${HUB_MOBILE_DIRECT:?Set the HTTPS mobile origin}"
       HUB_MOBILE_DIRECT_PEER: "${HUB_MOBILE_DIRECT_PEER:?Set the trusted proxy IPv4}"

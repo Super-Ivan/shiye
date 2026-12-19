@@ -13,7 +13,7 @@ import store
 
 LIFETIME=90*86400
 
-# 换过地址的来源可能同时保留前一地址的历史，暂不纳入外部授权。
+# 手选范围固定在授权时的地址。跟随模式按家庭订阅集合实时计算。
 def eligible(c):
     return {row['id']:row for row in c.execute("""
         SELECT s.id,s.name,s.url FROM sources s LEFT JOIN source_options o ON o.id=s.id
@@ -27,10 +27,20 @@ def binding(origins):
     return feeds.digest(prefix+'\n'.join(origins))
 
 
+def following(grant):
+    return bool(grant and grant['binding']==binding(mobile_gateway.origins()) and
+                json.loads(grant['sources'])=={'follow':True})
+
+
 def selection(c, grant):
     if not grant or grant['binding'] != binding(mobile_gateway.origins()):
         return []
     allowed=json.loads(grant['sources'])
+    if following(grant):
+        # 只跟随普通订阅。投递报告、笔记与管理数据不因设备开通而对外开放。
+        return [r[0] for r in c.execute("""SELECT s.id FROM sources s
+            LEFT JOIN source_options o ON o.id=s.id WHERE s.category='subscription'
+            AND s.enabled=1 AND coalesce(o.archived,0)=0 ORDER BY s.id""")]
     return [sid for sid,row in eligible(c).items() if allowed.get(str(sid))==feeds.digest(row['url'])]
 
 
@@ -38,13 +48,25 @@ def authorize(c,device,ids):
     if not isinstance(ids,list) or len(ids)>100 or any(type(i) is not int for i in ids):
         raise ValueError()
     if not ids:
-        c.execute('DELETE FROM mobile_grants WHERE device=?',(device,))
+        # 即使以后才启用自动同步，也不能覆盖已经关闭的决定。注销配对时级联清除。
+        _save(c,device,mobile_gateway.origins(),'{}')
         return
     routes=mobile_gateway.origins()
     sources=eligible(c)
     if not routes[0] or len(set(ids))!=len(ids) or not set(ids)<=sources.keys():
         raise ValueError()
     scope=json.dumps({i:feeds.digest(sources[i]['url']) for i in ids})
+    _save(c,device,routes,scope)
+
+
+def follow(c,device):
+    routes=mobile_gateway.origins()
+    if not routes[0]:
+        raise ValueError()
+    _save(c,device,routes,json.dumps({'follow':True}))
+
+
+def _save(c,device,routes,scope):
     # 每次授权都使此前的两枚凭据失效，即使授权范围相同。
     c.execute("""INSERT OR REPLACE INTO mobile_grants(device,salt,binding,sources)
                  VALUES(?,?,?,?)""",(device,secrets.token_hex(32),binding(routes),scope))
@@ -55,13 +77,14 @@ def config(c,device,credential):
     if not routes[0]:
         return {'enabled':False}
     grant=c.execute('SELECT * FROM mobile_grants WHERE device=?',(device,)).fetchone()
-    if not selection(c,grant):
+    selected=selection(c,grant)
+    if not selected and not following(grant):
         return {'enabled':False}
     salt=grant['salt']
     if grant['expires'] and grant['expires']<=store.now():
         salt=secrets.token_hex(32)
         c.execute('UPDATE mobile_grants SET salt=? WHERE device=?',(salt,device))
-    result=dict(enabled=True,direct=routes[0],backup=routes[1])
+    result=dict(enabled=True,direct=routes[0],backup=routes[1],count=len(selected),follow=following(grant))
     if mobile_gateway.proxy_http():
         result['signed']=True
     hashes=[]
@@ -108,7 +131,7 @@ def _signed(c,origin,column,authorization,routes):
                     return None
                 _used[mac]=int(stamp)+90
                 request.environ['shiye.verified']=mac
-        return row if selection(c,row) else None
+        return row if following(row) or selection(c,row) else None
     return None
 
 
@@ -124,7 +147,7 @@ def authenticate(c,origin,authorization):
     grant=c.execute(f"""SELECT g.* FROM mobile_grants g JOIN devices d ON d.key=g.device
         WHERE g.{column}=? AND g.binding=? AND g.expires>?""",
         (feeds.digest(authorization[7:]),binding(routes),store.now())).fetchone()
-    return grant if selection(c,grant) else None
+    return grant if following(grant) or selection(c,grant) else None
 
 
 def item(data):

@@ -98,11 +98,12 @@ public class Main extends ReaderActivity {
             site=PublicArchive.identify(state.getString("archiveHome",""));
             searching=state.getBoolean("searching");query=state.getString("q","");
             selected=state.getString("item","");
-            if(!hub.paired()){
+            if(!hub.paired()||state.getBoolean("pairing")){
                 pair();
                 if(state.containsKey("pairOrigin"))
                     setProfile(state.getString("pairOrigin",""),state.getString("pairCertificate",""));
-            }else if(state.getBoolean("checks"))checks();else if(!selected.isEmpty())detail(selected);else home();
+            }else if(state.getBoolean("connections"))connections();
+            else if(state.getBoolean("checks"))checks();else if(!selected.isEmpty())detail(selected);else home();
         }else enter(getIntent());
     }
     @Override protected void onSaveInstanceState(Bundle s){
@@ -112,10 +113,12 @@ public class Main extends ReaderActivity {
         if(site!=null)s.putString("archiveHome",site.home);
         s.putBoolean("searching",searching);s.putString("q",query);s.putString("item",selected);
         s.putBoolean("checks","checks".equals(page));
+        s.putBoolean("connections","connections".equals(page));
+        s.putBoolean("pairing","pair".equals(page));
         // 切到浏览器取码时进程可能被回收。仅保留合法地址及已确认的公开证书。
-        if("pair".equals(page)&&!hub.paired()){
+        if("pair".equals(page)){
             try{
-                s.putString("pairOrigin",Hub.origin(serverAddress.getText().toString()));
+                s.putString("pairOrigin",Hub.enteredOrigin(serverAddress.getText().toString()));
                 s.putString("pairCertificate",importedCertificate);
             }catch(Hub.Problem invalid){
                 s.putString("pairOrigin","");
@@ -130,7 +133,12 @@ public class Main extends ReaderActivity {
         lastRouteCheck=now;
         Hub current=hub;
         Hub.IO.execute(()->{
-            try{current.syncRoutes();}catch(Exception ignored){/* 外出时保留在家取得的配置。 */}
+            try{
+                String before=current.prefs.getString("routeIv","");
+                current.syncRoutes();
+                if(!before.equals(current.prefs.getString("routeIv","")))
+                    runOnUiThread(()->{if(!isDestroyed()&&"connections".equals(page)&&current.paired())connections();});
+            }catch(Exception ignored){/* 外出时保留在家取得的配置。 */}
         });
     }
     @Override protected void onResume(){
@@ -151,7 +159,9 @@ public class Main extends ReaderActivity {
     @Override protected void onRestart(){
         super.onRestart();
         if(!hub.paired()){checkSession();return;}
-        if("checks".equals(page))checks();
+        if("pair".equals(page))return;
+        if("connections".equals(page))connections();
+        else if("checks".equals(page))checks();
         else if(!loading){
             // 已缓存的 ID 无法覆盖其他设备刚加入收藏或改回未读的文章。
             if("feed".equals(page)&&pager==null&&stateFilter()&&(!searching||!query.isEmpty())&&
@@ -185,7 +195,9 @@ public class Main extends ReaderActivity {
         selected="";source=0;query="";searching=false;items.clear();savedIndex=savedTop=0;
     }
     @Override public void onBackPressed(){
-        if(page.equals("checks")){sources();return;}
+        if(page.equals("pair")&&hub.paired()){connections();return;}
+        if(page.equals("connections")){home();return;}
+        if(page.equals("checks")){connections();return;}
         if(page.equals("detail")){
             selected="";
             if(items.isEmpty())home();else showFeed(true);
@@ -240,26 +252,28 @@ public class Main extends ReaderActivity {
         },e->pairMessage.setText(Hub.message(e)));
     }
     void pair(){
+        boolean replacing=hub.paired();
         sections=null;section=0;
         if(readingSettings!=null)readingSettings.dismiss();
         if(sessionDialog!=null)sessionDialog.dismiss();
         sessionDialog=readingSettings=null;
         list=null;cards=null;sourceStatus=null;offline=false;lastCheck=0;
         begin("pair");reset();tab=0;sourceFilter="";sourceLabels.clear();groupView=false;
+        if(replacing)header("更换服务器或重新配对",true);
         ScrollView scroll=new ScrollView(this);screen.addView(scroll);
         LinearLayout panel=box(false);pad(panel,28,30);scroll.addView(panel);
         gap(panel,10);
         ImageView logo=new ImageView(this);logo.setImageResource(R.drawable.mark);add(panel,logo,dp(66),dp(66),0);
         gap(panel,24);
         panel.addView(text("拾页",36,INK,true));gap(panel,10);
-        TextView intro=text("把每天想读的内容，收在一起。",17,MUTED,false);
+        TextView intro=text(replacing?"新配对成功后才切换。返回或输入错误，不影响原来的连接。":"把每天想读的内容，收在一起。",17,MUTED,false);
         panel.addView(intro);gap(panel,24);
         panel.addView(text("连接服务器",20,INK,true));gap(panel,8);
-        EditText address=serverAddress=edit("https://域名或地址:端口");
+        EditText address=serverAddress=edit("域名或 IP，可带端口");
         address.setSaveEnabled(false);
         address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
         address.setText(hub.server());panel.addView(address);gap(panel,10);
-        panel.addView(text((Hub.DEFAULT.startsWith("https://127.0.0.1")?
+        panel.addView(text(replacing?"同一台 Hub 切换公网域名，请返回选择「切换线路」，无需新码。换服务器请填新地址，再输入新码。":(Hub.DEFAULT.startsWith("https://127.0.0.1")?
             "通用版请先填写家庭服务器地址或导入配置。":"家庭版已预填服务器地址。")+
             "在家庭网络打开管理页，登录后选择「配对手机」。配对码 10 分钟内有效。",15,MUTED,false));
         gap(panel,20);
@@ -271,13 +285,20 @@ public class Main extends ReaderActivity {
         connect.setOnClickListener(v->{
             String s=code.getText().toString();
             if(s.length()!=8){result.setText("请输入完整的 8 位配对码");return;}
-            connect.setEnabled(false);result.setText("");connect.setText("正在连接…");
-            String target=address.getText().toString(),certificate=importedCertificate;
-            profileAction.setEnabled(false);address.setEnabled(false);
-            async(()->{hub.pair(target,s,certificate);return new JSONObject();},r->{
+            String previous=hub.generation(),target=address.getText().toString(),certificate=importedCertificate;
+            Runnable submit=()->{
+                connect.setEnabled(false);result.setText("");connect.setText("正在连接…");
+                profileAction.setEnabled(false);address.setEnabled(false);
+                async(()->hub.preparePair(Hub.enteredOrigin(target),s,certificate,previous),r->{
+                hub.finishPair(r);
                 hideKeys(code);lastRouteCheck=0;learnRoutes();home();Shelf.refresh(this);
             },err->{connect.setEnabled(true);profileAction.setEnabled(true);address.setEnabled(certificate.isEmpty());
                 connect.setText("连接并开始阅读");result.setText(Hub.message(err));});
+            };
+            if(!replacing)submit.run();
+            else new AlertDialog.Builder(this).setTitle("确认重新配对？")
+                .setMessage("成功后清除本机旧缓存、正文位置和连接设置。原 Hub 保留已读和收藏，旧设备授权请在管理页核对后撤销。")
+                .setNegativeButton("取消",null).setPositiveButton("确认配对",(d,i)->submit.run()).show();
         });
         panel.addView(connect);
         profileAction=action("导入服务器配置",()->{
@@ -287,8 +308,9 @@ public class Main extends ReaderActivity {
                     .setType("*/*"),OPEN_PROFILE);
             }catch(ActivityNotFoundException e){toast("未找到系统文件选择器");}
         });
-        setProfile(hub.server(),"");
+        setProfile(hub.server(),replacing?hub.prefs.getString("certificate",""):"");
         panel.addView(profileAction);
+        ConnectionPage.webLink(this,panel);
         if(XPage.config(this).getInt("xMode",0)!=3)
             panel.addView(action("直接浏览 X 推荐 · 无需配对",()->XPage.open(this)));
         panel.addView(action("X 打开方式",()->XPage.settings(this)));
@@ -314,6 +336,7 @@ public class Main extends ReaderActivity {
             }
         }else{
             LinearLayout bar=header(source!=0?sourceName:tab==1?"我的收藏":"拾页",source!=0);
+            if(source==0)bar.addView(action("连接",this::connections));
             button(bar,R.drawable.ic_search,"搜索",()->{searching=true;showFeed(false);});
             button(bar,R.drawable.ic_reload,"刷新",this::refresh);
         }
@@ -891,8 +914,8 @@ public class Main extends ReaderActivity {
         addSource.setTextSize(14);pad(addSource,12,6);addSource.setMinHeight(dp(40));
         bar.addView(addSource);
         button(bar,R.drawable.ic_more,"阅读设置与桌面组件",()->new AlertDialog.Builder(this)
-              .setItems(new String[]{"阅读设置","添加桌面组件","重新加载订阅源","帮助与关于"},(dialog,i)->{
-                  if(i==0)settings();else if(i==1)pin();else if(i==2)sources();else ReaderHelp.show(this);
+              .setItems(new String[]{"连接与设备","阅读设置","添加桌面组件","重新加载订阅源","帮助与关于"},(dialog,i)->{
+                  if(i==0)connections();else if(i==1)settings();else if(i==2)pin();else if(i==3)sources();else ReaderHelp.show(this);
             }).show());
         line(screen);
         ScrollView scroll=new ScrollView(this);
@@ -912,7 +935,7 @@ public class Main extends ReaderActivity {
             if(Hub.remoteResult(obj)){
                 addSource.setVisibility(View.GONE);tools.setVisibility(View.GONE);
                 find.setVisibility(View.GONE);
-                msg.setText(hub.routeLabel()+" · 仅显示已授权的订阅，管理请连接家庭网络");
+                msg.setText(hub.routeLabel()+(hub.prefs.getBoolean("followAll",false)?" · 与家庭订阅同步":" · 自定义范围")+"，管理请连接家庭网络");
                 JSONArray visible=obj.getJSONArray("sources");
                 for(int i=0;i<visible.length();i++){
                     JSONObject row=visible.getJSONObject(i);
@@ -1150,23 +1173,26 @@ public class Main extends ReaderActivity {
             });
         });
     }
+    void connections(){ConnectionPage.show(this);}
+    void logout(){
+        sessionDialog=new AlertDialog.Builder(this).setTitle("退出并清除本机缓存？")
+                    .setMessage("服务器保留订阅、已读和收藏。本机会清除配对、远程凭据、缓存和正文阅读位置。X 登录需在 X 页面「更多」中单独清除。")
+                    .setNegativeButton("取消",null).setPositiveButton("退出",(d,k)->async(()->hub.call("session","DELETE",null),
+                        r->forget(),e->sessionDialog=new AlertDialog.Builder(this).setTitle("无法从服务器退出")
+                            .setMessage("只清除本机数据后可更换服务器，旧服务器上的设备授权仍有效。")
+                            .setNegativeButton("取消",null).setPositiveButton("只清除本机",(a,b)->forget()).show())).show();
+    }
     void settings(){
         boolean[] options={hub.prefs.getBoolean("images",true)};
         LinearLayout title=box(false);pad(title,24,16);
         title.addView(text("阅读设置",20,INK,true));
         title.addView(text(hub.server(),14,MUTED,false));
         TextView device=text("正在核对设备编号…",14,MUTED,false);title.addView(device);
-        title.addView(action("连接与桌面检查",()->{readingSettings.dismiss();checks();}));
+        title.addView(action("连接与设备",()->{readingSettings.dismiss();connections();}));
         title.addView(action("X 推荐 · 打开方式与入口",()->{readingSettings.dismiss();XPage.settings(this);}));
         readingSettings=new AlertDialog.Builder(this).setCustomTitle(title)
                 .setMultiChoiceItems(new String[]{"从原站加载配图"},options,(d,i,on)->hub.prefs.edit().putBoolean("images",on).apply())
                 .setPositiveButton("完成",null)
-                .setNeutralButton("退出或更换服务器",(dialog,n)->sessionDialog=new AlertDialog.Builder(this).setTitle("退出并清除本机缓存？")
-                    .setMessage("服务器保留订阅、已读和收藏。本机会清除配对、远程凭据、缓存和正文阅读位置。X 登录需在 X 页面「更多」中单独清除。")
-                    .setNegativeButton("取消",null).setPositiveButton("退出",(d,k)->async(()->hub.call("session","DELETE",null),
-                        r->forget(),e->sessionDialog=new AlertDialog.Builder(this).setTitle("无法从服务器退出")
-                            .setMessage("只清除本机数据后可更换服务器，旧服务器上的设备授权仍有效。")
-                            .setNegativeButton("取消",null).setPositiveButton("只清除本机",(a,b)->forget()).show())).show())
                 .show();
         async(()->hub.get("session"),r->{
             String id=r.getString("id");
@@ -1188,24 +1214,10 @@ public class Main extends ReaderActivity {
         body.addView(text(getString(R.string.app_name)+" "+appVersion+"   ·   Android "+Build.VERSION.RELEASE,14,MUTED,false));
         gap(body,16);
         TextView connection=text("正在连接…",18,INK,true);body.addView(connection);
-        gap(body,5);body.addView(text(hub.server(),14,MUTED,false));gap(body,12);
+        gap(body,12);
         TextView retry=action("重新检查",this::checks);
         retry.setEnabled(false);body.addView(retry);line(body);gap(body,16);
-        body.addView(text("自动切换网络",18,INK,true));gap(body,6);
-        body.addView(text(hub.routesDisabled()?"已设为仅使用家庭内网。":hub.routesEnabled()?
-            "优先家庭内网，其次 IPv6 直连，最后尝试已配置的备用通道。外网仅显示授权内容。":
-            "当前仅使用家庭内网。管理员授权后，在家打开拾页即可自动同步。",14,MUTED,false));
-        TextView sync=action(hub.routesDisabled()?"恢复自动切换":"从家庭网络同步授权",()->{});
-        sync.setOnClickListener(v->{
-            sync.setEnabled(false);
-            if(hub.routesDisabled())hub.enableRoutes();
-            async(()->{hub.syncRoutes();return new JSONObject();},ok->{
-                toast(hub.routesEnabled()?"已同步远程阅读权限":"此设备尚无远程授权");checks();
-            },e->{toast("请连接家庭网络后同步");checks();});
-        });
-        body.addView(sync);
-        if(hub.routesEnabled())body.addView(action("仅使用家庭内网",()->{hub.disableRoutes();checks();}));
-        line(body);gap(body,16);
+        body.addView(action("切换线路与管理设备",this::connections));line(body);gap(body,16);
         int[] ids=AppWidgetManager.getInstance(this).getAppWidgetIds(new ComponentName(this,Shelf.class));
         body.addView(text("桌面组件   "+ids.length+" 个",18,INK,true));gap(body,8);
         if(ids.length==0){
@@ -1259,7 +1271,7 @@ public class Main extends ReaderActivity {
             if(info!=null)provider="系统 WebView "+info.versionName+"。请从文章详情打开原文验证加载。";
         }catch(RuntimeException|LinkageError ignored){}
         body.addView(text(provider,14,MUTED,false));
-        async(()->hub.get("session"),result->{
+        async(()->hub.inspectRoute(hub.preference(),false),result->{
             result.getString("id");connection.setText("已连接 · "+hub.routeLabel());connection.setTextColor(GREEN);
             retry.setEnabled(true);
         },e->{connection.setText(Hub.message(e));connection.setTextColor(RED);retry.setEnabled(true);});

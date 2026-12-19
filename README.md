@@ -4,7 +4,7 @@
 
 [架构与接口](docs/架构与接口.md) · [部署与配对](docs/部署与配对.md) · [协作与测试](docs/协作与测试.md) · [Hermes 投递](docs/Hermes投递.md)
 
-**Android 8+**　·　**0.13.1**　·　**Python / Flask / SQLite**
+**Android 8+**　·　**0.14.0**　·　**Python / Flask / SQLite**
 
 | 场景 | 动手入口 |
 | --- | --- |
@@ -18,6 +18,12 @@
 | 把旧文补进订阅 | 在支持历史分页的 Hub 管理页手动补取，适用于提供分页链接的 RSS、Atom 与符合条件的 WordPress 来源 |
 | 不打开应用看更新 | 桌面组件可以选择分组，点标题直达文章。后台刷新受限时可在应用前台补齐 |
 | 接入私人笔记 | [FeedBridge](https://github.com/Super-Ivan/feedbridge) 先筛选内容，再交给 Hub 或 [Radio](https://github.com/Super-Ivan/obsidian-radio) |
+
+## 连接与设备
+
+0.14.0 可从首页「连接」查看当前线路、切换已验证的域名，或使用新配对码换到另一台 Hub。同一配对换线路保留阅读数据。自建管理员可启用配对后跟随订阅，新加入的订阅也会同步。现有自定义范围保持不变。
+
+当前版本使用单一家庭阅读空间。公共账号、多用户隔离与纯公网自建是[后续设计](docs/账号与部署规划.md)，目前不提供开放注册。
 
 ## 本地验证
 

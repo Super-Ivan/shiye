@@ -16,7 +16,7 @@ services:
     logging: &limits
       options: { max-size: "5m", max-file: "2" }
   hub:
-    image: shiye/reader-hub:live-0.13.1-web1
+    image: shiye/reader-hub:live-0.14.0
     build:
       context: ./server
       network: host

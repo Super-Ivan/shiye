@@ -161,8 +161,19 @@ function mobileGrant(box,device,remote){
   const selected=remote.grants[device.id]||[];
   const panel=document.createElement("details"),summary=document.createElement("summary");
   const granted=Object.prototype.hasOwnProperty.call(remote.grants,device.id);
-  summary.textContent=selected.length?"远程阅读 · 已选 "+selected.length+" 个订阅":
-    granted?"远程阅读 · 授权保留，暂无可读订阅":"远程阅读 · 未授权";
+  const pending=!granted&&remote.paired_roam&&!remote.blocked?.includes(device.id);
+  const follow=remote.following?.includes(device.id)===true;
+  const quick=document.createElement("button"),note=document.createElement("p");
+  quick.className="primary grantAll";
+  quick.textContent=follow?"已与家庭订阅保持一致":"与家庭订阅保持一致";
+  quick.disabled=follow;
+  note.textContent=follow?"新订阅会自动同步，暂停后不再展示。":"开通后自动同步现有和新增的订阅，不含笔记和私人投递。";
+  if(granted)note.textContent+=" 请在家庭网络打开 App 同步。";
+  if(pending)note.textContent="新版拾页在家连接后自动跟随全部订阅，无需勾选。旧版可点上方按钮开通。";
+  box.append(quick,note);
+  summary.textContent=(selected.length?"远程阅读 · 已选 "+selected.length+" 个订阅":
+    granted?"远程阅读 · 授权保留，暂无可读订阅":pending?"远程阅读 · 待设备同步":"远程阅读 · 未授权")+
+    (granted||pending?" · 自定义或关闭":" · 自定义");
   panel.append(summary);
   const hint=document.createElement("p");
   hint.textContent="允许这台手机通过 "+remote.direct+(remote.backup?" 及 "+remote.backup:"")+
@@ -174,17 +185,36 @@ function mobileGrant(box,device,remote){
     input.checked=selected.includes(source.id);
     row.append(input,document.createTextNode(source.name));panel.append(row);
   }
-  for(const remove of [false,true]){
-    if(remove&&!granted)continue;
-    const button=document.createElement("button");
-    button.textContent=remove?"关闭远程阅读":"保存远程授权";
-    button.onclick=run(async()=>{
-      const ids=remove?[]:[...panel.querySelectorAll("input:checked")].map(e=>Number(e.value));
-      if(!remove&&!ids.length)throw Error("请先勾选允许远程阅读的订阅。");
-      if(!confirm((remove?"仅关闭远程阅读，保留内网配对":"允许远程阅读 "+ids.length+" 个订阅并更新本设备的远程凭据")+"？设备编号 "+device.id))return;
+  async function save(ids,remove=false){
+    if(!remove&&!ids.length)throw Error("请先勾选允许远程阅读的订阅。");
+    if(ids.length>100)throw Error("每台设备最多可授权 100 个订阅。");
+    const action=remove?"仅关闭远程阅读，保留内网配对":
+      "允许远程阅读 "+ids.length+" 个订阅并同步已读和收藏"+(granted?"，替换原授权和凭据":"");
+    if(!confirm(action+"？\n设备编号 "+device.id+(remove?"":"\n自定义范围不会自动增加订阅。请在家庭网络打开 App 同步。")))return;
+    const buttons=box.querySelectorAll("button:enabled");
+    for(const button of buttons)button.disabled=true;
+    try{
       await api("/admin/devices/"+device.id,{mobile_sources:ids});
       await devices();
-    });
+    }finally{
+      for(const button of buttons)button.disabled=false;
+    }
+  }
+  quick.onclick=run(async()=>{
+    if(!confirm("允许这台手机在外阅读所有当前和今后新增的订阅，并同步已读和收藏？\n设备编号 "+device.id+
+                "。不含笔记和私人投递。"+(granted?"会替换原有范围。":"")))return;
+    quick.disabled=true;
+    try{
+      await api("/admin/devices/"+device.id,{mobile_follow:true});
+      await devices();
+    }finally{quick.disabled=follow;}
+  });
+  for(const remove of [false,true]){
+    if(remove&&!granted&&!pending)continue;
+    const button=document.createElement("button");
+    button.textContent=remove?"关闭远程阅读":"保存远程授权";
+    if(remove)button.className="danger";
+    button.onclick=run(()=>save(remove?[]:[...panel.querySelectorAll("input:checked")].map(e=>Number(e.value)),remove));
     panel.append(button);
   }
   box.append(panel);
@@ -203,6 +233,7 @@ async function devices(){
     for(const label of ["改名","撤销授权"]){
       const button=document.createElement("button");
       button.textContent=label;
+      if(label==="撤销授权")button.className="danger";
       button.onclick=run(async()=>{
         let change;
         if(label==="改名"){
@@ -327,7 +358,7 @@ document.addEventListener("visibilitychange",()=>{
   if(pairing&&!document.hidden){pairing.next=0;tickPairing()}
 });
 $("#pair").onclick=run(async()=>{
-  if(!confirm("生成新码会使上一个未使用的配对码失效。已有设备不受影响。继续吗？"))return;
+  if(!confirm("生成新码后旧码失效。启用自动同步的 Hub 会让新配对设备在外阅读当前和新增订阅。请只给可信设备配对。继续吗？"))return;
   const session=token,started=Date.now();
   $("#pair").disabled=true;
   try{

@@ -67,6 +67,7 @@ public final class ReaderCheck extends Instrumentation {
             pageHint();
         }
         @Override void async(Job job,Done done,Failed fail){
+            if("connections".equals(page)){super.async(job,done,fail);return;}
             if(!"detail".equals(page))throw new AssertionError("unexpected request");
             try{done.accept(items.get(34));}catch(Exception e){throw new AssertionError(e);}
         }
@@ -406,6 +407,19 @@ public final class ReaderCheck extends Instrumentation {
             if(h.prefs.getAll().toString().contains("example.org"))throw new AssertionError("plaintext");
             h.syncRoutes();
             if(!iv.equals(h.prefs.getString("routeIv","")))throw new AssertionError("repeated grant");
+            String previous=h.generation();
+            if(!routeProbe){
+                h.prefs.edit().putString("article.marker","kept").apply();
+                if(h.addresses().length!=3||h.inspectRoute(RoutePolicy.LAN,true).getInt("line")!=0||
+                        h.preference()!=RoutePolicy.LAN)throw new AssertionError("manual route");
+                h.clearRoutes();
+                if(h.preference()!=RoutePolicy.LAN)throw new AssertionError("local preference");
+                h.inspectRoute(Hub.AUTO,true);
+                if(h.preference()!=Hub.AUTO)throw new AssertionError("auto");
+                try{h.preparePair(h.server(),"00000000",routeCert,previous);throw new AssertionError("wrong code");}
+                catch(Hub.Problem denied){if(denied.status!=401)throw denied;}
+                if(!previous.equals(h.generation())||!h.prefs.contains("article.marker"))throw new AssertionError("lost pairing");
+            }
             if(h.get("items?filter=following").getJSONArray("items").length()!=1)throw new AssertionError("LAN");
             if(routeProbe){
                 // 独立模拟器撤掉虚构内网端口，实际请求由手机选路。只在合成库中写入状态。
@@ -436,7 +450,53 @@ public final class ReaderCheck extends Instrumentation {
             if(!h.routesEnabled())throw new AssertionError("resume");
             h.syncRoutes();
             if(h.routesEnabled()||!h.paired())throw new AssertionError("revoke");
+            if(!routeProbe){
+                try{h.inspectRoute(RoutePolicy.BACKUP,true);throw new AssertionError("unapproved route");}
+                catch(Hub.Problem denied){if(h.preference()!=Hub.AUTO)throw new AssertionError("wrong preference");}
+                h.syncRoutes();
+                if(!h.routesEnabled()||h.prefs.getInt("routeCount",0)<1)throw new AssertionError("authorize");
+                if(!h.prefs.getBoolean("followAll",false))throw new AssertionError("follow");
+                checkConnectionPage(h);
+                JSONObject pending=h.preparePair(Hub.enteredOrigin("127.0.0.1:19243"),"87654321",routeCert,previous);
+                if(!previous.equals(h.generation())||!h.prefs.contains("article.marker"))throw new AssertionError("early switch");
+                h.finishPair(pending);
+                if(!h.paired()||previous.equals(h.generation())||h.prefs.contains("article.marker")||h.routesEnabled())
+                    throw new AssertionError("isolation");
+                try{h.finishPair(pending);throw new AssertionError("stale switch");}catch(java.io.IOException expected){}
+                if(h.get("items?filter=following").getJSONArray("items").length()!=1)throw new AssertionError("new session");
+            }
         }finally{getTargetContext().deleteSharedPreferences(name);}
+    }
+    private void checkConnectionPage(Hub h) throws Exception {
+        SampleFeed feed=(SampleFeed)startActivitySync(new Intent(getTargetContext(),Main.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        Hub original=feed.hub;
+        String old=h.generation();
+        try{
+            runOnMainSync(()->{
+                feed.hub=h;
+                View entry=find(feed.screen,"连接");
+                if(entry==null||!entry.performClick())throw new AssertionError("connection entry");
+                if(find(feed.screen,"与家庭订阅保持一致")==null)throw new AssertionError("follow mode");
+            });
+            waitForIdleSync();
+            getUiAutomation().waitForIdle(350,5000);
+            runOnMainSync(()->{
+                if(!find(feed.screen,"切换线路").performClick())throw new AssertionError("route menu");
+            });
+            getUiAutomation().waitForIdle(500,5000);
+            android.view.accessibility.AccessibilityNodeInfo menu=getUiAutomation().getRootInActiveWindow();
+            if(menu==null||menu.findAccessibilityNodeInfosByText("backup.example.org").isEmpty())
+                throw new AssertionError("verified domains");
+            sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+            waitForIdleSync();
+            runOnMainSync(()->{
+                find(feed.screen,"更换服务器或重新配对").performClick();
+                if(!"pair".equals(feed.page))throw new AssertionError("pair entry");
+                feed.onBackPressed();
+                if(!"connections".equals(feed.page)||!old.equals(h.generation()))throw new AssertionError("cancel");
+            });
+        }finally{runOnMainSync(()->{feed.hub=original;feed.finish();});waitForIdleSync();}
     }
     private void offlineHelp() throws Exception {
         SampleFeed feed=(SampleFeed)startActivitySync(new Intent(getTargetContext(),Main.class)

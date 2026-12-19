@@ -33,6 +33,73 @@ class MobileAccess(unittest.TestCase):
     def grant(self,ids):
         return self.api.post('/admin/devices/'+self.device,json={'mobile_sources':ids},headers=self.admin)
 
+    def test_disable_before_enabling_roaming_is_persistent(self):
+        self.config()
+        with patch.dict(os.environ,HUB_PAIRED_ROAM='0'):
+            self.assertEqual(self.grant([]).status_code,200)
+        with patch.dict(os.environ,HUB_PAIRED_ROAM='1'):
+            r=self.api.get('/api/v1/mobile-config',base_url='https://localhost',
+                headers={**self.headers,'X-Shiye-Mobile':'1','X-Shiye-Roam':'1'})
+            self.assertFalse(r.json['enabled'])
+            self.assertIn(self.device,self.api.get('/admin/devices',headers=self.admin).json['remote']['blocked'])
+
+    def test_existing_pair_auto_sync_and_explicit_close(self):
+        url='/api/v1/mobile-config'
+        headers={**self.headers,'X-Shiye-Mobile':'1','X-Shiye-Roam':'1'}
+        def sync():
+            return self.api.get(url,base_url='https://localhost',headers=headers).json
+        self.assertFalse(sync()['enabled'])
+        with patch.dict(os.environ,HUB_PAIRED_ROAM='1'):
+            self.assertFalse(self.call('mobile-config').json['enabled'])
+            self.assertFalse(self.api.get(url,headers=headers).json['enabled'])
+            self.assertEqual(self.api.get(url,base_url='https://localhost').status_code,401)
+            profile=sync()
+            self.assertTrue(profile['follow'])
+            self.assertEqual(profile['direct_token'],sync()['direct_token'])
+            self.assertEqual(self.remote('session',profile['direct_token']).json['id'],self.device)
+            self.grant([2])
+            self.assertFalse(sync()['follow'])
+            self.grant([])
+            self.assertFalse(sync()['enabled'])
+            self.assertFalse(sync()['enabled'])
+            self.assertEqual(self.call('session').json['id'],self.device)
+            self.assertEqual(self.call('session','DELETE').status_code,200)
+            with store.db() as c:
+                self.assertEqual(c.execute('SELECT count(*) FROM mobile_grants').fetchone()[0],0)
+
+    def test_follow_current_and_future_subscriptions(self):
+        endpoint='/admin/devices/'+self.device
+        self.assertEqual(self.api.post(endpoint,headers=self.admin,json={'mobile_follow':True}).status_code,200)
+        profile=self.call('mobile-config').json
+        token=profile['direct_token']
+        self.assertTrue(profile['follow'])
+        with store.db(True) as c:
+            sid=c.execute("INSERT INTO sources(name,url,category) VALUES('new','https://new.example.org/rss','subscription')").lastrowid
+        self.ingest(test_hub.xml('new'),sid=sid)
+        def check():
+            feed='items?filter=following'
+            expected=[x['id'] for x in self.call(feed).json['items'] if x['category']=='subscription']
+            for name,origin in [('direct',DIRECT),('backup',BACKUP)]:
+                result=self.remote(feed,profile[name+'_token'],origin=origin)
+                self.assertEqual([x['id'] for x in result.json['items']],expected)
+            return expected
+        self.assertEqual(len(check()),3)
+        with store.db(True) as c:
+            c.execute('UPDATE sources SET enabled=0 WHERE id=?',(sid,))
+        self.assertEqual(len(check()),2)
+        with store.db(True) as c:
+            c.execute("UPDATE sources SET enabled=1,url='https://changed.example.org/rss' WHERE id=?",(sid,))
+            c.execute('UPDATE sources SET enabled=0 WHERE id IN (2,3)')
+        self.assertEqual(len(check()),1)
+        self.assertEqual(self.call('mobile-config').json['direct_token'],token)
+        with store.db(True) as c:
+            c.execute("UPDATE sources SET enabled=1 WHERE id IN (2,3)")
+        self.grant([2])
+        self.assertEqual(self.remote('session',token).status_code,401)
+        self.assertFalse(self.call('mobile-config').json['follow'])
+        self.grant([])
+        self.assertFalse(self.call('mobile-config').json['enabled'])
+
     def config(self):
         self.assertEqual(self.grant([2]).status_code,200)
         profile=self.call('mobile-config').json

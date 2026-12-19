@@ -356,6 +356,10 @@ public class Shelf extends AppWidgetProvider {
             }finally{warming.set(false);}
         });
     }
+    static void redrawAfterPair(Hub h){
+        int[] ids=AppWidgetManager.getInstance(h.ctx).getAppWidgetIds(new ComponentName(h.ctx,Shelf.class));
+        for(int id:ids)draw(h,id,"picks",false,true);
+    }
     static void refresh(Context c){
         Context app=c.getApplicationContext();
         int[] ids=AppWidgetManager.getInstance(app).getAppWidgetIds(new ComponentName(app,Shelf.class));

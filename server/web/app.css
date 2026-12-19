@@ -41,6 +41,12 @@ dialog{width:min(92%,720px);overflow-wrap:anywhere}dialog::backdrop{background:#
 #desk details section{padding:12px 0;border-top:1px solid #d9e4dd;overflow-wrap:anywhere}
 #files p,#fingerprint{font:13px/1.6 monospace;overflow-wrap:anywhere}
 #devicesList button{margin:0 8px 4px 0}
+#devicesList button.danger{color:#9a361c}
+#devicesList button:disabled{opacity:.6;cursor:default}
+#devicesList .grantAll{display:block;margin:12px 0 0}
+#devicesList .grantAll+p{margin:8px 0}
+#devicesList summary{padding:10px 0}
+@media(max-width:550px){#devicesList .grantAll,#devicesList details button{width:100%;margin-right:0}}
 #devicesList .keep{display:flex;align-items:center;gap:10px;min-height:44px;overflow-wrap:anywhere}
 #devicesList .keep input{width:18px;height:18px;flex-shrink:0}
 #devicesList details p{overflow-wrap:anywhere}
@@ -56,7 +62,6 @@ dialog{width:min(92%,720px);overflow-wrap:anywhere}dialog::backdrop{background:#
 #sourceIssue a,#sourceRows a{display:inline-block;color:#006855;font-weight:600;padding:6px 0;text-underline-offset:3px}
 #sourceRows button{font-size:14px;padding:9px 12px}
 #subscriptions button:disabled{opacity:.6;cursor:wait}
-#devicesList button:last-child{color:#9a361c}
 #noteFile{width:100%;margin-bottom:10px}
 #notes p{overflow-wrap:anywhere}
 #notes button{margin:6px 0 12px}
