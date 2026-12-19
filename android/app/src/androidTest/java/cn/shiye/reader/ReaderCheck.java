@@ -114,6 +114,7 @@ public final class ReaderCheck extends Instrumentation {
     private String routeCert;
     private boolean routeProbe;
     private boolean accounts;
+    private String sample;
     private String probeResult="";
     private String publicShare;
     @Override public void onCreate(Bundle args){
@@ -124,6 +125,7 @@ public final class ReaderCheck extends Instrumentation {
         routeCert=args==null?null:args.getString("routeCert");
         routeProbe=args!=null&&"1".equals(args.getString("routeProbe"));
         accounts=args!=null&&"1".equals(args.getString("accounts"));
+        sample=accounts?args.getString("sample"):null;
         publicShare=args==null?null:args.getString("publicShare");
         start();
     }
@@ -479,8 +481,9 @@ public final class ReaderCheck extends Instrumentation {
         return null;
     }
     private void checkAccounts(Hub h) throws Exception {
-        // 仅使用本次模拟器临时证书的随机片段作为虚构数据。
-        final String secret=routeCert.substring(routeCert.length()-28,routeCert.length()-4);
+        // 与会被保存的测试证书完全独立，仅来自本次临时服务器。
+        final String secret=sample;
+        if(secret==null||secret.length()<16||routeCert.contains(secret))throw new AssertionError("invalid test data");
         if(!"admin".equals(h.account()))throw new AssertionError("pair account");
         h.disableRoutes(); // 与既有远程授权次数验收隔离。
         h.finishPair(h.prepareLogin(h.server(),"alice",secret,routeCert,h.generation()));
