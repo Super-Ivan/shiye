@@ -17,6 +17,29 @@
 <section hidden id="desk">
 <div class="top"><h1 id="deskTitle">我的订阅</h1><button class="primary" id="pair">配对手机</button></div>
 <p hidden id="adminIntro">admin 仅管理系统。阅读或配对手机，请退出后登录阅读账号。</p>
+<p hidden id="profileHint">请点「退出 / 切换」，用要管理的阅读账号登录。</p>
+<details hidden id="profile"><summary>个人数据与配额</summary>
+<p id="profileNote" role="status"></p>
+<div id="profileUsage"></div>
+<div hidden id="profileTools">
+<form id="exportForm" method="post">
+<b>导出我的数据</b>
+<p>ZIP 内有订阅与分组清单（JSON）、文章文字与阅读记录（JSONL），可用 OPML 导入已启用的 HTTPS 订阅。文件不含配图、密码和设备授权，可能包含私人链接，请妥善保管。</p>
+<label>当前密码<input id="exportPassword" type="password" autocomplete="current-password" required></label>
+<button type="submit">下载 ZIP</button>
+<p id="exportStatus" role="status"></p>
+</form>
+<details hidden id="closeAccount"><summary>注销账号</summary>
+<p>请先导出需要的数据。注销会立即退出所有设备。7 天内可联系管理员恢复，期满后清理个人数据。已有备份按原计划轮换，设备上下载的文件不会远程删除。</p>
+<form id="closeForm" method="post">
+<label>输入当前账号确认<input id="closeUsername" autocapitalize="none" spellcheck="false" autocomplete="off" maxlength="24" required></label>
+<label>当前密码<input id="closePassword" type="password" autocomplete="current-password" required></label>
+<button type="submit">申请注销</button>
+<p id="closeStatus" role="status"></p>
+</form>
+</details>
+</div>
+</details>
 <details id="security"><summary>登录与安全</summary>
 <p id="retention"></p>
 <form id="changePassword" method="post">

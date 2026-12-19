@@ -30,6 +30,11 @@ import store
 import accounts
 import login_transport
 import registration
+import lifecycle
+import personal_data
+import quota
+import throttle
+from flask import Response, stream_with_context
 from manage import make_code
 from store import init, ingest, now, query, expose, FIELDS, JOIN
 
@@ -125,14 +130,28 @@ def download(name):
     return send_from_directory(releases,name,as_attachment=True,mimetype='application/octet-stream')
 
 
+def reserve_fetch(*,adding=False):
+    if not store.original_space():
+        with db(True) as c:
+            quota.charge(c,adding=adding)
+
+
 def refresh(source):
     if not store.original_space() and source['url'].startswith('local:'):
         return
     try:
+        reserve_fetch()
         rows = feeds.parse(feeds.download(source['url']), source['url'])
         with db(True) as c:
             if c.execute('SELECT 1 FROM sources WHERE id=? AND url=? AND enabled',(source['id'],source['url'])).fetchone():
                 ingest(c, source, rows)
+                quota.check(c)
+    except quota.Exceeded as exc:
+        # 事务回滚也会还原 due，单独推迟重试以免每分钟重复下载同一批。
+        if exc.resource!='fetches':
+            with db(True) as c:
+                c.execute("""UPDATE sources SET due=max(due,?),error='quota_exceeded'
+                             WHERE id=? AND url=? AND enabled""",(now()+1800,source['id'],source['url']))
     except Exception as exc:
         code = str(exc)
         if code not in ('not_public','empty_feed','too_large','not_feed','invalid_snapshot','invalid_url') and not (
@@ -173,6 +192,8 @@ def _fetch(task):
 def run(force,sid=None):
     try:
         with db() as c:
+            if not store.original_space() and quota.info(c)['blocked']:
+                return
             sources = c.execute("""SELECT * FROM sources WHERE enabled AND category!='agent' AND url NOT LIKE ? AND (? IS NULL OR id=?)
                 AND (due<=? OR (? AND failures=0))""",(notes.PREFIX+'%',sid,sid,now(),force)).fetchall()
         if sources:
@@ -210,6 +231,8 @@ def schedule():
             for name in accounts.names(active_only=False):
                 try:
                     with store.use(name):
+                        if not store.original_space():
+                            lifecycle.purge_due(name)
                         with store.db() as c:
                             active=accounts.enabled(c)
                         if active:
@@ -223,6 +246,11 @@ def schedule():
         timer=threading.Timer(60,schedule)
         timer.daemon=True
         timer.start()
+
+
+@app.errorhandler(quota.Exceeded)
+def over_limit(exc):
+    return {'error':'quota_exceeded','resource':exc.resource},429
 
 
 @app.errorhandler(Exception)
@@ -641,7 +669,10 @@ def manage_accounts():
             with store.use(name),store.db() as c:
                 rows.append(dict(username=name,enabled=accounts.enabled(c)))
                 if store.primary_user()!=accounts.OWNER:
-                    rows[-1]['usage']=registration.usage(c)
+                    state=lifecycle.status(c)
+                    rows[-1].update(usage=registration.usage(c),quota=quota.info(c),
+                                    closure=dict(requested=state['requested'],expires=state['deadline'],
+                                                 purged=bool(state['purged'])) if state else None)
         if store.primary_user()!=accounts.OWNER:
             return dict(accounts=rows,registration=registration.mode(),invitations=registration.invitations())
         return {'accounts':rows}
@@ -670,9 +701,73 @@ def change_account(username):
             if error:
                 return {'error':error},409 if error=='account_changed' else 400
         else:
-            accounts.update(username,payload())
+            changes=payload()
+            if username not in accounts.members():
+                raise ValueError()
+            if set(changes)=={'restore','password'} and changes['restore'] is True:
+                lifecycle.restore(username,changes['password'])
+            else:
+                with store.use(username),store.db(True) as c:
+                    if lifecycle.status(c):
+                        return {'error':'account_closed'},409
+                    if set(changes)=={'limits'}:
+                        return {'quota':quota.set_limits(c,changes['limits'])}
+                accounts.update(username,changes)
         clear_sessions(username)
     return {'ok':True}
+
+
+@app.get('/admin/profile')
+def my_profile():
+    with db() as c:
+        return dict(username=store.space.get(),primary=store.original_space(),quota=quota.info(c),
+                    usage=registration.usage(c))
+
+
+_export_slot=threading.BoundedSemaphore(1)
+
+
+@app.post('/admin/profile/export')
+@app.post('/admin/profile/close')
+def personal_action():
+    name=store.space.get()
+    closing=request.path.endswith('/close')
+    data=payload()
+    if name==accounts.OWNER or (closing and store.original_space()):
+        abort(403)
+    if set(data)!=({'password','username'} if closing else {'password'}) or data.get('username',name)!=name:
+        raise ValueError()
+    with lock:
+        if not valid_admin(g.admin):
+            abort(401)
+        if limited(name) or not throttle.allow(name,'confirm',8):
+            return {'error':'slow_down'},429
+        if closing:
+            try:
+                state=lifecycle.close(name,data['password'])
+            except PermissionError:
+                limited(name,True)
+                return {'error':'wrong_current'},400
+            clear_sessions(name)
+            return forget_cookie(app.json.response(ok=True,expires=state['deadline']))
+        if not browser.check(data['password'],browser.credential()):
+            limited(name,True)
+            return {'error':'wrong_current'},400
+        if not throttle.allow(name,'export',3):
+            return {'error':'slow_down'},429
+
+    if not _export_slot.acquire(False):
+        return {'error':'slow_down'},429
+
+    @stream_with_context
+    def download_personal():
+        with store.use(name),db() as c:
+            yield from personal_data.archive(c,lambda:valid_admin(g.admin))
+
+    response=Response(download_personal(),mimetype='application/zip')
+    response.headers['Content-Disposition']='attachment; filename="shiye-data.zip"'
+    response.call_on_close(_export_slot.release)
+    return response
 
 
 def device_id(key):
@@ -720,6 +815,11 @@ def edit_device(identifier):
 @app.get('/api/v1/session')
 def session_info():
     result={'id':device_id(g.key),'account':store.space.get()}
+    if not store.original_space():
+        with reading_db() as c:
+            if 'mobile' not in g or mobile_access.can_manage(c,g.key,
+                    c.execute('SELECT * FROM mobile_grants WHERE device=?',(g.key,)).fetchone()):
+                result['quota']=quota.info(c)
     if store.original_space() and store.space.get()!=accounts.OWNER:
         result['previous_account']=accounts.OWNER
     if 'mobile' not in g and os.getenv('HUB_WEB_HOST'):
@@ -814,6 +914,8 @@ def remote_request(data):
                         value['status']=status
                     return value
                 return result
+            except quota.Exceeded as exc:
+                return {'status':429,'error':'quota_exceeded','resource':exc.resource}
             except (TypeError,ValueError,OverflowError):
                 return {'status':400,'error':'invalid_input'}
             except HTTPException as exc:
@@ -838,6 +940,8 @@ def reader_login(data,remote):
             limited(data['username'],True)
             return {'error':'unauthorized','status':401}
         with store.use(data['username']),db(True) as c:
+            if device_limit(c):
+                return {'error':'device_limit','status':429}
             result=accounts.new_device(c,account_login=True)
             if remote:
                 device=feeds.digest(result['token'])
@@ -847,6 +951,10 @@ def reader_login(data,remote):
                 if not result['routes']['enabled']:
                     raise ValueError()
             return result
+
+
+def device_limit(c):
+    return not store.original_space() and c.execute('SELECT count(*) FROM devices').fetchone()[0]>=32
 
 
 def pending_codes():
@@ -880,6 +988,8 @@ def pair():
                     c.execute('UPDATE pairing SET tries=tries-1 WHERE key=?',(active[0][1],))
             return {'error':'wrong_code'},401
         with store.use(matches[0]),db(True) as c:
+            if device_limit(c):
+                return {'error':'device_limit'},429
             if c.execute('DELETE FROM pairing WHERE key=? AND tries>0 AND expires>?',(key,now())).rowcount!=1:
                 return {'error':'expired'},401
             return accounts.new_device(c)
@@ -997,6 +1107,7 @@ def add():
             return {'error':'duplicate'},409
         if c.execute('SELECT count(*) FROM sources').fetchone()[0]>=100:
             return {'error':'limit'},409
+    reserve_fetch(adding=True)
     try:
         rows=feeds.parse(feeds.download(url),url)
     except Exception:
@@ -1018,6 +1129,7 @@ def add():
         register_labels(c,label)
         ingest(c,dict(id=sid,url=url,category='subscription'),rows)
         c.execute('UPDATE sources SET due=? WHERE id=?',(now()+1800,sid))
+        quota.check(c)
         return {'id':sid},201
 
 
@@ -1123,6 +1235,7 @@ def edit_source(sid):
         if c.execute('SELECT coalesce((SELECT version FROM source_options WHERE id=?),0)',(sid,)).fetchone()[0]!=version:
             return {'error':'stale'},412
     if url!=old:
+        reserve_fetch()
         try:
             rows=feeds.parse(feeds.download(url),url)
             if not rows:
@@ -1146,6 +1259,7 @@ def edit_source(sid):
         c.execute('UPDATE sources SET name=?,url=? WHERE id=?',(name,url,sid))
         if url!=old:
             ingest(c,dict(id=sid,url=url,category='subscription'),rows)
+            quota.check(c)
     return {'id':sid,'version':version+1}
 
 
@@ -1165,6 +1279,8 @@ def toggle(sid):
         if enabled or archive:
             c.execute('''INSERT INTO source_options(id,archived) VALUES(?,?)
                 ON CONFLICT(id) DO UPDATE SET archived=excluded.archived,version=version+1''',(sid,archive))
+        if enabled:
+            quota.check(c)
     return {'enabled':enabled}
 
 
@@ -1214,6 +1330,7 @@ def history():
                 mark_manual()
             page, seen, size = feeds.public_url(source['url']),set(),0
             signatures = set()
+        reserve_fetch()
         try:
             raw = feeds.download(page, redirects=0)
             size += len(raw)
@@ -1245,6 +1362,8 @@ def history():
             if cursor and (not rows or repeated):
                 return {'added':0,'cursor':'','limit':False,'skipped':True}
             added = ingest(c,current,rows,history=True) if cursor and rows else 0
+            if added:
+                quota.check(c)
         next_cursor = ''
         limited = len(seen)>=41 or size>=4*feeds.LIMIT
         if following and following not in seen and not limited:
@@ -1275,6 +1394,11 @@ def update():
                 return {'running':False,'manual_import':True}
             if row['failures'] and row['due']>now():
                 return {'error':'backoff','due':row['due']},429
+    if not store.original_space():
+        with db() as c:
+            budget=quota.info(c)
+            if budget['blocked']:
+                return {'error':'quota_exceeded'},429
     return ({'running':True},202) if start(True,sid) else ({'error':'slow_down'},429)
 
 
@@ -1355,6 +1479,8 @@ def article_image(key,revision,index):
     parts=page.get('parts',[]) if page else []
     if index>=len(parts) or not parts[index].get('src'):
         return {'error':'missing'},404
+    if not store.original_space() and not throttle.allow(store.space.get(),'image',180):
+        return {'error':'slow_down'},429
     if not _image_slots.acquire(timeout=2):
         return {'error':'busy'},429
     try:

@@ -99,3 +99,19 @@ dialog.pairing h2{color:#006855;letter-spacing:.1em;font:700 clamp(24px,7vw,36px
 #pairTime{color:#006855;font-variant-numeric:tabular-nums}
 #cancelCode{color:#9a361c}
 #relatedReports p{white-space:pre-wrap;overflow-wrap:anywhere}#relatedReports details{margin:12px 0}#relatedReports details details{border-left:2px solid #aed5c3;padding-left:12px}
+#profile input,.limits input{display:block;width:100%;margin:4px 0 10px}
+#profile p,#memberList details p{margin:8px 0 12px}
+#profile p:empty{display:none}
+#profile form{margin-top:14px}
+#profile #exportForm{border-top:1px solid #d9e4dd;padding-top:12px}
+#profileNote,.quotaGrid{overflow-wrap:anywhere}
+#profileNote,#profileTools label,.limits label{font-size:14px}
+#desk #closeAccount{border-top:1px solid #d9e4dd;padding-top:12px}
+#closeAccount summary,#closeAccount button,#profile [role=alert],.quotaWarning{color:#9a361c}
+#desk #memberList .limits{width:100%;margin:0;padding:10px 12px;border:0;border-radius:10px;background:#f6f8f4}
+.quotaGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,138px),1fr));gap:8px;margin:12px 0}
+.quotaGrid div{display:grid;gap:5px;font-size:13px;color:#365851}
+.quotaGrid b{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
+.quotaGrid meter{width:100%;height:12px}
+#profile button:disabled,#accounts button:disabled{opacity:.55;cursor:wait}
+#profileHint{margin:10px 0;color:#9a361c}

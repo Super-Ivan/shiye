@@ -5,6 +5,7 @@ import tempfile
 from pathlib import Path
 import browser_auth as browser
 import store
+import lifecycle
 
 OWNER='admin'
 MAX_MEMBERS=8
@@ -16,6 +17,16 @@ def members():
         return []
     return sorted(p.stem for p in root.glob('*.sqlite') if store.member_name(p.stem)
                   and not p.is_symlink() and p.is_file())
+
+
+def occupied():
+    count=0
+    for name in members():
+        with store.use(name),store.db() as c:
+            state=lifecycle.status(c)
+            if not state or not state['purged']:
+                count+=1
+    return count
 
 
 def enabled(c):
@@ -83,7 +94,7 @@ def create(name,password,*,before_publish=None):
     dest=store.member_path(name)
     if name==store.primary_user() or dest.exists():
         return 'duplicate_account'
-    if len(members())>=MAX_MEMBERS:
+    if occupied()>=MAX_MEMBERS:
         return 'account_limit'
     record=browser.password_record(password,True)
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
@@ -110,6 +121,8 @@ def update(name,changes):
         elif set(changes)!={'enabled'} or type(changes['enabled']) is not bool:
             raise ValueError()
         with store.db(True) as c:
+            if lifecycle.status(c):
+                raise ValueError()
             if reset:
                 c.execute('UPDATE profile SET password=? WHERE username=?',(record,name))
             else:

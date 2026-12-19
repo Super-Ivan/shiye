@@ -37,6 +37,7 @@ function reset(){
   account="";owner=adminOnly=privateReader=accountsEnabled=false;appOrigin=location.origin;document.body.hidden=false;
   $("#login").reset();$("#identity").textContent="信息中心";
   window.ShiyeUsers.reset();deadline=0;
+  clearProfile();$("#profile").open=false;$("#profile").hidden=$("#profileHint").hidden=true;
   $("#accounts").open=false;$("#accounts").hidden=$("#notes").hidden=$("#agentHelp").hidden=true;
   clearMemberForm();$("#memberList").replaceChildren();$("#memberMessage").textContent="";
   $("#adminHelp").open=false;
@@ -71,6 +72,7 @@ function rememberSession(data,expected){
   $("#identity").textContent=account+(owner?" · 管理员":"");
   accountsEnabled=data.accounts_enabled===true;
   $("#exit").textContent=accountsEnabled?"退出 / 切换":"退出";
+  $("#profile").hidden=owner;
   $("#accounts").hidden=!owner||!accountsEnabled;
   $("#deskTitle").textContent=adminOnly?"系统管理":"我的订阅";
   $("#adminIntro").hidden=!adminOnly;
@@ -134,6 +136,8 @@ async function api(path,data,retry=true){
     const reason=await r.json().catch(()=>({}));
     checkSession();
     const message={wrong_current:"当前口令不正确",new_password:"请检查新口令长度，不能与原口令相同或包含首尾空格",
+      account_closed:"此账号已注销或恢复期限已过，请重新打开「管理用户」确认。",
+      quota_exceeded:"已达到个人资源配额，请在「个人数据与配额」查看用量或联系管理员。",
       distinct_password:"阅读密码不能与管理密码相同。请使用独立密码。",
       account_changed:"账号状态已变化，本次未修改密码。请重新打开「管理用户」核对后再操作。",
       invite_limit:"待使用的邀请已满，请先撤销旧邀请。",invite_missing:"邀请已使用或失效，请重新打开管理用户。",
@@ -143,11 +147,23 @@ async function api(path,data,retry=true){
       unsupported_history:"只支持启用中的 HTTPS 订阅。",
       stale_history:"来源已改变或补取进度已过期，请重新开始。",
       backoff:"该来源正在等待重试，最早可在 "+sourceTime(reason.due)+" 更新。",
-      slow_down:path.startsWith("/admin/remember/")?"尝试过于频繁，请一分钟后再试。":"已有更新任务或距上次手动更新不足 30 秒，请稍后重试。"};
+      slow_down:path==="/admin/refresh"?"已有更新任务或距上次手动更新不足 30 秒，请稍后重试。":
+        path==="/admin/profile/export"?"导出繁忙或操作过于频繁，请稍后再试。":"操作过于频繁，请稍后再试。"};
     if(message[reason.error])throw Object.assign(Error(message[reason.error]),{status:r.status});
   }
   if(r.status===429)throw Error("尝试过于频繁，请一分钟后再试");
   if(!r.ok)throw Error("读取失败，请稍后再试");
+  if(path==="/admin/profile/export"){
+    if(r.headers.get("Content-Type")?.split(";")[0]!=="application/zip")throw Error("导出文件类型不正确");
+    const blob=await r.blob();
+    checkSession();
+    // 导出过程中撤权会提前结束流。服务端生成的 ZIP 无注释，末尾必须有完整的目录结束记录。
+    const footer=new Uint8Array(await blob.slice(-22).arrayBuffer());
+    checkSession();
+    if(footer.length!==22||new DataView(footer.buffer).getUint32(0,true)!==0x06054b50)
+      throw Error("文件传输未完成，请检查登录状态后重新导出。");
+    return blob;
+  }
   const result=await r.json();
   checkSession();
   return result;
@@ -181,6 +197,7 @@ modal.onclose=clearDialog;
 $("#close").onclick=()=>modal.close();
 async function enterDesk(){
   $("#login").hidden=true;$("#desk").hidden=$("#exit").hidden=false;
+  showProfileLink();
   if(adminOnly)$("#accounts").open=accountsEnabled;
   else await reloadSources();
 }
@@ -213,9 +230,91 @@ $("#revokeBrowsers").onclick=run(async()=>{
   await api("/admin/remember/revoke",{});
   sessionEvents?.postMessage("changed");reset();$("#error").textContent="所有浏览器已退出。";
 });
-let initialPassword=false;
+let profileRequest=0;
+function clearProfile(){
+  profileRequest++;
+  $("#profileTools").hidden=$("#closeAccount").hidden=true;
+  $("#closeAccount").open=false;
+  $("#profileUsage").replaceChildren();
+  for(const form of $("#profile").querySelectorAll("form"))form.reset();
+  for(const note of $("#profile").querySelectorAll("[role]"))note.textContent="";
+  for(const button of $("#profileTools").querySelectorAll("button"))button.disabled=false;
+}
+function showProfileLink(){
+  const requested=location.hash==="#profile"&&!!token;
+  $("#profileHint").hidden=!requested||!owner;
+  if(!requested)return;
+  const panel=owner?$("#profileHint"):$("#profile");
+  if(!owner)panel.open=true;
+  panel.scrollIntoView({block:"start"});
+}
+window.addEventListener("hashchange",showProfileLink);
+$("#profile").ontoggle=async()=>{
+  clearProfile();
+  if(!$("#profile").open||!token||owner)return;
+  const id=profileRequest,note=$("#profileNote");
+  note.textContent="正在获取个人用量…";
+  try{
+    const data=await api("/admin/profile");
+    if(id!==profileRequest||!$("#profile").open)return;
+    if(data.username!==account||typeof data.primary!=="boolean")throw Error("账号已更换，请重新登录。");
+    note.textContent="当前账号 "+account+" · "+window.ShiyeUsers.formatUsage(data.usage);
+    if(data.quota)$("#profileUsage").append(window.ShiyeUsers.quotaPanel(data.quota));
+    $("#closeAccount").hidden=data.primary;
+    $("#profileTools").hidden=false;
+  }catch(err){if(id===profileRequest)note.textContent=err.message}
+};
+$("#closeAccount").ontoggle=()=>{
+  if(!$("#closeAccount").open){
+    $("#closeForm").reset();$("#closeStatus").textContent="";
+  }
+};
+function personalAction(close){
+  return async event=>{
+    event.preventDefault();
+    if(!token||owner||$("#profileTools").hidden||!$("#profile").open)return;
+    const id=profileRequest,start=epoch,username=account;
+    const note=$(close?"#closeStatus":"#exportStatus");
+    const input=$(close?"#closePassword":"#exportPassword"),password=input.value;
+    input.value="";note.textContent="";note.setAttribute("role","alert");
+    if(close){
+      if($("#closeAccount").hidden||!$("#closeAccount").open)return;
+      if($("#closeUsername").value!==username){note.textContent="请输入当前账号 "+username+"。";return}
+      if(!confirm("确定注销 "+username+" 并退出所有设备？7 天内可联系管理员恢复。"))return;
+    }
+    const buttons=$("#profileTools").querySelectorAll("button");
+    if([...buttons].some(button=>button.disabled))return;
+    for(const button of buttons)button.disabled=true;
+    note.setAttribute("role","status");note.textContent=close?"正在提交…":"正在打包…";
+    try{
+      if(close){
+        await api("/admin/profile/close",{username,password});
+        if(start!==epoch)return;
+        sessionEvents?.postMessage("changed");reset();
+        $("#error").textContent="已提交注销，所有设备已退出。如需恢复，请在 7 天内联系管理员。";
+      }else{
+        const archive=await api("/admin/profile/export",{password});
+        if(id!==profileRequest||!$("#profile").open)return;
+        const a=document.createElement("a"),url=URL.createObjectURL(archive);
+        a.href=url;a.download="shiye-data.zip";a.click();
+        setTimeout(()=>URL.revokeObjectURL(url),60000);
+        note.textContent="已开始下载，请妥善保管文件。";
+      }
+    }catch(err){
+      if(id===profileRequest){note.setAttribute("role","alert");note.textContent=err.message}
+      else if(start===epoch)showError(err);
+      else if(!token)$("#error").textContent="登录状态有变，请重新登录后核对结果。";
+    }finally{
+      if(id===profileRequest)for(const button of buttons)button.disabled=false;
+    }
+  };
+}
+$("#exportForm").onsubmit=personalAction(false);
+$("#closeForm").onsubmit=personalAction(true);
+
+let initialPassword=false,restoringAccount=false;
 function clearMemberForm(){
-  initialPassword=false;
+  initialPassword=false;restoringAccount=false;
   $("#memberForm").reset();
   $("#memberName").readOnly=false;
   $("#nameHint").hidden=false;
@@ -223,14 +322,14 @@ function clearMemberForm(){
   $("#saveMember").textContent="创建用户";
   $("#cancelReset").hidden=true;
 }
-function editPassword(username,initial){
+function editPassword(username,initial,recover=false){
   clearMemberForm();
-  initialPassword=initial;
+  initialPassword=initial;restoringAccount=recover;
   $("#memberName").value=username;$("#memberName").readOnly=true;
   $("#nameHint").hidden=true;
-  $("#saveMember").textContent=initial?"设置阅读密码":"确认重置";
+  $("#saveMember").textContent=recover?"确认恢复":initial?"设置阅读密码":"确认重置";
   $("#cancelReset").hidden=false;
-  $("#accountHint").textContent=initial?
+  $("#accountHint").textContent=recover?"请先核实用户身份，再为此账号设置新密码。旧设备需要重新登录。":initial?
     "首次使用，请在可信内网为主阅读账号设置独立密码。原订阅、阅读记录和手机配对都会保留。":
     "重置会退出此账号的所有浏览器，并撤销其手机配对。";
 }
@@ -238,12 +337,25 @@ $("#cancelReset").onclick=()=>{clearMemberForm();$("#memberMessage").textContent
 function renderMembers(accounts,firstLoad){
   const list=$("#memberList");
   list.textContent=accounts.length?"":"还没有阅读账号。";
-  for(const {username,enabled,primary,needs_password,usage} of accounts){
+  for(const {username,enabled,primary,needs_password,usage,quota,closure} of accounts){
     const initial=primary===true&&needs_password===true;
     const box=document.createElement("section"),title=document.createElement("b"),actions=document.createElement("div");
     const edit=document.createElement("button"),toggle=document.createElement("button");
     title.textContent=username+(primary?" · 主阅读账号":"")+(initial?" · 待设密码":enabled?" · 已启用":" · 已停用");
     actions.className="sourceTools";
+    if(closure){
+      const expired=closure.purged||closure.expires*1000<=Date.now();
+      title.textContent=username+(closure.purged?" · 已清理":expired?" · 已过恢复期":" · 注销中");
+      box.append(title);list.append(box);
+      if(!expired){
+        const until=document.createElement("small");
+        until.textContent="可恢复至 "+new Date(closure.expires*1000).toLocaleString("zh-CN");
+        edit.textContent="恢复账号";
+        edit.onclick=()=>{editPassword(username,false,true);$("#memberPassword").focus()};
+        box.append(until,edit);
+      }
+      continue;
+    }
     edit.textContent=initial?"设置密码":"重置密码";
     edit.onclick=()=>{
       $("#memberMessage").textContent="";
@@ -267,6 +379,13 @@ function renderMembers(accounts,firstLoad){
       return (enabled?"已停用 ":"已启用 ")+username;
     });
     actions.append(toggle);
+    if(quota)box.append(window.ShiyeUsers.quotaPanel(quota,read=>memberTask(async()=>{
+      const limits=read();
+      if(Object.keys(limits).some(key=>limits[key]<quota.used[key])&&
+           !confirm("配额低于 "+username+" 的当前用量，可能暂停部分更新。仍要保存？"))return;
+      await api("/admin/accounts/"+encodeURIComponent(username),{limits});
+      return username+" 的配额已更新。";
+    })));
   }
 }
 function memberTask(change,firstLoad=!change){
@@ -305,6 +424,12 @@ $("#memberForm").onsubmit=memberTask(async()=>{
   if(password.trim()!==password||[...password].length<8||[...password].length>128)
     throw Error("请输入 8 至 128 个字符，首尾不要留空格。");
   const updating=name.readOnly,initial=initialPassword;
+  if(restoringAccount){
+    if(!confirm("已核实用户身份，确定恢复 "+username+" 并设置新密码？"))return;
+    $("#memberPassword").value="";
+    await api("/admin/accounts/"+encodeURIComponent(username),{restore:true,password});
+    return "已恢复 "+username+"，请使用新密码登录。";
+  }
   if(updating&&!initial&&!confirm("重置 "+username+" 的密码并退出其所有浏览器、撤销全部配对？"))return;
   $("#memberPassword").value="";
   if(initial){
@@ -740,7 +865,7 @@ async function uploadNotes(apply){
     if(current!==noteVersion)return;
     if(res.status===401){reset();return}
     if(!res.ok){
-      msg.textContent=({disabled:"此来源已暂停，请在「管理订阅源」中恢复。",limit:"来源数量已达上限。",
+      msg.textContent=({quota_exceeded:"订阅更新达到账号上限，请查看个人配额。",disabled:"此来源已暂停，请在「管理订阅源」中恢复。",limit:"来源数量已达上限。",
         stale_revision:"文件含旧版或同版本不同内容，请重新导出。",preview_changed:"预览已过期或内容已变化，请重新预览。"
       })[result.error]||"无法读取文件。请使用 FeedBridge 的手动 RSS 快照，最多 50 篇。";
       return;

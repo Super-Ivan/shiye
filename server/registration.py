@@ -40,7 +40,7 @@ def issue():
     if mode()!='invite':
         return {'error':'disabled'},403
     rows=pending()
-    if len(rows)+len(accounts.members())>=accounts.MAX_MEMBERS:
+    if len(rows)+accounts.occupied()>=accounts.MAX_MEMBERS:
         return {'error':'invite_limit'},409
     code=secrets.token_hex(10)
     key=secrets.token_hex(6)

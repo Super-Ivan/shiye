@@ -562,7 +562,10 @@ public final class ReaderCheck extends Instrumentation {
         if(remote&&line<RoutePolicy.DIRECT)throw new AssertionError("expected remote registration");
         // 登录回调在主线程排入首次线路同步，等它完成再检查线路。
         Hub.IO.submit(()->{}).get(40,java.util.concurrent.TimeUnit.SECONDS);
-        h.inspectRoute(line,true);
+        JSONObject info=h.inspectRoute(line,true);
+        String usage=ConnectionPage.describeQuota(info.optJSONObject("quota"));
+        if(!usage.contains("启用订阅  0 / 50")||!usage.contains("近一小时抓取")||!usage.contains("注销"))
+            throw new AssertionError("registration quota");
         JSONObject catalog=h.get("sources");
         if(Hub.remoteResult(catalog)!=remote||remote&&!catalog.optBoolean("manage")||
                 catalog.getJSONArray("sources").length()!=0||catalog.getJSONArray("groups").length()!=0)
