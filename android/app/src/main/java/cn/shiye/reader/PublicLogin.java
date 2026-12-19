@@ -22,11 +22,13 @@ final class PublicLogin {
     static JSONObject exchange(Context ctx,String target,String imported,String action,JSONObject body) throws Exception {
         if(!"login".equals(action)&&!"pair".equals(action))throw new IOException();
         final Hub hub=new Hub(ctx);
-        if(action.equals("login")&&target.equals(Hub.DEFAULT)&&imported.isEmpty()&&!BuildConfig.SHIYE_DIRECT.isEmpty()){
-            String[] urls={target,BuildConfig.SHIYE_DIRECT,BuildConfig.SHIYE_BACKUP};
+        if(action.equals("login")&&!BuildConfig.SHIYE_DIRECT.isEmpty()&&
+                (target.equals(BuildConfig.SHIYE_DIRECT)||target.equals(Hub.DEFAULT)&&imported.isEmpty())){
+            String[] urls={Hub.DEFAULT,BuildConfig.SHIYE_DIRECT,BuildConfig.SHIYE_BACKUP};
             // 只自动重试无密码的入口探测。登录请求发出后禁止重放。
             int count=urls[2].isEmpty()?2:3;
-            return RoutePolicy.run(0,count-1,attempt->{
+            int first=target.equals(Hub.DEFAULT)?RoutePolicy.LAN:RoutePolicy.DIRECT;
+            return RoutePolicy.run(first,count-1,attempt->{
                 String url=urls[attempt.route];
                 if(attempt.route==RoutePolicy.DIRECT)RoutePolicy.requireDirect(InetAddress.getAllByName(new URL(url).getHost()));
                 return start(hub,url,imported,action,body,attempt);
@@ -87,6 +89,8 @@ final class PublicLogin {
             c.setReadTimeout(path.equals("entry")?4000:10000);
             c.setRequestProperty("Cache-Control","no-store");
             if(factory!=null)c.setSSLSocketFactory(factory);
+            else if(origin.equals(BuildConfig.SHIYE_DIRECT))
+                c.setSSLSocketFactory(new RouteSocketFactory(c.getSSLSocketFactory()));
             if(data!=null){
                 byte[] bytes=data.toString().getBytes(StandardCharsets.UTF_8);
                 c.setRequestMethod("POST");c.setDoOutput(true);

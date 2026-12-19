@@ -420,8 +420,12 @@ public final class ReaderCheck extends Instrumentation {
                         !expectedLan.isEmpty()&&!reopened.server().equals(Hub.enteredOrigin(expectedLan))||
                         reopened.prefs.getAll().toString().contains(sample))
                     throw new AssertionError("public route persistence");
-                if(inspectPublic&&!probeUser.equals(reopened.inspectRoute(route,true).getString("account")))
+                int connected=reopened.prefs.getInt("loginRoute",-1);
+                if(connected!=route&&!(route==RoutePolicy.DIRECT&&connected==RoutePolicy.BACKUP))
+                    throw new AssertionError("unexpected route");
+                if(inspectPublic&&!probeUser.equals(reopened.inspectRoute(connected,true).getString("account")))
                     throw new AssertionError("public session");
+                probeResult=" line="+connected;
                 return;
             }
             h.pair("https://127.0.0.1:19243","12345678",routeCert);
@@ -642,6 +646,9 @@ public final class ReaderCheck extends Instrumentation {
                 !Hub.enteredOrigin("READER.example.org:443/").equals("https://reader.example.org")||
                 !Hub.enteredOrigin("reader.example.org:8443").equals("https://reader.example.org:8443"))
             throw new AssertionError("default login port");
+        if(!BuildConfig.SHIYE_DIRECT.isEmpty()&&!Hub.enteredOrigin(
+                java.net.URI.create(BuildConfig.SHIYE_DIRECT).getHost()).equals(BuildConfig.SHIYE_DIRECT))
+            throw new AssertionError("preset direct port");
         String id="0123456789abcdef";
         JSONObject valid=new JSONObject().put("id",id).put("account","reader_fixture").put("previous_account","admin");
         Hub.verifyAccount("admin",id,valid);
@@ -1087,7 +1094,7 @@ public final class ReaderCheck extends Instrumentation {
             if(!getTargetContext().getPackageName().equals("cn.shiye.reader.lab"))throw new AssertionError("debug only");
             checkLoginRules();
             if(!publicOrigin.isEmpty()){
-                pairedRoutes();result.putString("result","PASS public login, routes and credential storage"+(inspectPublic?", public session":""));
+                pairedRoutes();result.putString("result","PASS public login, routes and credential storage"+(inspectPublic?", public session":"")+probeResult);
                 finish(Activity.RESULT_OK,result);return;
             }
             if(routeCert!=null){

@@ -43,6 +43,8 @@ final class Hub {
         URI uri=URI.create(target);
         String host=uri.getHost();
         if(host.matches("[0-9.]+")||host.contains(":"))return uri.getPort()<0?target+":18443":target;
+        if(uri.getPort()<0&&!BuildConfig.SHIYE_DIRECT.isEmpty()
+                &&host.equals(URI.create(BuildConfig.SHIYE_DIRECT).getHost()))return BuildConfig.SHIYE_DIRECT;
         return uri.getPort()==443?"https://"+host:target;
     }
     static String origin(String input) throws Problem {
