@@ -52,7 +52,7 @@ public final class ReaderCheck extends Instrumentation {
         @Override SourceLink resolveShare(String address){
             return SourceLink.parse("https://m.bilibili.com/space/45678");
         }
-        Intent videoIntent;
+        Intent videoIntent,firstIntent;
         String telegramPackage, fallbackUrl;
         int attempts;
         boolean unavailable,webFallback;
@@ -69,6 +69,8 @@ public final class ReaderCheck extends Instrumentation {
             pageHint();
         }
         @Override void async(Job job,Done done,Failed fail){
+            // 顶栏用例只核对连接页导航，不在未配对的样例中运行网络检查。
+            if(getIntent().getBooleanExtra("readingTap",false)&&"connections".equals(page))return;
             if(getIntent().getBooleanExtra("readingTap",false)&&"feed".equals(page)){
                 listRequests++;listReply=done;return;
             }
@@ -83,7 +85,7 @@ public final class ReaderCheck extends Instrumentation {
         }
         @Override public void startActivity(Intent intent){
             if(Intent.ACTION_VIEW.equals(intent.getAction())){
-                videoIntent=intent;attempts++;
+                videoIntent=intent;if(attempts++==0)firstIntent=intent;
                 if(!"detail".equals(page))throw new AssertionError("no return page");
                 if("tg".equals(intent.getScheme())){
                     if("denied".equals(telegramPackage))throw new SecurityException();
@@ -951,6 +953,17 @@ public final class ReaderCheck extends Instrumentation {
         try{Hub.verifyAccount("admin",id,valid);throw new AssertionError("alias without proof");}
         catch(java.io.IOException expected){}
     }
+    private static void openConnectionFromHeader(Main feed){
+        ViewGroup bar=(ViewGroup)feed.screen.getChildAt(0);
+        if(bar.getChildCount()!=4)throw new AssertionError("unexpected header action count");
+        View search=bar.getChildAt(2),entry=bar.getChildAt(3);
+        if(!(search instanceof android.widget.ImageView)||!"搜索".equals(search.getContentDescription())||
+                !search.isClickable()||!(entry instanceof android.widget.ImageView)||
+                !"连接与设备".equals(entry.getContentDescription())||find(bar,"连接")!=null)
+            throw new AssertionError("search and connection icons");
+        if(!entry.performClick()||!"connections".equals(feed.page)||find(feed.screen,"连接与设备")==null)
+            throw new AssertionError("direct connection entry");
+    }
     private void checkConnectionPage(Hub h) throws Exception {
         SampleFeed feed=(SampleFeed)startActivitySync(new Intent(getTargetContext(),Main.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -959,14 +972,7 @@ public final class ReaderCheck extends Instrumentation {
         try{
             runOnMainSync(()->{
                 feed.hub=h;
-                View entry=find(feed.screen,"连接");
-                if(entry==null)throw new AssertionError("connection entry");
-                ViewGroup bar=(ViewGroup)entry.getParent();
-                if(bar.getChildAt(bar.getChildCount()-1)!=entry)throw new AssertionError("connection order");
-                for(int i=0;i<bar.getChildCount();i++){
-                    if("刷新".equals(bar.getChildAt(i).getContentDescription()))throw new AssertionError("duplicate refresh");
-                }
-                if(!entry.performClick())throw new AssertionError("connection entry");
+                openConnectionFromHeader(feed);
                 if(find(feed.screen,"外出阅读")!=null||find(feed.screen,"同步线路")!=null)
                     throw new AssertionError("obsolete access panel");
             });
@@ -1178,8 +1184,11 @@ public final class ReaderCheck extends Instrumentation {
             runOnMainSync(()->{
                 if(feed.attempts!=0)throw new AssertionError("early launch");
                 feed.unavailable=true;
-                find(feed.screen,"打开原文").performClick();
-                if(feed.attempts!=1||!pkg.equals(feed.videoIntent.getPackage())||
+                boolean weibo="com.sina.weibo".equals(pkg);
+                find(feed.screen,weibo?"打开微博":"打开原文").performClick();
+                if(weibo&&(!"sinaweibo://detail?mblogid=4331051486294436".equals(feed.firstIntent.getDataString())||
+                        !feed.firstIntent.hasCategory(Intent.CATEGORY_DEFAULT)))throw new AssertionError("weibo detail");
+                if(feed.attempts!=(weibo?4:1)||!pkg.equals(feed.firstIntent.getPackage())||
                         !feed.webFallback||!url.equals(feed.fallbackUrl))throw new AssertionError("original fallback");
             });
         }finally{runOnMainSync(feed::finish);waitForIdleSync();}
@@ -1328,6 +1337,15 @@ public final class ReaderCheck extends Instrumentation {
             });
             SystemClock.sleep(wait);waitForIdleSync();
             if(feed.section!=2||feed.listRequests!=5)throw new AssertionError("delayed tap after column change");
+            runOnMainSync(()->{
+                openConnectionFromHeader(feed);
+                feed.onBackPressed();
+                bottom(feed,1).performClick();
+                if(feed.tab!=1)throw new AssertionError("favorites header");
+                openConnectionFromHeader(feed);
+                feed.onBackPressed();
+                if(feed.tab!=1||!"feed".equals(feed.page))throw new AssertionError("return to favorites");
+            });
         }finally{
             runOnMainSync(feed::finish);waitForIdleSync();
             android.content.SharedPreferences.Editor restore=prefs.edit().putString(key,oldPage).putString(spot,oldSpot);
@@ -1553,7 +1571,7 @@ public final class ReaderCheck extends Instrumentation {
             video("video","https://www.youtube.com/watch?v=12345678901","com.google.android.youtube",false);
             video("video",bili,"tv.danmaku.bili",true);
             video("article",bili,null,false);
-            original("https://weibo.com/1234/Abcd123","com.sina.weibo");
+            original("https://weibo.com/1234/Hd1N2qpta","com.sina.weibo");
             original("https://x.com/example/status/12345","com.twitter.android");
             original("https://t.bilibili.com/54321","tv.danmaku.bili");
             original("https://www.youtube.com/watch?v=12345678901","com.google.android.youtube");

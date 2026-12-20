@@ -78,7 +78,8 @@ final class SourceFormCheck {
             runner.runOnMainSync(()->find(m.screen,"我的分组").performClick());
             capture(runner,"groups");
             if(find(m.screen,"＋ 新建分组")==null)throw new AssertionError("group action");
-            return "PASS subscriptions";
+            tabs(runner,m,h);
+            return "PASS subscriptions and tabs";
         }finally{runner.runOnMainSync(m::finish);}
     }
     private static String verifyPending(android.app.Instrumentation runner,Main m,Hub h) throws Exception {
@@ -136,6 +137,48 @@ final class SourceFormCheck {
         }
         capture(runner,"pending");
         return "PASS pending";
+    }
+    private static View tab(Main m,int index){
+        return ((ViewGroup)m.screen.getChildAt(m.screen.getChildCount()-1)).getChildAt(index);
+    }
+    private static int[] header(Main m){
+        ViewGroup bar=(ViewGroup)m.screen.getChildAt(0);
+        int[] values=new int[8];
+        for(int i=0;i<2;i++){
+            View v=bar.getChildAt(i+2);
+            if(!(v instanceof ImageView)||v.getWidth()!=m.dp(48)||v.getHeight()!=m.dp(48))
+                throw new AssertionError("header size");
+            values[i*4]=v.getLeft();values[i*4+1]=v.getTop();
+            values[i*4+2]=v.getPaddingLeft();values[i*4+3]=v.getPaddingTop();
+        }
+        return values;
+    }
+    private static void tabs(android.app.Instrumentation runner,Main m,Hub h)throws Exception{
+        int[] expected=header(m);
+        runner.runOnMainSync(()->tab(m,0).performClick());
+        settle(runner);settle(runner);capture(runner,"reading");
+        if(!java.util.Arrays.equals(header(m),expected))throw new AssertionError("reading icons");
+        runner.runOnMainSync(()->tab(m,1).performClick());
+        settle(runner);capture(runner,"favorites");
+        if(!java.util.Arrays.equals(header(m),expected))throw new AssertionError("favorite icons");
+        boolean[] warm=new boolean[2];
+        runner.runOnMainSync(()->{
+            tab(m,0).performClick();
+            warm[0]=!m.loading&&m.tab==0&&!m.items.isEmpty();
+            tab(m,1).performClick();
+            warm[1]=!m.loading&&m.tab==1;
+        });
+        if(!warm[0]||!warm[1])throw new AssertionError("hot tabs");
+        TabPages recent=new TabPages();
+        String key="items?filter=starred";
+        JSONObject sample=new JSONObject().put("items",new org.json.JSONArray().put(new JSONObject()
+                .put("id","fixture").put("read",false)));
+        recent.save(h,1,key,h.network(),false,sample);
+        if(recent.lookup(h,1,key)==null)throw new AssertionError("cache");
+        recent.reconcile(new JSONObject().put("fixture",new JSONObject().put("read",true)));
+        if(recent.lookup(h,1,key)!=null)throw new AssertionError("stale item");
+        recent.save(h,1,key,h.network()+1,false,sample);
+        if(recent.lookup(h,1,key)!=null)throw new AssertionError("network changed");
     }
     static TextView find(View view,String label){
         if(view instanceof TextView t&&t.getText().toString().equals(label))return t;
