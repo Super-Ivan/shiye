@@ -58,6 +58,8 @@ public final class ReaderCheck extends Instrumentation {
         boolean unavailable,webFallback;
         @Override void checkSession(){} // 独立样例从不登录
         int pulls;
+        int listRequests;
+        Done listReply;
         @Override void refresh(){
             if(getIntent().getBooleanExtra("swipe",false))pulls++;
             else super.refresh();
@@ -67,6 +69,12 @@ public final class ReaderCheck extends Instrumentation {
             pageHint();
         }
         @Override void async(Job job,Done done,Failed fail){
+            if(getIntent().getBooleanExtra("readingTap",false)&&"feed".equals(page)){
+                listRequests++;listReply=done;return;
+            }
+            if(sessionDialog!=null&&sessionDialog.isShowing()&&"feed".equals(page)){
+                fail.accept(new java.io.IOException());return;
+            }
             if("personal".equals(page)||"agent".equals(page)||"connections".equals(page)||"pair".equals(page)||"sources".equals(page)&&getIntent().getBooleanExtra("manage",false)){
                 super.async(job,done,fail);return;
             }
@@ -106,12 +114,14 @@ public final class ReaderCheck extends Instrumentation {
             throws InstantiationException,IllegalAccessException,ClassNotFoundException{
         if(missing&&name.equals(Original.class.getName()))return new MissingBrowser();
         if(name.equals(Original.class.getName()))return browser=new SampleBrowser();
-        if(name.equals(Main.class.getName()))return new SampleFeed();
+        if(exitCase==null&&name.equals(Main.class.getName()))return new SampleFeed();
         return super.newActivity(loader,name,intent);
     }
     private boolean videosOnly;
+    private String exitCase;
     private boolean preview;
     private boolean telegramLayout;
+    private boolean readingTap;
     private boolean publicArchives;
     private String routeCert,publicOrigin,expectedLan,probeUser;
     private boolean inspectPublic;
@@ -123,9 +133,11 @@ public final class ReaderCheck extends Instrumentation {
     private String probeResult="";
     private String publicShare;
     @Override public void onCreate(Bundle args){
+        exitCase=args==null?null:args.getString("exitCase");
         videosOnly=args!=null&&"1".equals(args.getString("videos"));
         preview=args!=null&&"1".equals(args.getString("preview"));
         telegramLayout=args!=null&&"1".equals(args.getString("telegramLayout"));
+        readingTap=args!=null&&"1".equals(args.getString("readingTap"));
         publicArchives=args!=null&&"1".equals(args.getString("publicArchives"));
         routeCert=args==null?null:args.getString("routeCert");
         routeProbe=args!=null&&"1".equals(args.getString("routeProbe"));
@@ -589,7 +601,10 @@ public final class ReaderCheck extends Instrumentation {
         waitForIdleSync();
         runOnMainSync(()->{
             if(!find(feed.screen,"＋ 添加订阅").isShown()||!find(feed.screen,"批量导入 RSS").isShown()||
-                    !find(feed.screen,"新建分组").isShown())throw new AssertionError("missing subscription tools");
+                    find(feed.screen,"新建分组")!=null)throw new AssertionError("subscription tools");
+            find(feed.screen,"我的分组").performClick();
+            if(!find(feed.screen,"新建分组").isShown())throw new AssertionError("group action");
+            find(feed.screen,"按来源").performClick();
         });
         String name="fixture_group";
         for(String action:new String[]{"create","delete"}){
@@ -1132,6 +1147,7 @@ public final class ReaderCheck extends Instrumentation {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         try{
             runOnMainSync(feed::newSource);
+            runOnMainSync(()->SourceFormCheck.verify(feed));
             waitForIdleSync();
             runOnMainSync(()->{
                 View root=feed.sessionDialog.getWindow().getDecorView();
@@ -1153,6 +1169,22 @@ public final class ReaderCheck extends Instrumentation {
             });
         }finally{runOnMainSync(feed::finish);waitForIdleSync();}
     }
+    private void original(String url,String pkg){
+        SampleFeed feed=(SampleFeed)startActivitySync(new Intent(getTargetContext(),Main.class)
+                .putExtra("sampleUrl",url).putExtra("kind","article").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try{
+            runOnMainSync(()->feed.detail("sample-34"));
+            waitForIdleSync();
+            runOnMainSync(()->{
+                if(feed.attempts!=0)throw new AssertionError("early launch");
+                feed.unavailable=true;
+                find(feed.screen,"打开原文").performClick();
+                if(feed.attempts!=1||!pkg.equals(feed.videoIntent.getPackage())||
+                        !feed.webFallback||!url.equals(feed.fallbackUrl))throw new AssertionError("original fallback");
+            });
+        }finally{runOnMainSync(feed::finish);waitForIdleSync();}
+    }
+
     private void video(String kind,String url,String pkg,boolean unavailable){
         browser=null;
         SampleFeed feed=(SampleFeed)startActivitySync(new Intent(getTargetContext(),Main.class)
@@ -1246,6 +1278,62 @@ public final class ReaderCheck extends Instrumentation {
                 if(!"feed".equals(feed.page)||feed.savedIndex!=34)throw new AssertionError("telegram list");
             });
         }finally{runOnMainSync(feed::finish);waitForIdleSync();}
+    }
+    private static View bottom(Main feed,int index){
+        return ((ViewGroup)feed.screen.getChildAt(feed.screen.getChildCount()-1)).getChildAt(index);
+    }
+    private void checkReadingTap(){
+        SampleFeed feed=(SampleFeed)startActivitySync(new Intent(getTargetContext(),Main.class)
+            .putExtra("readingTap",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        int wait=android.view.ViewConfiguration.getDoubleTapTimeout()+120;
+        String key="items?filter=unread",spot="columnSpot.unread";
+        android.content.SharedPreferences prefs=feed.hub.prefs;
+        String oldPage=prefs.getString(key,null),oldSpot=prefs.getString(spot,null);
+        long at=prefs.getLong(key+".at",0);
+        try{
+            waitForIdleSync();
+            runOnMainSync(()->{
+                if(feed.list.getFirstVisiblePosition()<1||feed.section!=1)throw new AssertionError("initial position");
+                bottom(feed,0).performClick();bottom(feed,0).performClick();
+                if(feed.listRequests!=1||feed.section!=1)throw new AssertionError("double refresh");
+            });
+            // ListView 在下一次布局才会应用 setSelectionFromTop。等布局后再投递模拟回执。
+            SystemClock.sleep(150);
+            waitForIdleSync();
+            runOnMainSync(()->{
+                if(feed.list.getFirstVisiblePosition()!=0)throw new AssertionError("delayed return to top "+feed.list.getFirstVisiblePosition());
+                try{feed.listReply.accept(new JSONObject().put("items",new org.json.JSONArray(feed.items)));}
+                catch(Exception e){throw new AssertionError(e);}
+            });
+            SystemClock.sleep(wait);waitForIdleSync();
+            runOnMainSync(()->{
+                if(feed.listRequests!=1||feed.list.getFirstVisiblePosition()!=0||
+                    feed.list.getChildAt(0).getTop()!=0)throw new AssertionError("jump after refresh");
+                bottom(feed,0).performClick();bottom(feed,1).performClick();
+            });
+            SystemClock.sleep(wait);waitForIdleSync();
+            runOnMainSync(()->{
+                if(feed.tab!=1||feed.listRequests!=2)throw new AssertionError("delayed tap over favorites");
+                bottom(feed,0).performClick();
+                if(feed.tab!=0||feed.listRequests!=3)throw new AssertionError("immediate tab change");
+                bottom(feed,0).performClick();
+                if(feed.listRequests!=3)throw new AssertionError("duplicate request on entry");
+                feed.loading=false;
+                bottom(feed,0).performClick();
+            });
+            SystemClock.sleep(wait);waitForIdleSync();
+            runOnMainSync(()->{
+                if(feed.listRequests!=4||feed.tab!=0||feed.section!=1)throw new AssertionError("single tap");
+                bottom(feed,0).performClick();feed.pager.select(2);
+            });
+            SystemClock.sleep(wait);waitForIdleSync();
+            if(feed.section!=2||feed.listRequests!=5)throw new AssertionError("delayed tap after column change");
+        }finally{
+            runOnMainSync(feed::finish);waitForIdleSync();
+            android.content.SharedPreferences.Editor restore=prefs.edit().putString(key,oldPage).putString(spot,oldSpot);
+            if(at==0)restore.remove(key+".at");else restore.putLong(key+".at",at);
+            restore.apply();
+        }
     }
     private void checkSwipes(){
         SampleFeed feed=(SampleFeed)startActivitySync(new Intent(getTargetContext(),Main.class)
@@ -1398,6 +1486,17 @@ public final class ReaderCheck extends Instrumentation {
         Bundle result=new Bundle();
         try{
             if(!getTargetContext().getPackageName().equals("cn.shiye.reader.lab"))throw new AssertionError("debug only");
+            if(readingTap){
+                checkReadingTap();result.putString("result","PASS reading taps");
+                finish(Activity.RESULT_OK,result);return;
+            }
+            if(exitCase!=null){
+                String outcome="subscriptions".equals(exitCase)?SourceFormCheck.integration(this,routeCert,sample):
+                        PersonalCheck.exit(this,routeCert,sample,exitCase);
+                result.putString("exit",outcome);
+                finish(outcome.startsWith("PASS")?Activity.RESULT_OK:Activity.RESULT_CANCELED,result);
+                return;
+            }
             checkLoginRules();
             if(register){
                 pairedRoutes();result.putString("result","PASS registration, auto login and credential storage"+probeResult);
@@ -1442,6 +1541,7 @@ public final class ReaderCheck extends Instrumentation {
             telegram("video","denied");
             rssPreview();
             checkSwipes();
+            checkReadingTap();
             articleImageCache();
             groupingAndReading();
             checkShelf();
@@ -1452,6 +1552,10 @@ public final class ReaderCheck extends Instrumentation {
             video("video","https://www.youtube.com/watch?v=12345678901","com.google.android.youtube",false);
             video("video",bili,"tv.danmaku.bili",true);
             video("article",bili,null,false);
+            original("https://weibo.com/1234/Abcd123","com.sina.weibo");
+            original("https://x.com/example/status/12345","com.twitter.android");
+            original("https://t.bilibili.com/54321","tv.danmaku.bili");
+            original("https://www.youtube.com/watch?v=12345678901","com.google.android.youtube");
             video("video",SAMPLE,null,false);
             if(videosOnly){
                 result.putString("result","PASS shelf cache, right drag, share preview, video targets, return, fallback, article and unknown host");

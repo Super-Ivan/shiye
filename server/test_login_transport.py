@@ -148,6 +148,13 @@ class Split(unittest.TestCase):
         for bad in (routes['backup_token'],result['token'],''):
             self.assertEqual(call(credential=bad)['status'],401)
         self.assertEqual(call('admin/accounts')['status'],403)
+        with patch.object(hub.feeds,'download',return_value=b'<rss><channel><title>Reader</title></channel></rss>') as fetch:
+            self.assertEqual(call('sources/resolve','POST',kind='x',url='author'),
+                             dict(kind='x',url='author',name='Reader'))
+            self.assertEqual(call('sources/resolve','POST',credential=routes['backup_token'],
+                                  kind='x',url='author')['status'],401)
+            self.assertEqual(call('account/sources/resolve','POST',kind='x',url='author')['status'],403)
+            self.assertEqual(fetch.call_count,1)
         with patch.object(hub.feeds,'download',return_value=test_hub.xml()):
             key=call('sources','POST',name='private_fixture',url='https://example.org/feed')['id']
         self.assertEqual(call()['sources'][0]['name'],'private_fixture')

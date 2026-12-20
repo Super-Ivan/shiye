@@ -30,6 +30,10 @@ public final class RoutePolicyCheck {
         check(RoutePolicy.canSwitch("items?filter=all","GET"));
         // 只允许内层已认证请求撤销自身，禁止裸 DELETE 或指定其他设备。
         check(RoutePolicy.personal("session","DELETE"));
+        check(RoutePolicy.personal("sources/resolve","POST"));
+        check(!RoutePolicy.personal("sources/resolve","GET"));
+        check(!RoutePolicy.allowed("sources/resolve","POST"));
+        check(!RoutePolicy.accountRoute("sources/resolve","POST"));
         for(String path:new String[]{"session/alice","session?id=2","devices","admin/devices","sources"})
             check(!RoutePolicy.personal(path,"DELETE"));
         check(!RoutePolicy.personal("session","POST"));

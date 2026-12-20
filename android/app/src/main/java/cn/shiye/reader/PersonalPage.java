@@ -110,10 +110,10 @@ final class PersonalPage extends AccountPage {
     }
     private void cancelAccount(String password){
         state(true,"正在确认注销…",false);
-        m.async(()->request("profile/close",new JSONObject().put("username",username).put("password",password)),reply->{
-            if(!reply.optBoolean("ok"))throw new Hub.Problem(0,"未确认注销，请重新登录后核对");
-            m.forget();m.toast("已申请注销，7 天内可联系管理员恢复");
-        },e->state(false,Hub.message(e),true));
+        try{
+            m.endSession(session,new JSONObject().put("username",username).put("password",password),
+                    e->state(false,Hub.message(e),true));
+        }catch(org.json.JSONException invalid){state(false,"无法提交注销申请",true);}
     }
     private void chooseFile(String secret){
         fileName="Shiye-"+new SimpleDateFormat("yyyyMMdd",Locale.ROOT).format(new Date())+"-"+

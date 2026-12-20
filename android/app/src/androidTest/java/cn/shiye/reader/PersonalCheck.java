@@ -40,7 +40,10 @@ final class PersonalCheck {
         verifyExport(h,session,sample);
         ui(runner,m::sources);
         ui(runner,()->require(m.screen,"＋ 添加订阅").performClick());
-        ui(runner,()->require(m.sessionDialog.getWindow().getDecorView(),"接入 Agent 投递  ›").performClick());
+        ui(runner,()->{
+            require(m.sessionDialog.getWindow().getDecorView(),"Agent 投递").performClick();
+            m.sessionDialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        });
         ui(runner,()->{
             require(m.screen,"创建授权").performClick();
             AlertDialog dialog=m.sessionDialog;
@@ -106,6 +109,63 @@ final class PersonalCheck {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
         });
     }
+    // 仅在空白模拟器使用回环服务器和临时账号。
+    static String exit(Instrumentation runner,String cert,String sample,String scenario) throws Exception {
+        Hub h=new Hub(runner.getTargetContext());
+        if(h.paired()||h.saved.any()||cert==null||sample==null||sample.length()<16)
+            throw new AssertionError("empty lab required");
+        String base="https://127.0.0.1:19243";
+        h.finishPair(h.prepareLogin(base,"bob",sample,cert,h.generation()));
+        h.finishPair(h.prepareLogin(base,"alice",sample,cert,h.generation()));
+        h.disableRoutes();
+        Main m=(Main)runner.startActivitySync(new android.content.Intent(runner.getTargetContext(),Main.class)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+        boolean close=scenario.startsWith("close");
+        ui(runner,()->{if(close)PersonalPage.show(m);else m.connections();});
+        boolean switchUser=scenario.endsWith("Switch"),again=scenario.endsWith("Again");
+        boolean uncertain=scenario.endsWith("Denied")||scenario.endsWith("Timeout");
+        JSONObject pending=switchUser||again?h.prepareLogin(base,switchUser?"bob":"alice",sample,cert,h.generation()):null;
+        String id="0123456789abcdef0123456789abcdef";
+        h.save("article."+id,new JSONObject().put("body","Fixture"));
+        h.save("shelf.picks",new JSONObject().put("title","Fixture"));
+        ReadingPosition.remember(h,id,1,23);
+        java.io.File file=new java.io.File(h.ctx.getCacheDir(),"rss-images/fixture");
+        file.getParentFile().mkdirs();
+        try(java.io.FileOutputStream out=new java.io.FileOutputStream(file)){out.write(1);}
+        runner.runOnMainSync(()->{
+            if(close){
+                require(m.screen,"注销账号").performClick();
+                View root=m.sessionDialog.getWindow().getDecorView();
+                ((EditText)require(root,"输入账号 alice 确认注销")).setText("alice");
+                ((EditText)require(root,"当前密码")).setText(sample);
+            }else m.logout();
+            m.sessionDialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        });
+        runner.waitForIdleSync();
+        // 临时服务器在处理写入后延迟回执。
+        if(pending!=null){
+            Thread.sleep(320);
+            h.finishPair(pending);
+            h.save("article."+id,new JSONObject().put("body","NewSession"));
+        }
+        if(scenario.endsWith("Rebuild"))ui(runner,m::connections);
+        if(scenario.endsWith("Back"))ui(runner,m::onBackPressed);
+        if(scenario.endsWith("Finish"))ui(runner,m::finish);
+        ui(runner,()->{});
+        for(int i=0;i<25&&file.exists()&&!h.paired();i++)Thread.sleep(40);
+        boolean device=h.paired(),body=h.prefs.contains("article."+id),position=h.prefs.contains(ReadingPosition.key(id)),
+                widget=h.prefs.contains("shelf.picks"),image=file.exists();
+        int saved=h.saved.choices().getJSONArray("rows").length();
+        boolean pass=!device&&!body&&!position&&!widget&&!image&&saved==1;
+        if(uncertain)pass=device&&body&&position&&widget&&image&&saved==1;
+        if(pending!=null)pass=device&&h.generation().equals(pending.getString("iv"))&&
+                (switchUser?"bob":"alice").equals(h.account())&&"NewSession".equals(h.cached("article."+id).optString("body"))&&
+                saved==(switchUser?0:1);
+        runner.runOnMainSync(()->{if(!m.isDestroyed())m.finish();});
+        return (pass?"PASS ":"FAIL ")+scenario+" device="+device+" body="+body+" position="+position+
+                " widget="+widget+" image="+image+" saved="+saved;
+    }
+
     private static void ui(Instrumentation runner,Runnable job) throws Exception {
         AtomicReference<Throwable> failure=new AtomicReference<>();
         runner.runOnMainSync(()->{

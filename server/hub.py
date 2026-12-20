@@ -22,6 +22,7 @@ from werkzeug.datastructures import ImmutableMultiDict
 from urllib.parse import parse_qsl
 
 import feeds
+import source_preview
 import mobile_access
 import mobile_gateway
 import rss_media
@@ -1155,7 +1156,7 @@ def remote_request(data):
                     if c.execute('DELETE FROM devices WHERE key=?',(device,)).rowcount==1:
                         return {'ok':True}
         return {'status':401,'error':'unauthorized'}
-    action={('GET','sources'):sources,('POST','sources'):add,
+    action={('GET','sources'):sources,('POST','sources'):add,('POST','sources/resolve'):resolve_source,
             ('POST','source-groups/edit'):edit_group,('POST','source-groups/rename'):rename_group}.get((method,path))
     match=re.fullmatch(r'sources/([1-9][0-9]{0,9})(/edit)?',path)
     args=()
@@ -1382,6 +1383,23 @@ def field(value,limit,optional=False):
     if not isinstance(value,str) or len(value.strip())>limit or (not optional and not value.strip()) or re.search(r'[\x00-\x1f\x7f]',value):
         raise ValueError()
     return value.strip()
+
+
+@app.post('/api/v1/sources/resolve')
+def resolve_source():
+    data=payload()
+    if set(data)!={'kind','url'}:
+        raise ValueError()
+    kind=field(data['kind'],20)
+    value=source_preview.identifier(kind,field(data['url'],2048))
+    if not throttle.allow(store.space.get(),'source_preview',20):
+        return {'error':'rate_limited'},429
+    try:
+        result=source_preview.lookup(kind,value,reserve_fetch)
+    except source_preview.Unavailable:
+        return {'error':'feed_unavailable'},422
+    with db():
+        return result
 
 
 @app.post('/admin/sources')

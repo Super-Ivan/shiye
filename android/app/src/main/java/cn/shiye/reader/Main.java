@@ -79,6 +79,7 @@ public class Main extends ReaderActivity {
     ReadingPosition readingPosition;
 
     void begin(String name){
+        cancelReadTap();
         closeSensitiveDialog();
         if(personalPage!=null){personalPage.dispose();personalPage=null;}
         if(loginPage!=null){loginPage.clearSecrets();loginPage=null;}
@@ -95,10 +96,50 @@ public class Main extends ReaderActivity {
     }
     void nav(){
         navigation(tab,XPage.config(this).getInt("xMode",0)!=3,n->{
+            if(n==0){readTap();return;}
+            cancelReadTap();
             if(n==3){XPage.open(this);return;}
             tab=n;reset();home();
         });
         XPage.bindNavigation(this);
+    }
+
+    private Runnable pendingRead;
+    private int readVersion,topVersion=-1;
+    private boolean loadingMore,readRequested;
+    private void cancelReadTap(){
+        if(pendingRead!=null)uiNetwork.removeCallbacks(pendingRead);
+        pendingRead=null;
+    }
+    private void readTap(){
+        if(pendingRead!=null&&readVersion==version&&pager!=null){
+            cancelReadTap();
+            pager.finish();
+            savedIndex=savedTop=0;
+            // 解除旧首行和滚动惯性，避免刷新提示改变列表高度后恢复旧位置。
+            list.setAdapter(cards);
+            list.setSelectionFromTop(0,0);
+            // 取消旧锚点恢复。首击切页已请求首页时复用该结果，翻页则作废旧回调。
+            pager.restoreSpot=false;
+            if(loading&&loadingMore){version++;loading=false;}
+            topVersion=version;
+            if(!loading&&!readRequested)refresh();
+            return;
+        }
+        cancelReadTap();
+        boolean entering=pager==null;
+        if(entering){
+            tab=0;reset();home();
+            if(pager==null)return;
+        }
+        readRequested=entering&&loading;
+        readVersion=version;
+        pendingRead=()->{
+            pendingRead=null;
+            if(readVersion!=version||pager==null)return;
+            if(!entering){tab=0;reset();home();}
+        };
+        uiNetwork.postDelayed(pendingRead,ViewConfiguration.getDoubleTapTimeout());
     }
 
     interface Job {JSONObject run() throws Exception;}
@@ -237,6 +278,7 @@ public class Main extends ReaderActivity {
         Shelf.foreground(hub);
     }
     @Override protected void onPause(){
+        cancelReadTap();
         closeSensitiveDialog();
         Shelf.background();
         if(pager!=null)pager.remember();
@@ -506,6 +548,7 @@ public class Main extends ReaderActivity {
         long requestNetwork=hub.network();
         String requestBinding=hub.routeBinding();
         if(more&&feedNetwork!=requestNetwork){restartList();return;}
+        loadingMore=more;
         loading=true;
         if(!more){
             feedNetwork=requestNetwork;feedRemote=false;feedComplete=false;
@@ -544,7 +587,7 @@ public class Main extends ReaderActivity {
             }
             if(!more&&!searching){
                 hub.save(route,result);
-                if(pager!=null&&!resume)hub.prefs.edit().remove("columnSpot."+sections.visible.get(section)).apply();
+                if(pager!=null&&(!resume||topVersion==version))hub.prefs.edit().remove("columnSpot."+sections.visible.get(section)).apply();
             }
             applyPage(result,more);
             if(resume)restoreListSpot();
@@ -593,7 +636,7 @@ public class Main extends ReaderActivity {
         });
     }
     private void restoreListSpot(){
-        if(items.isEmpty()||pager==null)return;
+        if(items.isEmpty()||pager==null||topVersion==version)return;
         JSONObject spot=hub.cached("columnSpot."+sections.visible.get(section));
         if(spot.has("id"))list.setSelectionFromTop(ReadingPager.position(items,spot),spot.optInt("top"));
     }
@@ -833,10 +876,12 @@ public class Main extends ReaderActivity {
     }
     boolean openVideoApp(String url){
         VideoLink target=VideoLink.parse(url);
-        if(target==null)return false;
+        return target!=null&&openApp(target.app,target.url);
+    }
+    private boolean openApp(String app,String url){
         try{
-            startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(target.url))
-                    .setPackage(target.app).addCategory(Intent.CATEGORY_BROWSABLE));
+            startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url))
+                    .setPackage(app).addCategory(Intent.CATEGORY_BROWSABLE));
             return true;
         }catch(ActivityNotFoundException|SecurityException unavailable){
             return false;
@@ -953,7 +998,8 @@ public class Main extends ReaderActivity {
             TextView open=primary(title,()->{
                 if(telegram!=null&&openTelegram(telegram))return;
                 JSONObject layout=x.optJSONObject("layout");
-                if(!video||!openVideoApp(url))
+                OriginalLink target=OriginalLink.parse(url);
+                if(target==null||!openApp(target.app,target.url))
                     Original.open(this,url,layout==null?"":layout.optString("http_original"));
             });
             if(telegram!=null){
@@ -1005,9 +1051,6 @@ public class Main extends ReaderActivity {
                 16,25,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         ImageView find=icon(R.drawable.ic_search,"查找订阅源",()->{});
         find.setEnabled(false);add(bar,find,dp(44),dp(46),0);
-        TextView addSource=primary("＋ 添加订阅",this::newSource);
-        addSource.setTextSize(14);pad(addSource,12,6);addSource.setMinHeight(dp(40));
-        addSource.setVisibility(View.INVISIBLE);bar.addView(addSource);
         button(bar,R.drawable.ic_more,"阅读设置与桌面组件",()->new AlertDialog.Builder(this)
               .setItems(new String[]{"连接与设备","阅读设置","添加桌面组件","重新加载订阅源","Agent 投递","帮助与关于"},(dialog,i)->{
                   if(i==0)connections();else if(i==1)settings();else if(i==2)pin();else if(i==3)sources();else if(i==4)AgentPage.show(this);else ReaderHelp.show(this);
@@ -1019,8 +1062,9 @@ public class Main extends ReaderActivity {
         pad(body,16,4);add(screen,scroll,MATCH,0,1);nav();
         LinearLayout tools=box(true);
         LinearLayout rss=sourceTool(R.drawable.ic_rss,"批量导入 RSS",()->startActivityForResult(new Intent(this,FeedImport.class),IMPORT_RSS));
-        LinearLayout create=sourceTool(R.drawable.ic_plus,"新建分组",()->{});create.setEnabled(false);
-        fill(tools,rss);add(tools,new Space(this),dp(10),dp(1),0);fill(tools,create);
+        TextView addSource=primary("＋ 添加订阅",this::newSource);
+        addSource.setTextSize(14);pad(addSource,6,6);addSource.setMinHeight(dp(48));
+        fill(tools,addSource);add(tools,new Space(this),dp(10),dp(1),0);fill(tools,rss);
         tools.setVisibility(View.GONE);gap(body,10);body.addView(tools);
         LinearLayout search=box(true);body.addView(search);search.setVisibility(View.GONE);
         EditText field=edit("名称、分组或域名");fill(search,field);
@@ -1028,7 +1072,6 @@ public class Main extends ReaderActivity {
         TextView msg=text("正在获取订阅…",14,MUTED,false);pad(msg,0,14);body.addView(msg);
         async(()->hub.get("sources"),obj->{
             if(Hub.remoteResult(obj)&&!obj.optBoolean("manage")){
-                addSource.setVisibility(View.GONE);
                 find.setVisibility(View.GONE);
                 msg.setText(hub.routeLabel()+(hub.prefs.getBoolean("followAll",false)?" · 仅普通订阅":" · 自定义范围")+"，管理请连接内网");
                 JSONArray visible=obj.getJSONArray("sources");
@@ -1043,10 +1086,8 @@ public class Main extends ReaderActivity {
                 return;
             }
             SourceGroups groups=new SourceGroups(this,obj);
-            addSource.setVisibility(View.VISIBLE);tools.setVisibility(View.VISIBLE);
+            tools.setVisibility(View.VISIBLE);
             if(!Hub.remoteResult(obj))Shelf.syncVisible(hub,true);
-            create.setOnClickListener(v->groups.edit(""));
-            create.setEnabled(true);
             find.setEnabled(true);
             Runnable close=()->{
                 hideKeys(field);search.setVisibility(View.GONE);tools.setVisibility(View.VISIBLE);
@@ -1137,161 +1178,39 @@ public class Main extends ReaderActivity {
     SourceLink resolveShare(String address) throws java.io.IOException {
         return BiliShare.resolve(address,BiliShare::redirect);
     }
-    void newSource(){
-        LinearLayout form=box(false);pad(form,22,8);
-        TextView agent=action("接入 Agent 投递  ›",()->{
-            if(sessionDialog!=null)sessionDialog.dismiss();
-            AgentPage.show(this);
-        });
-        agent.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
-        pad(agent,10,8);agent.setBackground(round(MINT,12));form.addView(agent);gap(form,10);
-        String[] types={"自动识别主页链接","RSS / Atom","YouTube 频道","B 站视频","B 站动态","微博博主","Telegram 公开频道","X 公开账号"};
-        String[] kinds={"","rss","youtube","bili_video","bili_dynamic","weibo","telegram","x"};
-        String[] hints={"粘贴公开主页或订阅链接","https://…","UC 开头的频道 ID","UP 主数字 UID","UP 主数字 UID","博主数字 UID","频道用户名，如 @telegram","用户名，如 @_RSSHub"};
-        Spinner platform=new Spinner(this);
-        ArrayAdapter<String> choices=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,types);
-        choices.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        platform.setAdapter(choices);
-        add(form,platform,MATCH,dp(48),0);
-        EditText name=edit("名称（可选）"),url=edit(hints[0]);
-        url.setTag("sourceAddress");
-        url.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
-        form.addView(url);
-        TextView help=text("",14,MUTED,false);pad(help,8,6);form.addView(help);
-        RadioGroup scope=new RadioGroup(this);scope.setOrientation(LinearLayout.HORIZONTAL);
-        for(String label:new String[]{"视频","动态","全部"}){
-            RadioButton item=new RadioButton(this);item.setId(View.generateViewId());item.setText(label);
-            scope.addView(item,new RadioGroup.LayoutParams(0,dp(48),1));
-        }
-        form.addView(scope);form.addView(name);
-        AutoCompleteTextView category=SourceEditor.categories(this,"");
-        form.addView(category);
-        class SharePreview implements Runnable {
-            int sequence;
-            void lookup(String address,int ticket){
-                if(ticket!=sequence||!url.isAttachedToWindow())return;
-                java.util.concurrent.CompletableFuture.supplyAsync(()->{
-                    try{return resolveShare(address);}
-                    catch(java.io.IOException|RuntimeException unavailable){return null;}
-                }).thenAccept(link->url.post(()->{
-                    if(ticket!=sequence||!url.isAttachedToWindow())return;
-                    if(link==null){
-                        help.setText(R.string.space_retry);
-                        help.setOnClickListener(v->run());
-                        return;
-                    }
-                    url.setText("https://space.bilibili.com/"+link.value+
-                            ("bili_dynamic".equals(link.kind)?"/dynamic":""));
-                    url.setSelection(url.length());
-                }));
-            }
-            @Override public void run(){
-                int ticket=++sequence;
-                help.setOnClickListener(null);
-                int pos=platform.getSelectedItemPosition();
-                if(pos<0)return;
-                String raw=url.getText().toString().trim();
-                SourceLink link=pos==0?SourceLink.parse(raw):null;
-                String address=pos==0?BiliShare.shortUrl(raw):null;
-                url.setHint(hints[pos]);
-                scope.setVisibility(link!=null&&link.bili()?View.VISIBLE:View.GONE);
-                if(link!=null&&link.bili())scope.check(scope.getChildAt(link.kind.equals("bili_dynamic")?1:0).getId());
-                name.setHint(link==null?(pos==0?"名称（可选）":"名称"):link.suggestedName());
-                if(pos!=0)help.setText(pos==1?"仅支持公开 HTTPS 订阅，请勿填写含密钥的链接。":"只添加公开账号，不需要密码。");
-                else if(address!=null){
-                    help.setText("正在向 B 站解析个人空间…");
-                    url.postDelayed(()->lookup(address,ticket),400);
-                }
-                else if(link!=null)help.setText(link.kind.equals("rss")?"RSS / Atom · "+link.label+"，请确认链接不含密钥":
-                        link.suggestedName()+(link.bili()?"，请选择关注内容":"，可自定义名称"));
-                else help.setText(raw.isEmpty()?"可直接粘贴 B 站个人空间分享文案。短链会向 B 站查询。也支持微博、X、Telegram 和 YouTube 频道链接。":
-                        "未识别。请粘贴完整 HTTPS 主页链接，或在上方选择平台手动添加。");
-            }
-        }
-        SharePreview preview=new SharePreview();
-        platform.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
-            public void onNothingSelected(AdapterView<?> p){}
-            public void onItemSelected(AdapterView<?> p,View v,int pos,long id){preview.run();}
-        });
-        url.addTextChangedListener(new TextWatcher(){
-            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
-            public void onTextChanged(CharSequence s,int start,int before,int count){}
-            public void afterTextChanged(Editable s){preview.run();}
-        });
-        preview.run();
-        ScrollView scroll=new ScrollView(this);scroll.addView(form);
-        AlertDialog d=sessionDialog=new AlertDialog.Builder(this).setTitle("添加订阅").setView(scroll)
-            .setNegativeButton("取消",null).setPositiveButton("添加",null).show();
-        d.getButton(-1).setOnClickListener(b->{
-            int pos=platform.getSelectedItemPosition();
-            String raw=url.getText().toString().trim(),custom=name.getText().toString().trim();
-            SourceLink link=pos==0?SourceLink.parse(raw):null;
-            if(pos==0&&link==null){
-                if(BiliShare.shortUrl(raw)==null)preview.run();
-                else toast("请先确认短链解析出的账号");
+    void newSource(){new SourceForm(this).show();}
+    void connections(){ConnectionPage.show(this);}
+    void endSession(String session,JSONObject close,Failed failure){
+        int origin=version;
+        Hub current=hub;
+        current.execute(()->{
+            try{
+                if(!current.endSession(session,close))return;
+            }catch(Exception error){
+                runOnUiThread(()->{
+                    if(!session.equals(current.generation()))return;
+                    if(origin==version&&!isFinishing()&&!isDestroyed())failure.accept(error);
+                    else Toast.makeText(getApplicationContext(),close==null?"未确认退出，请检查设备授权":"未确认注销，请重新登录后核对",Toast.LENGTH_LONG).show();
+                });
                 return;
             }
-            String value=link==null?raw:link.value;
-            String title=custom.isEmpty()&&link!=null?link.suggestedName():custom;
-            int choice=scope.indexOfChild(scope.findViewById(scope.getCheckedRadioButtonId()));
-            String[] selected=link==null?new String[]{kinds[pos]}:link.kinds(choice);
-            if(title.isEmpty()||value.isEmpty()||(selected[0].equals("rss")&&!value.startsWith("https://"))){
-                help.setText("请填写名称和有效的地址或账号");return;
-            }
-            if(title.codePointCount(0,title.length())>(link!=null&&link.bili()?55:60)){
-                help.setText("名称过长，请缩短后重试");return;
-            }
-            String label=category.getText().toString().trim();
-            if(label.codePointCount(0,label.length())>30){help.setText("分类名最多 30 字");return;}
-            View[] controls={b,d.getButton(-2),platform,url,name,category,scope.getChildAt(0),scope.getChildAt(1),scope.getChildAt(2)};
-            for(View control:controls)control.setEnabled(false);
-            d.setCancelable(false);help.setText("正在验证订阅…");
-            String session=hub.generation();
-            async(()->{
-                JSONObject result=new JSONObject();
-                for(String kind:selected){
-                    if(!session.equals(hub.generation()))throw new java.io.IOException();
-                    String suffix=link!=null&&link.bili()?(kind.equals("bili_video")?" · 视频":" · 动态"):"";
-                    try{
-                        hub.call("sources","POST",new JSONObject().put("kind",kind).put("url",value).put("name",title+suffix).put("label",label));
-                        result.put(kind,"已添加");
-                    }catch(Exception e){
-                        if(!hub.paired())throw e;
-                        result.put(kind,Hub.message(e));
-                    }
-                }
-                return result;
-            },result->{
-                int added=0;
-                StringJoiner report=new StringJoiner("\n");
-                for(String kind:selected){
-                    String status=result.getString(kind);
-                    if(status.equals("已添加"))added++;
-                    report.add((selected.length==1?"":kind.equals("bili_video")?"视频 · ":"动态 · ")+status);
-                }
-                if(added>0){
-                    d.dismiss();sourceFilter="";sources();
-                    if(added<selected.length)new AlertDialog.Builder(this).setTitle("部分订阅已添加")
-                        .setMessage(report.toString()+"\n稍后可单独添加未成功的类型。").setPositiveButton("知道了",null).show();
-                    else toast(added==2?"已添加视频和动态":"订阅已添加");
-                }else{
-                    d.setCancelable(true);for(View control:controls)control.setEnabled(true);
-                    help.setText(report.toString());
-                }
-            },e->{
-                d.setCancelable(true);for(View control:controls)control.setEnabled(true);
-                help.setText(Hub.message(e));
+            runOnUiThread(()->{
+                if(current.paired()||isDestroyed()||isFinishing())return;
+                if(!"pair".equals(page))pair();
+                if(pairMessage!=null)pairMessage.setText(close==null?"已退出并清除本机缓存":"已申请注销");
+                if(close!=null)toast("已申请注销，7 天内可联系管理员恢复");
             });
         });
     }
-    void connections(){ConnectionPage.show(this);}
     void logout(){
+        String session=hub.generation();
         sessionDialog=new AlertDialog.Builder(this).setTitle("退出并清除本机缓存？")
                     .setMessage("服务器保留订阅、已读和收藏。本机会清除当前账号的登录凭据、缓存和正文位置。其他已记住的账号仍可登录，X 登录需在 X 页单独清除。")
-                    .setNegativeButton("取消",null).setPositiveButton("退出",(d,k)->async(()->hub.call("session","DELETE",null),
-                        r->forget(),e->sessionDialog=new AlertDialog.Builder(this).setTitle("未确认服务器已退出")
+                    .setNegativeButton("取消",null).setPositiveButton("退出",(d,k)->endSession(session,null,e->sessionDialog=new AlertDialog.Builder(this).setTitle("未确认服务器已退出")
                             .setMessage(Hub.message(e)+"\n只清除本机后，服务器仍可能保留设备授权。请用原账号在网页撤销旧设备。")
-                            .setNegativeButton("取消",null).setPositiveButton("只清除本机",(a,b)->forget()).show())).show();
+                            .setNegativeButton("取消",null).setPositiveButton("只清除本机",(a,b)->{
+                                synchronized(Hub.class){if(session.equals(hub.generation()))forget();}
+                            }).show())).show();
     }
     void settings(){
         boolean[] options={hub.prefs.getBoolean("images",true)};

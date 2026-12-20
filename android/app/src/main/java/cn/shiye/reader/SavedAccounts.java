@@ -71,6 +71,15 @@ final class SavedAccounts {
     boolean current(JSONObject profile) throws JSONException {
         return profile.getString("savedEntry").equals(hub.cached(KEY).optString(profile.getString("savedId")));
     }
+    void removeDevice(String credential){
+        JSONObject snapshot=hub.cached(KEY);
+        for(Iterator<String> it=snapshot.keys();it.hasNext();){
+            String id=it.next(),entry=snapshot.optString(id);
+            try{
+                if(credential.equals(decode(id,entry).getString("token")))remove(id,entry);
+            }catch(Exception invalid){ /* 无法确认归属时保留原记录。 */ }
+        }
+    }
     void remove(String id,String expected){
         synchronized(Hub.class){
             JSONObject accounts=hub.cached(KEY);

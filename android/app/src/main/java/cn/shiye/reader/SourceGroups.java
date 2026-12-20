@@ -79,6 +79,10 @@ final class SourceGroups {
             m.sourceFilter+" · "+types.get(m.sourceFilter).size();
         TextView caption=m.text(failedOnly?"更新异常":info,14,Main.MUTED,false);
         m.pad(caption,2,10);m.fill(summary,caption);
+        if(m.groupView&&!failedOnly){
+            TextView create=m.action("＋ 新建分组",()->edit(""));
+            create.setTextSize(14);m.pad(create,6,6);summary.addView(create);
+        }
         if(failures>0){
             TextView filter=m.action(failedOnly?"显示全部":m.getString(R.string.some_failed,failures),()->{
                 failedOnly=!failedOnly;render(area);
@@ -94,7 +98,6 @@ final class SourceGroups {
                 LinearLayout prompt=m.box(false);m.pad(prompt,16,16);prompt.setBackground(m.round(Main.MINT,16));
                 prompt.addView(m.text("把不同平台放在一起读",17,Main.INK,true));m.gap(prompt,6);
                 prompt.addView(m.text("例如建一个「科技」分组，同时收下 RSS、视频和 Agent 简讯。",14,Main.MUTED,false));
-                m.gap(prompt,12);prompt.addView(m.primary("创建第一个分组",()->edit("")));
                 body.addView(prompt);
             }
             for(String label:m.sourceLabels){

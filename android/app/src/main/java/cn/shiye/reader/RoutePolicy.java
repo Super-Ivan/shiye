@@ -97,7 +97,7 @@ final class RoutePolicy {
         return ("session".equals(path)&&"DELETE".equals(method))
                 ||("sources".equals(path)&&("GET".equals(method)||"POST".equals(method)))
                 ||("PATCH".equals(method)&&path.matches("sources/[1-9][0-9]{0,9}"))
-                ||("POST".equals(method)&&path.matches("sources/[1-9][0-9]{0,9}/edit|source-groups/(edit|rename)"));
+                ||("POST".equals(method)&&path.matches("sources/resolve|sources/[1-9][0-9]{0,9}/edit|source-groups/(edit|rename)"));
     }
 
     static boolean allowed(String path,String method){

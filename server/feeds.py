@@ -115,24 +115,25 @@ class VerifiedConnection(http.client.HTTPSConnection):
             self.sock = self._context.wrap_socket(tcp, server_hostname=self.host)
 
 
-def download(url, redirects=3):
+def download(url, redirects=3, *, timeout=None):
     if url == BRIDGE:
         with Path('/bridge/rss.xml').open('rb') as f:
             data = f.read(LIMIT + 1)
     else:
         if permitted_route(url):
-            conn = http.client.HTTPConnection('routes', 1200, timeout=25)
+            conn = http.client.HTTPConnection('routes', 1200, timeout=timeout or 25)
             path = '/' + url[6:]
         else:
             p = urlsplit(public_url(url))
-            conn = VerifiedConnection(p.hostname, timeout=12, context=ssl.create_default_context())
+            conn = VerifiedConnection(p.hostname, timeout=timeout or 12, context=ssl.create_default_context())
             path = p.path + ('?' + p.query if p.query else '')
         try:
             conn.request('GET', path, headers={'User-Agent': 'PersonalHub/1.0 (RSS reader)',
                                                'Accept': 'application/rss+xml, application/atom+xml, application/xml, */*'})
             res = conn.getresponse()
             if res.status in (301, 302, 303, 307, 308) and redirects and not url.startswith('route:'):
-                return download(public_url(urljoin(url, res.getheader('Location') or '')), redirects - 1)
+                return download(public_url(urljoin(url, res.getheader('Location') or '')), redirects - 1,
+                                timeout=timeout)
             if res.status != 200:
                 raise ValueError('http_' + str(res.status))
             data = res.read(LIMIT + 1)

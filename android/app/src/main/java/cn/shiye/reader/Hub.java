@@ -348,6 +348,26 @@ final class Hub {
         byte[] plain=cipher.doFinal(Base64.decode(prefs.getString("routeData",""),Base64.NO_WRAP));
         return new JSONObject(new String(plain,StandardCharsets.UTF_8));
     }
+    // 撤权回执属于设备会话。页面重建、返回或结束都不能取消已确认的清理。
+    boolean endSession(String session,JSONObject close) throws Exception {
+        String credential;
+        synchronized(Hub.class){
+            if(session.isEmpty()||!session.equals(generation()))throw new IOException();
+            credential=token();
+        }
+        receive(server(),prefs.getString("certificate",""),close==null?"session":"self/profile/close",
+                close==null?"DELETE":"POST",close,session,null,null,true);
+        synchronized(Hub.class){
+            if(session.equals(generation())){
+                forget();
+                return true;
+            }
+        }
+        // 换号期间发起设备可能已移入记住列表。保留同账号的新授权。
+        saved.removeDevice(credential);
+        return false;
+    }
+
     void forget(){
         // 旧版 Android 对 clear() 不发送逐键通知，显式写入退出标志。
         synchronized(Hub.class){
@@ -589,7 +609,7 @@ final class Hub {
         if(!session.equals(generation()))throw new IOException();
         JSONObject result=request(server(),prefs.getString("certificate",""),path,method,data,session);
         // 网络写入成功即更新桌面，即使用户已离开编辑页、回调被丢弃。
-        if(path.equals("sources")||path.startsWith("sources/")||path.startsWith("source-groups/")){
+        if(!path.equals("sources/resolve")&&(path.equals("sources")||path.startsWith("sources/")||path.startsWith("source-groups/"))){
             // 远程目录仅在内存中使用。修改后仍要清除本机旧快照。
             if(method.equals("GET")){
                 if(!remoteResult(result))Shelf.sources(this,session,result);
@@ -664,10 +684,21 @@ final class Hub {
     }
     private Reply receive(String target,String imported,String path,String method,JSONObject data,String session,
                           Integer probe,JSONObject candidate) throws Exception {
+        return receive(target,imported,path,method,data,session,probe,candidate,false);
+    }
+    // 仅供 endSession 消费已验证线路的成功标志，不向新会话返回旧响应或更新其选路。
+    private Reply receipt(byte[] bytes,int route) throws Exception {
+        if(!Boolean.TRUE.equals(new JSONObject(new String(bytes,StandardCharsets.UTF_8)).opt("ok")))
+            throw new Problem(0,"服务器未确认操作，请重新登录后核对");
+        return new Reply(new byte[0],route,false);
+    }
+    private Reply receive(String target,String imported,String path,String method,JSONObject data,String session,
+                          Integer probe,JSONObject candidate,boolean ending) throws Exception {
         if(jobSession.get()!=null&&!session.equals(jobSession.get()))throw new IOException();
         if(path.equals("pair")||path.equals("login")||path.equals("register"))throw new IOException();
         boolean checking=candidate!=null;
         boolean logout=path.equals("session")&&method.equals("DELETE");
+        if(ending&&!logout&&!(path.equals("self/profile/close")&&method.equals("POST")))throw new IOException();
         if(logout&&data!=null)throw new IOException();
         boolean personal=RoutePolicy.personal(path,method);
         boolean accountRoute=RoutePolicy.accountRoute(path,method);
@@ -732,6 +763,7 @@ final class Hub {
                     // 仅在密文里使用 account/ 前缀。拒绝时不重试普通阅读接口。
                     String inner=accountRequest?"account/"+path:path;
                     byte[] bytes=PublicLogin.manage(ctx,endpoint,imported,credential,inner,method,data,attempt,publicSite);
+                    if(ending)return receipt(bytes,attempt.route);
                     checkSession(target,imported,session,iv);
                     recent.remember(attempt.route,iv,handle,android.os.SystemClock.elapsedRealtime());
                     return new Reply(bytes,attempt.route,true);
@@ -750,6 +782,7 @@ final class Hub {
                             payload==null?new byte[0]:payload));
                 }else if(!credential.isEmpty())conn.setRequestProperty("Authorization","Bearer "+credential);
                 byte[] bytes=exchange(conn,path,method,payload,session,attempt,switching,target,imported,iv,checking);
+                if(ending)return receipt(bytes,attempt.route);
                 if(!checking)checkSession(target,imported,session,remote?iv:null);
                 if(!checking&&!remote&&path.startsWith("items?"))allowLocalList(session,true);
                 if(!checking&&switching)recent.remember(attempt.route,iv,handle,android.os.SystemClock.elapsedRealtime());
@@ -778,7 +811,7 @@ final class Hub {
         conn.setUseCaches(false);
         conn.setInstanceFollowRedirects(false);
         conn.setConnectTimeout(config?1200:switching?(remote?3200:1400):4500);
-        boolean mutation=payload!=null&&(path.equals("sources")||path.endsWith("/edit"));
+        boolean mutation=payload!=null&&(path.equals("sources")||path.equals("sources/resolve")||path.endsWith("/edit"));
         conn.setReadTimeout(path.equals("self/profile/export")?35000:config?1800:path.contains("/images/")?15000:mutation?30000:6500);
         conn.setRequestMethod(method);
         if(payload!=null){

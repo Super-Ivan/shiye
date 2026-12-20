@@ -68,8 +68,8 @@ jobs:
           cache-disabled: true
       - name: Check offline archives, links and mobile routes
         run: |
-          javac -encoding UTF-8 -d "$RUNNER_TEMP" android/app/src/main/java/cn/shiye/reader/{WeeklyIndex,TelegramLink,RoutePolicy,RouteSocketFactory}.java tests/{WeeklyIndexCheck,TelegramLinkCheck,RoutePolicyCheck}.java
-          for check in WeeklyIndexCheck TelegramLinkCheck RoutePolicyCheck; do
+          javac -encoding UTF-8 -d "$RUNNER_TEMP" android/app/src/main/java/cn/shiye/reader/{WeeklyIndex,TelegramLink,RoutePolicy,RouteSocketFactory,VideoLink,OriginalLink,SourceInput,SourceLink,BiliShare}.java tests/{WeeklyIndexCheck,TelegramLinkCheck,RoutePolicyCheck,OriginalLinkCheck,SourceInputCheck}.java
+          for check in WeeklyIndexCheck TelegramLinkCheck RoutePolicyCheck OriginalLinkCheck SourceInputCheck; do
             java -cp "$RUNNER_TEMP" "cn.shiye.reader.$check"
           done
       - name: Build debug app and instrumentation APK
