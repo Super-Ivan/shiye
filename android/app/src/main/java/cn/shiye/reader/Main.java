@@ -1198,6 +1198,11 @@ public class Main extends ReaderActivity {
         else desc.addView(text(x.optInt("count")+" 篇  ·  "+(last>0?
                 (failed?"上次成功 "+stamp(last):when(last)+"更新"):"尚未更新"),12,MUTED,false));
         if(failed)desc.addView(text(sourceProblem(x)+" · "+retryTime(x),12,RED,false));
+        if("x".equals(x.optString("kind"))&&Boolean.TRUE.equals(x.opt("x_partial"))){
+            boolean replies=x.optBoolean("include_replies"),reposts=x.optBoolean("include_reposts");
+            String missing=replies==reposts?"回复或转发":replies?"回复":"转发";
+            desc.addView(text("本次可能缺少"+missing,12,MUTED,false));
+        }
         fill(row,desc);
         boolean archived=x.optBoolean("archived");
         if(x.optBoolean("read_only")){

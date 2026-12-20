@@ -304,8 +304,9 @@ function renderHealth({rsshub,platforms,now}){
   add(hub,"p","内存占用 "+mb(rsshub.memory_mb)+" · 上限 "+mb(rsshub.limit_mb));
   if(!platforms.length)add(hub,"p","暂无平台抓取记录。");
   for(const p of platforms){
-    const state=p.failures?"连续失败 "+p.failures+" 次":p.last_success?"最近抓取成功":"尚未抓取";
-    const section=row(p.label,state,p.failures?"warning":p.last_success?"":"pending");
+    const partial=p.kind==="x"&&p.partial===true;
+    const state=p.failures?"连续失败 "+p.failures+" 次":partial?"仅获取部分结果":p.last_success?"最近抓取成功":"尚未抓取";
+    const section=row(p.label,state,p.failures||partial?"warning":p.last_success?"":"pending");
     const metrics=add(section,"dl");
     function metric(label,value){
       const pair=add(metrics,"div");
@@ -315,7 +316,14 @@ function renderHealth({rsshub,platforms,now}){
     metric("平均耗时",p.avg_ms>0?Math.round(p.avg_ms)+" ms":"尚无记录");
     metric("下次重试",p.next_retry?sourceTime(p.next_retry):"无安排");
     if(p.error)add(section,"p",p.error,"warning");
-    if(p.provider)add(section,"p","获取渠道 · "+p.provider);
+    if(p.provider){
+      const path=p.kind!=="x"?"":p.path==="with_replies"?"含回复（with_replies）":
+        p.path==="standard"?"标准（standard）":p.path==="guest"?"访客（guest）":"";
+      add(section,"p","最近成功的获取渠道 · "+p.provider+(path?" / "+path:""));
+    }
+    if(partial)add(section,"p","上次成功时可能缺少回复或转发。","warning");
+    if(p.kind==="x"&&p.api_cooldown_until>now)
+      add(section,"p","FxEmbed 接口限流冷却至 "+sourceTime(p.api_cooldown_until),"warning");
     if(p.auth)add(section,"p",p.auth);
   }
   $("#healthRows").replaceChildren(rows);
@@ -1115,6 +1123,11 @@ function renderSources(rows){
     const state=!s.enabled?"已暂停":s.category==="agent"?"任务投递":s.manual_import?"手动导入":s.status==="pending"?"待验证":s.failures?"更新失败":"已订阅";
     desc.textContent=state+" · "+(s.status==="pending"?retryLabel(s):s.last_success?"上次成功 "+sourceTime(s.last_success):"尚未更新");
     info.append(title,desc);
+    if(s.kind==="x"&&s.x_partial===true){
+      const warning=document.createElement("p");
+      warning.className="issue";warning.textContent="本次可能缺少回复或转发";
+      info.append(warning);
+    }
     if(s.failures&&s.enabled&&!s.manual_import){
       const issue=document.createElement("p");
       issue.className="issue";

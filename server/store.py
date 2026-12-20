@@ -205,6 +205,7 @@ def ingest(c, source, rows, *, revisions_checked=False, history=False):
     import x_sources
     is_x=bool(x_sources.handle(source['url']))
     if is_x:
+        x_sources.mark_partial(c,sid,rows)
         rows=x_sources.existing(c,sid,namespace,rows)
     for row in _feed_identities(c, sid, namespace, rows):
         key = digest(str(sid)+'\0'+row['native_id'])[:32]

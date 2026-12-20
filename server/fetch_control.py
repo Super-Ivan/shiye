@@ -6,6 +6,7 @@ from time import monotonic, time
 
 import feeds
 import x_sources
+import fxembed
 import store
 
 _lock = Lock()
@@ -104,6 +105,8 @@ def _load(kind, load, reserve, background, metadata):
         error = ''
         try:
             return load()
+        except fxembed.NoUpdates:
+            raise
         except Exception as exc:
             error = code_for(exc)
             raise
@@ -160,7 +163,8 @@ def timeline(url, reserve, flags=x_sources.DEFAULT, *, preview=False,background=
     def load():
         provider,entries,name=x_sources.read(url,flags,6 if preview else 9)
         with _lock:
-            _stats['x']['provider']=provider
+            _stats['x'].update(provider=provider,path=getattr(entries,'path',''),
+                               partial=bool(getattr(entries,'partial',False)))
         return entries,name
     return coordinated('x',key,load,reserve,preview=preview,background=background)
 

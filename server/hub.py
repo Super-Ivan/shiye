@@ -25,6 +25,7 @@ import feeds
 import source_preview
 import fetch_control
 import x_sources
+import fxembed
 import mobile_access
 import mobile_gateway
 import rss_media
@@ -165,6 +166,14 @@ def refresh(source):
             if unchanged(c) and c.execute('SELECT 1 FROM sources WHERE id=? AND url=? AND enabled',(source['id'],source['url'])).fetchone():
                 ingest(c, source, rows)
                 quota.check(c)
+    except fxembed.NoUpdates:
+        # 204 表示相应时间范围内没有更新，不删除旧内容，也不将空来源标成首次成功。
+        with db(True) as c:
+            if unchanged(c):
+                c.execute("""UPDATE sources SET due=?, failures=0,
+                    last_success=CASE WHEN last_success>0 THEN ? ELSE 0 END,
+                    error=CASE WHEN last_success>0 THEN '' ELSE 'pending' END
+                    WHERE id=? AND url=? AND enabled""",(now()+1800,now(),source['id'],source['url']))
     except quota.Exceeded as exc:
         # 事务回滚也会还原 due，单独推迟重试以免每分钟重复下载同一批。
         if exc.resource!='fetches':
@@ -174,6 +183,7 @@ def refresh(source):
     except Exception as exc:
         code = fetch_control.code_for(exc)
         due = now()+fetch_control.backoff(code, source['failures'])
+        if isinstance(exc,fxembed.RouteLimited):due=max(due,now()+exc.retry_after)
         fetch_control.retry(source['url'],due)
         logging.warning('source=%d failure=%s',source['id'],code)
         with db(True) as c:
@@ -1296,7 +1306,7 @@ def revoke():
     return {'ok':True}
 
 
-def describe(row, usage=None, filters=None):
+def describe(row, usage=None, filters=None, partial=()):
     result=expose(row)
     if row['category']=='subscription':
         error=row['error']
@@ -1324,6 +1334,7 @@ def describe(row, usage=None, filters=None):
                     break
         result.update(kind=kind,value=value,archived=bool(result['archived']))
         if kind=='x':
+            result['x_partial']=row['id'] in partial
             result.update(zip(x_sources.FIELDS,(filters or {}).get(row['id'],x_sources.DEFAULT)))
     return result
 
@@ -1389,13 +1400,14 @@ def sources():
         personal='personal' in g
         usage=quota.info(c)
         filters=x_sources.preferences(c)
+        partial=x_sources.partial_ids(c)
         if g.get('account_read'):
             # 保留订阅编辑合同的版本号，受限来源仅作只读导航，不暴露投递地址。
             protected=private_groups(c)
             groups=sorted(set(groups)|protected)
             entries=[]
             for row in rows:
-                entry=describe(row,usage,filters)
+                entry=describe(row,usage,filters,partial)
                 if row['category']!='subscription':
                     for field_name in ('url','value','platform_url','error'):
                         entry.pop(field_name,None)
@@ -1404,7 +1416,7 @@ def sources():
             return dict(sources=entries,groups=groups,group_version=version,
                         group_ids={name:keys[name] for name in groups if name in keys},
                         read_only_groups=sorted(protected),account_read=True,manage=True,supports_pending=True,supports_x_filters=True)
-        return {'supports_pending':True,'supports_x_filters':True,'sources':[describe(r,usage,filters) for r in rows if not personal or r['category']=='subscription'],
+        return {'supports_pending':True,'supports_x_filters':True,'sources':[describe(r,usage,filters,partial) for r in rows if not personal or r['category']=='subscription'],
                 **({'manage':True} if personal else {}),'groups':groups,'group_version':version,
                 'group_ids':{name:keys[name] for name in groups if name in keys}}
 

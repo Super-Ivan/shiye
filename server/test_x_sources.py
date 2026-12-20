@@ -118,3 +118,59 @@ class PublicX(unittest.TestCase):
         self.assertEqual(self.catalog()[0]['kind'],'bili_dynamic')
         self.request(self.path+'/'+str(sid)+'/edit',self.phone,dict(payload,url='345',version=1),status=400)
         self.feed.assert_not_called()
+    def test_partial_persists_until_complete(self):
+        self.fx.return_value=('author',fxembed.Rows([self.row()],'standard',True))
+        sid=self.add(include_replies=True)
+        self.assertTrue(self.catalog()[0]['x_partial'])
+        with patch.object(source_health,'_healthy',return_value=False):
+            health=next(row for row in source_health.report()['platforms'] if row['kind']=='x')
+        self.assertEqual((health['path'],health['partial']),('standard',True))
+        with store.use('alice'):
+            self.fx.return_value=('author',fxembed.Rows([self.row()],'with_replies',False))
+            hub.run(True)
+        self.assertFalse(self.catalog()[0]['x_partial'])
+        self.fx.side_effect=TimeoutError()
+        with store.use('alice'):
+            hub.run(True)
+        self.assertTrue(self.catalog()[0]['x_partial'])
+        self.assertEqual(self.catalog()[0]['count'],1)
+
+    def test_limits_and_204_keep_content(self):
+        sid=self.add()
+        with store.use('alice'):
+            self.fx.side_effect=fxembed.NoUpdates()
+            hub.run(True)
+        before=self.catalog()[0]
+        self.assertEqual((before['count'],before['status']),(1,'ok'))
+        with store.use('alice'):
+            self.fx.side_effect=fxembed.RouteLimited(3601)
+            hub.run(True)
+        self.feed.assert_not_called()
+        row=self.catalog()[0]
+        self.assertGreaterEqual(row['next_retry'],store.now()+3599)
+        self.assertEqual((row['status'],row['count']),('rate_limited',1))
+        self.request(self.path+'/'+str(sid)+'/edit',self.phone,dict(self.payload,version=0,include_replies=True))
+        self.assertEqual(self.catalog()[0]['next_retry'],row['next_retry'])
+
+    def test_no_switch_on_denial(self):
+        for code in ('http_401','http_403','http_429'):
+            self.fx.side_effect=ValueError(code)
+            self.request(self.path,self.phone,self.payload,status=422)
+        self.feed.assert_not_called()
+
+    def test_both_sources_fail_and_recover(self):
+        sid=self.add()
+        self.fx.side_effect=ValueError('http_500')
+        self.feed.side_effect=ValueError('guest_unavailable')
+        with store.use('alice'):
+            hub.run(True)
+            hub.run(True)
+        row=self.catalog()[0]
+        self.assertEqual((row['status'],row['count']),('guest_unavailable',1))
+        self.assertEqual(self.feed.call_count,1)
+        self.fx.side_effect=None
+        with store.use('alice'):
+            with store.db(True) as c:
+                c.execute('UPDATE sources SET due=0 WHERE id=?',(sid,))
+            hub.run(False)
+        self.assertEqual(self.catalog()[0]['status'],'ok')

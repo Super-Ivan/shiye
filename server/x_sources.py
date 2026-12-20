@@ -1,6 +1,7 @@
 """X 公开来源沿用原 route 身份。偏好仅保存在本阅读空间。"""
 import http.client
 import re
+import time
 from urllib.parse import urlsplit
 
 import feeds
@@ -31,6 +32,17 @@ def preferences(c):
             c.execute('SELECT id,replies,reposts FROM x_preferences')}
 
 
+def partial_ids(c):
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='x_preferences'").fetchone():
+        return set()
+    return {sid for sid, in c.execute('SELECT id FROM x_preferences WHERE partial=1')}
+
+
+def mark_partial(c,sid,rows):
+    if sid in preferences(c):
+        c.execute('UPDATE x_preferences SET partial=? WHERE id=?',(int(bool(getattr(rows,'partial',False))),sid))
+
+
 def save(c, sid, flags):
     if flags==DEFAULT:
         if sid in preferences(c):
@@ -38,9 +50,10 @@ def save(c, sid, flags):
         return
     c.execute("""CREATE TABLE IF NOT EXISTS x_preferences(
         id INTEGER PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
-        replies INTEGER NOT NULL CHECK(replies IN (0,1)), reposts INTEGER NOT NULL CHECK(reposts IN (0,1)))""")
-    c.execute("""INSERT INTO x_preferences VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET
-                 replies=excluded.replies,reposts=excluded.reposts""",(sid,*flags))
+        replies INTEGER NOT NULL CHECK(replies IN (0,1)), reposts INTEGER NOT NULL CHECK(reposts IN (0,1)),
+        partial INTEGER NOT NULL DEFAULT 0 CHECK(partial IN (0,1)))""")
+    c.execute("""INSERT INTO x_preferences(id,replies,reposts) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET
+                 replies=excluded.replies,reposts=excluded.reposts,partial=0""",(sid,*flags))
 
 
 def post(url):
@@ -82,20 +95,31 @@ class Empty(ValueError):
         self.name=name
 
 
+class GuestRows(list):
+    path='guest'
+
+
 def read(url, flags, timeout):
     username=handle(url)
     if not username:
         raise ValueError('invalid_identifier')
+    deadline=time.monotonic()+timeout
     try:
-        name,rows=fxembed.fetch(username,replies=flags[0],reposts=flags[1],timeout=timeout)
+        name,rows=fxembed.fetch(username,replies=flags[0],reposts=flags[1],timeout=max(1,timeout-2))
         return 'FxEmbed',rows,name
+    except (fxembed.NoUpdates,fxembed.RouteLimited):
+        raise
     except fxembed.FilteredEmpty as exc:
         raise Empty(exc.name) from None
-    except (OSError,http.client.HTTPException,ValueError):
-        pass
+    except (OSError,http.client.HTTPException,ValueError) as exc:
+        if str(exc) in ('http_401','http_403','http_429','not_public','invalid_identifier'):
+            raise
+    remaining=deadline-time.monotonic()
+    if remaining<=0:
+        raise TimeoutError()
     # 仅使用无参数的访客路由。它只提供公开原创子集，不以额外身份请求转发或回复。
     import source_preview
-    data=feeds.download(url,redirects=0,timeout=timeout)
+    data=feeds.download(url,redirects=0,timeout=min(timeout,max(0.01,remaining)))
     name=source_preview._feed_name('x',data)
     try:
         fallback=feeds.parse(data,url)
@@ -112,4 +136,6 @@ def read(url, flags, timeout):
         unique.setdefault(value[1],dict(row,native_id=canonical,url=canonical,guest=True))
     if not unique:
         raise Empty(name)
-    return 'RSSHub',list(unique.values()),name
+    rows=GuestRows(unique.values())
+    rows.partial=any(flags)
+    return 'RSSHub',rows,name

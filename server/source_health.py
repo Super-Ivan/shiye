@@ -6,6 +6,7 @@ import stat
 import time
 
 import fetch_control
+import fxembed
 
 PLATFORMS = {
     'x': ('X', 'FxEmbed 公共接口优先，RSSHub 访客备用。渠道为最近成功记录'),
@@ -67,7 +68,11 @@ def report():
     stats = fetch_control.snapshot()
     for kind,(label,auth) in PLATFORMS.items():
         data = stats[kind]
-        rows.append(dict(kind=kind,label=label,auth=auth,provider=data.get('provider',''),error=ERRORS.get(data['last_error'],''),
+        detail = {}
+        if kind=='x':
+            detail=dict(path=data.get('path',''),partial=data.get('partial',False),
+                        api_cooldown_until=fxembed.snapshot()['api_cooldown_until'])
+        rows.append(dict(kind=kind,label=label,auth=auth,provider=data.get('provider',''),error=ERRORS.get(data['last_error'],''),**detail,
                          **{k:data[k] for k in ('last_success','failures','avg_ms','next_retry',
                                                'running','queued','reused')}))
     return dict(now=now,platforms=rows,rsshub=dict(healthy=healthy,memory_mb=used,limit_mb=limit))

@@ -216,11 +216,35 @@ final class SourceFormCheck {
         }
         return null;
     }
+    private static void partialStatus(Main page) throws JSONException {
+        JSONObject row=new JSONObject().put("name","样例").put("enabled",true).put("kind","x")
+                .put("include_replies",true).put("include_reposts",true).put("status","ok");
+        String notice="本次可能缺少回复或转发";
+        LinearLayout body=page.box(false);
+        for(Object flag:new Object[]{null,false,"true",true}){
+            body.removeAllViews();
+            page.sourceRow(body,row.put("x_partial",flag));
+            if((find(body,notice)!=null)!=Boolean.TRUE.equals(flag)||SourceGroups.failed(row))
+                throw new AssertionError("optional X status");
+        }
+        body.removeAllViews();
+        page.sourceRow(body,row.put("status","timeout").put("include_reposts",false));
+        if(find(body,"本次可能缺少回复")==null||find(body,"来源响应超时 · "+page.retryTime(row))==null||
+                !SourceGroups.failed(row))throw new AssertionError("X failure hidden");
+        body.removeAllViews();
+        page.sourceRow(body,row.put("status","pending").put("include_replies",false).put("include_reposts",true));
+        if(find(body,"本次可能缺少转发")==null||find(body,"待验证 · "+page.retryTime(row))==null)
+            throw new AssertionError("X pending hidden");
+        body.removeAllViews();
+        page.sourceRow(body,row.put("kind","weibo"));
+        if(find(body,"本次可能缺少转发")!=null)throw new AssertionError("non X status");
+    }
     static void verify(Main page){
         if(java.util.Arrays.asList(SourceEditor.availableTypes(false)).contains("B 站动态")||
             !java.util.Arrays.asList(SourceEditor.availableTypes(true)).contains("B 站动态"))
             throw new AssertionError("legacy Bili entry");
         try{
+            partialStatus(page);
             XFilters old=new XFilters(page,null);
             old.supported=false;old.showFor("x");
             JSONObject data=new JSONObject();

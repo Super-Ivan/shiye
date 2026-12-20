@@ -31,7 +31,9 @@ class Preview(unittest.TestCase):
             self.download.return_value = f'<rss><channel><title>{title}</title></channel></rss>'.encode()
             result = self.preview(kind, value)
             self.assertEqual(result.json, dict(kind=kind, url=value.lstrip('@').lower(), name=name,**({'supports_x_filters':True} if kind=='x' else {})))
-            self.download.assert_called_with(route, redirects=0, timeout=6)
+            self.assertEqual(self.download.call_args.args,(route,))
+            self.assertEqual(self.download.call_args.kwargs['redirects'],0)
+            self.assertTrue(0 < self.download.call_args.kwargs['timeout'] <= 6)
         self.assertEqual(before, self.call('sources').json)
 
     def test_handle(self):
