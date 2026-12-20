@@ -79,10 +79,12 @@ class Member(unittest.TestCase):
     request = test_governance.Governance.request
     device = test_governance.Governance.device
     web = test_governance.Governance.web
-    setUp = test_governance.Governance.setUp
+    def setUp(self):
+        test_governance.Governance.setUp(self)
+        self.enterContext(patch('fxembed.fetch',side_effect=TimeoutError()))
 
     def test_preview_then_add(self):
-        self.feed.return_value = test_hub.xml().replace(b'<channel>', b'<channel><title>Twitter @Author</title>')
+        self.feed.return_value = test_hub.xml().replace(b'https://example.org/a',b'https://x.com/sample/status/101').replace(b'<channel>', b'<channel><title>Twitter @Author</title>')
         data = dict(kind='x',url='sample')
         self.assertEqual(self.request(SOURCES+'/resolve',self.phone,data)['name'],'Author')
         self.request(SOURCES,self.phone,dict(data,name='Renamed'),status=201)
@@ -112,6 +114,7 @@ class Member(unittest.TestCase):
         self.assertGreater(row['next_retry'], store.now()+1750)
         self.assertEqual(self.feed.call_count,2)
         self.feed.side_effect = None
+        self.feed.return_value=self.raw.replace(b'https://example.org/a',b'https://x.com/author/status/102')
         with store.use('alice'):
             with store.db(True) as c:
                 c.execute('UPDATE sources SET due=0')
@@ -134,7 +137,7 @@ class Member(unittest.TestCase):
         self.assertEqual(self.request(SOURCES+'/resolve',self.phone,data)['name'],'Sample')
         self.assertEqual(control.snapshot()['x']['success'],before)
         self.assertEqual(control.snapshot()['x']['last_error'],'empty_feed')
-        self.feed.return_value=self.raw
+        self.feed.return_value=self.raw.replace(b'https://example.org/a',b'https://x.com/public_sample/status/103')
         self.request(SOURCES,self.phone,dict(data,name='Sample'),status=201)
         self.assertEqual(self.feed.call_count,2)
 

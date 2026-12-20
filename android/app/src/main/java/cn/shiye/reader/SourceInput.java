@@ -18,6 +18,8 @@ final class SourceInput {
 
     static SourceLink parse(String address){
         SourceLink local=SourceLink.parse(address);
+        if(local!=null&&"bili_dynamic".equals(local.kind))
+            return new SourceLink("bili_video",local.value,local.label);
         if(local!=null||address.length()>2048)return local;
         try{
             URI uri=URI.create(address);
@@ -39,7 +41,7 @@ final class SourceInput {
         boolean valid=switch(kind){
             case "x" -> raw.matches("@?[a-zA-Z0-9_]{1,15}");
             case "telegram" -> raw.matches("@?[a-zA-Z][a-zA-Z0-9_]{3,31}");
-            case "weibo","bili_video","bili_dynamic" -> raw.matches("[1-9][0-9]{0,19}");
+            case "weibo","bili_video" -> raw.matches("[1-9][0-9]{0,19}");
             case "youtube" -> raw.matches("UC[a-zA-Z0-9_-]{22}|@[\\p{L}\\p{N}_.-]{1,60}");
             default -> false;
         };

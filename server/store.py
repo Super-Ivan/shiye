@@ -202,9 +202,13 @@ def ingest(c, source, rows, *, revisions_checked=False, history=False):
     if source['url'] == BRIDGE or source['category']=='hot':
         c.execute('UPDATE items SET active=0 WHERE source=?', (sid,))
     youtube = source['url'].startswith(CHANNELS['youtube'][0])
+    import x_sources
+    is_x=bool(x_sources.handle(source['url']))
+    if is_x:
+        rows=x_sources.existing(c,sid,namespace,rows)
     for row in _feed_identities(c, sid, namespace, rows):
         key = digest(str(sid)+'\0'+row['native_id'])[:32]
-        provisional = youtube and row.get('provisional', False)
+        provisional = (youtube and row.get('provisional', False)) or (is_x and row.get('guest',False))
         written = c.execute("""
         INSERT INTO items(id,source,native_id,title,body,url,image,kind,published,collected,updated,fingerprint)
         VALUES(:id,:source,:native_id,:title,:body,:url,:image,:kind,:published,:collected,:updated,:fingerprint)

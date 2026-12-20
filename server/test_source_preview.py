@@ -12,6 +12,7 @@ class Preview(unittest.TestCase):
         self.enterContext(patch.object(store, 'DATA', store.DATA))
         test_hub.Contract.setUp(self)
         self.enterContext(patch.object(hub.throttle, '_recent', {}))
+        self.enterContext(patch('fxembed.fetch',side_effect=TimeoutError()))
         self.download = self.enterContext(patch.object(feeds, 'download'))
 
     def preview(self, kind, value):
@@ -29,7 +30,7 @@ class Preview(unittest.TestCase):
                 ('bili_dynamic', '235', '某作者的动态', '某作者', 'route:bilibili/user/dynamic/235')]:
             self.download.return_value = f'<rss><channel><title>{title}</title></channel></rss>'.encode()
             result = self.preview(kind, value)
-            self.assertEqual(result.json, dict(kind=kind, url=value.lstrip('@').lower(), name=name))
+            self.assertEqual(result.json, dict(kind=kind, url=value.lstrip('@').lower(), name=name,**({'supports_x_filters':True} if kind=='x' else {})))
             self.download.assert_called_with(route, redirects=0, timeout=6)
         self.assertEqual(before, self.call('sources').json)
 
@@ -61,8 +62,8 @@ class Preview(unittest.TestCase):
             conn.return_value.request.assert_called_once_with('GET', '/abc')
             reply.getheader.return_value = 'https://m.bilibili.com/space/123/dynamic/?from=share'
             result = self.preview('bili_video', 'https://b23.tv/abc2')
-            self.assertEqual(result.json, dict(kind='bili_dynamic', url='123', name='Hello'))
-            self.assertEqual(self.download.call_args.args[0], 'route:bilibili/user/dynamic/123')
+            self.assertEqual(result.json, dict(kind='bili_video', url='123', name='Hello'))
+            self.assertEqual(self.download.call_args.args[0], 'route:bilibili/user/video/123')
             for target in ('https://127.0.0.1/', 'https://space.bilibili.com.example.org/123',
                            'https://www.bilibili.com/video/123'):
                 reply.getheader.return_value = target
@@ -83,5 +84,5 @@ class Preview(unittest.TestCase):
         self.download.return_value = b'<!DOCTYPE rss><rss/>'
         self.assertEqual(self.preview('weibo', '123').json, dict(kind='weibo',url='123',name=''))
         self.download.side_effect = TimeoutError()
-        self.assertEqual(self.preview('x', '@Author').json, dict(kind='x',url='author',name=''))
+        self.assertEqual(self.preview('x', '@Author').json, dict(kind='x',url='author',name='',supports_x_filters=True))
         self.assertEqual(self.preview('youtube', '@other_author').status_code, 422)

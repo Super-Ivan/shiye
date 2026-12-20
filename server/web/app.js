@@ -79,7 +79,7 @@ function reset(){
   $("#retention").textContent="";
   selectMode("all");submittedQuery="";detailRequest++;
   $("#subscriptions").open=false;$("#sourceRows").replaceChildren();
-  showSourceForm(false);sourceMessage("");sourceBusy(false);sourceRequest++;
+  supportsXFilters=false;showSourceForm(false);sourceMessage("");sourceBusy(false);sourceRequest++;
   $("#devices").open=false;$("#devicesList").replaceChildren();
   $("#downloads").open=false;$("#files").replaceChildren();
   $("#connection").open=false;$("#fingerprint").textContent="";
@@ -194,6 +194,7 @@ async function api(path,data,retry=true){
       source_limit:"来源总名额已满。暂停或归档仍会占用名额。",limit:"来源总名额已满。暂停或归档仍会占用名额。",
       invalid_input:path.startsWith("/admin/accounts")?"请检查账号和密码格式，或重新打开「管理用户」确认账号状态。":"请检查来源类型、名称和地址或账号格式。",feed_unavailable:"暂时无法读取该来源，请检查地址或稍后重试。",
       unsupported_history:"只支持启用中的 HTTPS 订阅。",
+      stale:"订阅源已更改，请刷新状态后再编辑。",
       stale_history:"来源已改变或补取进度已过期，请重新开始。",
       backoff:"该来源正在等待重试，最早可在 "+sourceTime(reason.due)+" 更新。",
       slow_down:path==="/admin/refresh"?"已有更新任务或距上次手动更新不足 30 秒，请稍后重试。":
@@ -314,6 +315,7 @@ function renderHealth({rsshub,platforms,now}){
     metric("平均耗时",p.avg_ms>0?Math.round(p.avg_ms)+" ms":"尚无记录");
     metric("下次重试",p.next_retry?sourceTime(p.next_retry):"无安排");
     if(p.error)add(section,"p",p.error,"warning");
+    if(p.provider)add(section,"p","获取渠道 · "+p.provider);
     if(p.auth)add(section,"p",p.auth);
   }
   $("#healthRows").replaceChildren(rows);
@@ -547,7 +549,9 @@ $("#memberForm").onsubmit=memberTask(async()=>{
   else await api("/admin/accounts",{username,password});
   return updating?"已重置 "+username+" 的密码，手机请重新登录或配对。":"已创建 "+username;
 });
-function populateSources(rows,selected){
+function populateSources({sources:rows,supports_x_filters},selected){
+  supportsXFilters=supports_x_filters===true;
+  $("#newXFilters").hidden=!supportsXFilters||$("#kind").value!=="x";
   renderSources(rows);
   sources=rows.filter(s=>s.enabled);
   $("#source").replaceChildren();
@@ -558,7 +562,7 @@ function populateSources(rows,selected){
 async function reloadSources(selected=""){
   const request=++sourceRequest,result=await api("/api/v1/sources");
   if(request!==sourceRequest)return;
-  populateSources(result.sources,selected);
+  populateSources(result,selected);
   await load();
   return result.sources;
 }
@@ -924,7 +928,7 @@ async function load(more=false){
   if(s&&status.enabled&&!working&&["last_success","failures","due","error"].some(k=>status[k]!==s[k])){
     const request=sourceRequest,latest=await api("/api/v1/sources");
     if(id===version&&request===sourceRequest&&!working&&latest.sources.some(x=>x.id===s.id&&x.enabled))
-      populateSources(latest.sources,source);
+      populateSources(latest,source);
   }
 }
 $("#search").onsubmit=$("#source").onchange=run(()=>load());
@@ -1018,7 +1022,7 @@ async function uploadNotes(apply){
 $("#previewNotes").onclick=()=>uploadNotes(false);
 $("#confirmNotes").onclick=()=>uploadNotes(true);
 
-let sourceRequest=0,working=false;
+let sourceRequest=0,working=false,supportsXFilters=false;
 function sourceTime(at){
   return at?new Date(at*1000).toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}):"尚无记录";
 }
@@ -1067,6 +1071,37 @@ async function fetchHistory(s,active){
   sourceMessage(error?summary+error:limit?summary+"已达到本次补取上限。":
     cursor?summary+"10 分钟内可继续补取。":!pages?"该源未提供可用的同站历史分页。":summary+"本次补取结束。",!!error);
   $("#sourceMessage").scrollIntoView({block:"nearest"});
+}
+function xOptions(source={}){
+  const fields=$("#xFilterOptions").content.firstElementChild.cloneNode(true);
+  for(const input of fields.querySelectorAll("input")){
+    input.checked=source[input.name]===true;
+    input.disabled=working;
+  }
+  return fields;
+}
+function xValues(fields){
+  return {include_replies:fields.querySelector("[name=include_replies]").checked,
+          include_reposts:fields.querySelector("[name=include_reposts]").checked};
+}
+const newXOptions=xOptions();
+$("#newXFilters").append(newXOptions);
+function xEditor(s){
+  const panel=document.createElement("details"),summary=document.createElement("summary");
+  const fields=xOptions(s),save=document.createElement("button");
+  panel.className="xEditor";
+  summary.textContent="编辑 X 内容范围";
+  save.textContent="保存范围";save.disabled=working;
+  save.onclick=sourceTask(async active=>{
+    await api("/admin/sources/"+s.id+"/edit",{
+      kind:"x",url:s.value,name:s.name,label:s.label,version:s.version,...xValues(fields)
+    });
+    if(active!==token)return;
+    await reloadSources($("#source").value);
+    if(active===token)sourceMessage("已保存 "+s.name+" 的内容范围。");
+  });
+  panel.append(summary,fields,save);
+  return panel;
 }
 function renderSources(rows){
   const list=$("#sourceRows");
@@ -1118,12 +1153,15 @@ function renderSources(rows){
       await reloadSources($("#source").value);
       if(active===token)sourceMessage((s.enabled?"已暂停 ":"已恢复 ")+s.name);
     });
-    box.append(info,tools);list.append(box);
+    box.append(info,tools);
+    if(supportsXFilters&&s.kind==="x"&&!s.read_only&&!s.archived)box.append(xEditor(s));
+    list.append(box);
   }
 }
 function sourceKind(){
   const kind=$("#kind").value,address=$("#sourceAddress");
-  const hint={rss:"公开订阅地址",youtube:"频道 ID（UC 开头）",bili_video:"用户 UID",bili_dynamic:"用户 UID",weibo:"用户 UID",telegram:"公开频道用户名",x:"公开用户名"};
+  const hint={rss:"公开订阅地址",youtube:"频道 ID（UC 开头）",bili_video:"用户 UID",weibo:"用户 UID",telegram:"公开频道用户名",x:"公开用户名"};
+  $("#newXFilters").hidden=!supportsXFilters||kind!=="x";
   $("#addressLabel").textContent=hint[kind];
   address.type=kind==="rss"?"url":"text";address.value="";
   address.placeholder=kind==="rss"?"https://…":hint[kind];
@@ -1143,7 +1181,8 @@ $("#addSource").onsubmit=sourceTask(async active=>{
   const name=$("#sourceName").value.trim(),url=$("#sourceAddress").value.trim(),kind=$("#kind").value;
   if(!name||!url)throw Error("请填写名称和来源。");
   sourceMessage("正在验证 "+name+"…");
-  const result=await api("/admin/sources",{kind,name,url});
+  const filters=kind==="x"&&supportsXFilters?xValues(newXOptions):{};
+  const result=await api("/admin/sources",{kind,name,url,...filters});
   if(token!==active)return;
   showSourceForm(false);$("#query").value="";selectMode("all");
   await reloadSources(result.id);

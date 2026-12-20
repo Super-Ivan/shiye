@@ -5,6 +5,7 @@ from threading import BoundedSemaphore, Lock
 from time import monotonic, time
 
 import feeds
+import x_sources
 import store
 
 _lock = Lock()
@@ -153,7 +154,20 @@ def coordinated(kind, url, load, reserve, *, preview=False, background=False):
             del _active[key]
 
 
-def rows(url, reserve, *, background=False):
+def timeline(url, reserve, flags=x_sources.DEFAULT, *, preview=False,background=False):
+    # 预览、创建和刷新共享抓取策略，但账号和不同筛选结果不互通。
+    key='x:%d:%d:%s' % (*flags,url.lower())
+    def load():
+        provider,entries,name=x_sources.read(url,flags,6 if preview else 9)
+        with _lock:
+            _stats['x']['provider']=provider
+        return entries,name
+    return coordinated('x',key,load,reserve,preview=preview,background=background)
+
+
+def rows(url, reserve, *, background=False, flags=x_sources.DEFAULT):
+    if x_sources.handle(url):
+        return timeline(url,reserve,flags,background=background)[0]
     if url.startswith('local:'):
         reserve()
         return feeds.parse(feeds.download(url),url)

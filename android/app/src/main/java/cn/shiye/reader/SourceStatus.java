@@ -10,7 +10,7 @@ final class SourceStatus {
             case "timeout","TimeoutError" -> "来源响应超时";
             case "rate_limited","http_429" -> "来源限流，请稍后再试";
             case "auth_required","http_401","http_403" -> "来源拒绝公开访问，请确认内容已公开";
-            case "guest_unavailable" -> "X 访客通道暂不可用，无需提供登录信息";
+            case "guest_unavailable" -> "X 公开访问暂不可用，请稍后重试";
             case "empty_feed" -> "尚未读到公开内容";
             case "invalid_feed","not_feed" -> "订阅格式异常，请核对地址";
             case "quota_exceeded" -> "已达个人配额，请在「连接」查看用量";
@@ -37,8 +37,8 @@ final class SourceStatus {
         return switch(kind){
             case "x" -> "已识别 X 账号，暂未读到公开帖子。请确认账号公开，或稍后重试。";
             case "youtube" -> "已识别频道，暂未读到公开视频。请确认频道有公开投稿。";
-            case "bili_dynamic" -> "暂未取得公开动态，视频和动态可分别订阅。";
-            case "bili_video" -> "暂未取得公开视频，可尝试只订阅动态。";
+            case "bili_dynamic" -> "暂未取得该旧订阅的公开动态，请稍后重试。";
+            case "bili_video" -> "暂未取得公开视频，请确认该 UP 主有公开投稿。";
             default -> explain(p.reason);
         };
     }

@@ -31,7 +31,7 @@ final class SourceFormCheck {
             settle(runner);
             if(pending)return verifyPending(runner,m,h);
             String[][] links={{"https://weibo.com/u/123456","读书笔记"},{"https://x.com/example","林间来信"},
-                {"https://space.bilibili.com/2345","光影手记"},{"https://youtube.com/@sample?si=fixture","旅行日记"},
+                {"https://space.bilibili.com/2345/dynamic","光影手记"},{"https://youtube.com/@sample?si=fixture","旅行日记"},
                 {"https://t.me/books_sample","周末书单"}};
             for(String[] row:links){
                 runner.runOnMainSync(()->find(m.screen,"＋ 添加订阅").performClick());
@@ -42,11 +42,13 @@ final class SourceFormCheck {
                 Thread.sleep(600);settle(runner);
                 if(row==links[2]){
                     runner.runOnMainSync(()->{
-                        find(root,"全部").performClick();
-                        find(root,"B 站 · 2345 · 未取得显示名，可自行修改或点此重试").performClick();
+                        if(find(root,"全部")!=null||find(root,"动态")!=null||
+                            !find(root,"B 站仅订阅该 UP 主的公开视频。").isShown())throw new AssertionError("video only");
+                        View retry=find(root,"B 站 · 2345 · 未取得显示名，可自行修改或点此重试");
+                        if(retry!=null)retry.performClick();
                     });
                     Thread.sleep(600);settle(runner);
-                    if(!((RadioButton)find(root,"全部")).isChecked())throw new AssertionError("lost scope");
+                    capture(runner,"bili");
                 }
                 runner.runOnMainSync(name::requestFocus);
                 if(!row[1].contentEquals(name.getText()))throw new AssertionError("preview");
@@ -60,8 +62,12 @@ final class SourceFormCheck {
                     runner.runOnMainSync(()->{
                         address.setText("https://x.com/example?from=share");
                         name.setText("林间来信（自定义）");
+                        CheckBox replies=(CheckBox)find(root,"包含回复"),reposts=(CheckBox)find(root,"包含转发");
+                        if(!replies.isShown()||replies.isChecked()||reposts.isChecked())throw new AssertionError("X defaults");
+                        replies.performClick();
                     });
                     Thread.sleep(600);settle(runner);
+                    capture(runner,"x-filters");
                     if(!"林间来信（自定义）".contentEquals(name.getText()))throw new AssertionError("overwritten name");
                 }
                 runner.runOnMainSync(()->m.sessionDialog.getButton(-1).performClick());
@@ -70,8 +76,8 @@ final class SourceFormCheck {
             }
             String sources=h.get("sources").getJSONArray("sources").toString();
             for(String[] row:links)if(!sources.contains(row[1]))throw new AssertionError("name");
-            for(String title:new String[]{"光影手记 · 视频","光影手记 · 动态","林间来信（自定义）"})
-                if(!sources.contains(title))throw new AssertionError("saved title or scope");
+            if(!sources.contains("林间来信（自定义）"))throw new AssertionError("custom title");
+            verifySaved(runner,m,h);
             Thread.sleep(3600);
             capture(runner,"sources");
             if(find(m.screen,"＋ 新建分组")!=null)throw new AssertionError("group outside tab");
@@ -82,11 +88,34 @@ final class SourceFormCheck {
             return "PASS subscriptions and tabs";
         }finally{runner.runOnMainSync(m::finish);}
     }
+    private static JSONObject byName(Hub h,String name) throws Exception {
+        JSONArray rows=h.get("sources").getJSONArray("sources");
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.getJSONObject(i);
+            if(name.equals(row.optString("name")))return row;
+        }
+        throw new AssertionError("missing fixture");
+    }
+    private static void verifySaved(android.app.Instrumentation runner,Main m,Hub h) throws Exception {
+        if(!"bili_video".equals(byName(h,"光影手记").getString("kind")))throw new AssertionError("Bili conversion");
+        JSONObject row=byName(h,"林间来信（自定义）");
+        if(!row.getBoolean("include_replies")||row.getBoolean("include_reposts"))throw new AssertionError("X add");
+        runner.runOnMainSync(()->{
+            android.app.AlertDialog edit=SourceEditor.edit(m,row);
+            View root=edit.getWindow().getDecorView();
+            CheckBox replies=(CheckBox)find(root,"包含回复"),reposts=(CheckBox)find(root,"包含转发");
+            if(!replies.isChecked()||reposts.isChecked())throw new AssertionError("X edit state");
+            replies.performClick();reposts.performClick();edit.getButton(-1).performClick();
+        });
+        settle(runner);settle(runner);
+        JSONObject updated=byName(h,"林间来信（自定义）");
+        if(updated.getBoolean("include_replies")||!updated.getBoolean("include_reposts"))throw new AssertionError("X edit");
+    }
     private static String verifyPending(android.app.Instrumentation runner,Main m,Hub h) throws Exception {
         JSONObject issue=new JSONObject().put("error","feed_unavailable").put("reason","guest_unavailable");
         if(Hub.specificProblem(422,issue).supportsPending)throw new AssertionError("old Hub");
         Hub.Problem remote=Hub.specificProblem(422,issue.put("supports_pending",true)).asRemote();
-        if(!remote.remote||!remote.supportsPending||!SourceStatus.failure("x",remote).contains("访客"))
+        if(!remote.remote||!remote.supportsPending||!SourceStatus.failure("x",remote).contains("X 公开访问"))
             throw new AssertionError("lost remote failure details");
         JSONObject legacy=new JSONObject().put("id",42);
         if(!SourceForm.receipt(legacy,true).has("error")||!SourceForm.receipt(legacy,false).has("saved"))
@@ -107,7 +136,7 @@ final class SourceFormCheck {
             String custom=bili?"测试影像":"测试访客";
             runner.runOnMainSync(()->{
                 address.setText(link);name.setText(custom);
-                if(bili)find(root,"全部").performClick();
+                if(!bili)find(root,"包含转发").performClick();
             });
             Thread.sleep(650);settle(runner);
             for(int n=0;n<2;n++){
@@ -117,12 +146,10 @@ final class SourceFormCheck {
                 if(!m.sessionDialog.isShowing()||!link.contentEquals(address.getText())||
                         !custom.contentEquals(name.getText())||offer==null||!offer.isShown())
                     throw new AssertionError("failed draft or offer");
-                if(bili&&find(root,"重试失败项")==null)throw new AssertionError("partial success");
                 String before=h.get("sources").getJSONArray("sources").toString();
-                if(bili?!before.contains(custom+" · 视频")||before.contains(custom+" · 动态"):before.contains(custom))
-                    throw new AssertionError("premature pending write");
+                if(before.contains(custom))throw new AssertionError("premature pending write");
             }
-            capture(runner,bili?"partial":"visitor");
+            capture(runner,bili?"video-pending":"visitor");
             runner.runOnMainSync(()->find(root,"保存为待验证").performClick());
             settle(runner);settle(runner);
             JSONArray sources=h.get("sources").getJSONArray("sources");
@@ -133,7 +160,8 @@ final class SourceFormCheck {
                 if(SourceStatus.waiting(row)&&!SourceGroups.failed(row)&&row.optLong("next_retry")>0)waiting++;
                 if("ok".equals(row.optString("status")))added++;
             }
-            if(waiting!=1||added!=(bili?1:0))throw new AssertionError("pending receipt");
+            if(waiting!=1||added!=0)throw new AssertionError("pending receipt");
+            if(!bili&&!byName(h,custom).getBoolean("include_reposts"))throw new AssertionError("pending filters");
         }
         capture(runner,"pending");
         return "PASS pending";
@@ -189,6 +217,22 @@ final class SourceFormCheck {
         return null;
     }
     static void verify(Main page){
+        if(java.util.Arrays.asList(SourceEditor.availableTypes(false)).contains("B 站动态")||
+            !java.util.Arrays.asList(SourceEditor.availableTypes(true)).contains("B 站动态"))
+            throw new AssertionError("legacy Bili entry");
+        try{
+            XFilters old=new XFilters(page,null);
+            old.supported=false;old.showFor("x");
+            JSONObject data=new JSONObject();
+            old.options("x").write(data);
+            if(data.length()!=0||old.replies.getVisibility()!=View.GONE)throw new AssertionError("legacy X contract");
+            old.supported=true;
+            old.options("bili_video").write(data);
+            if(data.length()!=0)throw new AssertionError("non X contract");
+            old.options("x").write(data);
+            if(data.getBoolean("include_replies")||data.getBoolean("include_reposts"))
+                throw new AssertionError("X default payload");
+        }catch(JSONException e){throw new AssertionError(e);}
         View root=page.sessionDialog.getWindow().getDecorView();
         EditText address=root.findViewWithTag("sourceAddress");
         EditText name=root.findViewWithTag("sourceName");

@@ -8,7 +8,7 @@ import time
 import fetch_control
 
 PLATFORMS = {
-    'x': ('X', '仅公开访客，部分账号没有可见帖子'),
+    'x': ('X', 'FxEmbed 公共接口优先，RSSHub 访客备用。渠道为最近成功记录'),
     'bili_dynamic': ('B 站动态', '仅公开动态，空结果不代表账号失效'),
     'bili_video': ('B 站视频', '公开投稿'),
     'youtube': ('YouTube', '官方订阅源，暂时故障时尝试公开视频页'),
@@ -67,7 +67,7 @@ def report():
     stats = fetch_control.snapshot()
     for kind,(label,auth) in PLATFORMS.items():
         data = stats[kind]
-        rows.append(dict(kind=kind,label=label,auth=auth,error=ERRORS.get(data['last_error'],''),
+        rows.append(dict(kind=kind,label=label,auth=auth,provider=data.get('provider',''),error=ERRORS.get(data['last_error'],''),
                          **{k:data[k] for k in ('last_success','failures','avg_ms','next_retry',
                                                'running','queued','reused')}))
     return dict(now=now,platforms=rows,rsshub=dict(healthy=healthy,memory_mb=used,limit_mb=limit))

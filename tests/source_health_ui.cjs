@@ -3,16 +3,22 @@ const {chromium}=require("playwright");
 const assert=require("node:assert/strict");
 const path=require("node:path");
 
-async function check(browser,width,root,admin){
+async function check(browser,width,root,admin,filters=false){
   const page=await browser.newPage({viewport:{width,height:850},serviceWorkers:"block"});
   page.setDefaultTimeout(4000);
-  const errors=[],requests=[];
+  const errors=[],requests=[],writes=[];
+  const sources=[
+    {kind:"bili_dynamic",name:"旧动态",id:1,count:3,enabled:false},
+    {kind:"x",name:"示例",value:"example",id:2,count:1,enabled:true,label:"分组",version:5,
+      ...(filters?{include_replies:true,include_reposts:false}:{})}
+  ];
   page.on("pageerror",e=>errors.push(e.message));
   const now=1800000000;
   const snapshot={now,rsshub:{healthy:true,memory_mb:72,limit_mb:256},platforms:[
     {label:"微博",failures:3,error:"<b>上游暂不可用</b>",auth:"请检查授权",last_success:now-300,avg_ms:426,next_retry:now+60},
     {label:"YouTube",failures:0,error:"",auth:"",last_success:now,avg_ms:280,next_retry:0},
-    {label:"Telegram",failures:0,error:"",auth:"",last_success:0,avg_ms:0,next_retry:0}
+    {label:"Telegram",failures:0,error:"",auth:"",last_success:0,avg_ms:0,next_retry:0},
+    {label:"X",provider:root==="/"?"RSSHub":"FxEmbed",failures:0,error:"",auth:"公开访问",last_success:now,avg_ms:100,next_retry:0}
   ]};
   let release;
   await page.route("**/*",async route=>{
@@ -31,7 +37,14 @@ async function check(browser,width,root,admin){
       if(requests.length===4)await new Promise(resolve=>release=resolve);
       return route.fulfill({json:snapshot});
     }
-    return route.fulfill({json:{sources:[],items:[]}});
+    if(file==="api/v1/sources")return route.fulfill({json:{sources,...(filters?{supports_x_filters:true}:{})}});
+    if(file.startsWith("admin/sources")&&req.method()==="POST"){
+      const body=req.postDataJSON();
+      writes.push([file,body]);
+      if(file==="admin/sources/2/edit")Object.assign(sources[1],body);
+      return route.fulfill({json:{id:3}});
+    }
+    return route.fulfill({json:{items:[]}});
   });
   await page.goto("https://hub.invalid"+root);
   await page.locator("#desk").waitFor();
@@ -42,7 +55,8 @@ async function check(browser,width,root,admin){
     await page.getByText("连续失败 3 次").waitFor();
     const rows=page.locator("#healthRows");
     assert.deepEqual(requests,[["GET",root==="/" ? undefined : "1"]]);
-    for(const text of ["72 MB","256 MB","<b>上游暂不可用</b>","请检查授权","426 ms","最近抓取成功","尚未抓取"])
+    for(const text of ["72 MB","256 MB","<b>上游暂不可用</b>","请检查授权","426 ms","最近抓取成功","尚未抓取",
+      "获取渠道 · "+snapshot.platforms[3].provider,"公开访问"])
       assert.ok((await rows.textContent()).includes(text),text);
     assert.equal(await rows.locator("b").count(),0);
     assert.ok(await page.locator("#sourceHealth").evaluate(el=>el.scrollWidth<=el.clientWidth));
@@ -60,6 +74,46 @@ async function check(browser,width,root,admin){
     await page.waitForLoadState("networkidle");
     assert.equal(await rows.textContent(),"");
     assert.equal(await page.locator("#sourceHealth").isVisible(),false);
+  }else{
+    await page.click("#subscriptions summary");
+    await page.getByRole("button",{name:"恢复 旧动态"}).click();
+    await page.getByText("已恢复 旧动态").waitFor();
+    assert.deepEqual(writes.shift(),["admin/sources/1",{enabled:true}]);
+    assert.equal(await page.locator("#kind option[value=bili_dynamic]").count(),0);
+    assert.equal(await page.locator("#kind option[value=bili_video]").count(),1);
+    const editor=page.locator(".xEditor");
+    assert.equal(await editor.count(),filters?1:0);
+    if(filters){
+      await editor.locator("summary").click();
+      const replies=editor.getByLabel("包含回复"),reposts=editor.getByLabel("包含转帖");
+      assert.ok(await replies.isChecked());
+      assert.ok(!await reposts.isChecked());
+      await replies.uncheck();await reposts.check();
+      await editor.locator("button").click();
+      await page.getByText("已保存 示例 的内容范围。").waitFor();
+      assert.deepEqual(writes.shift(),["admin/sources/2/edit",{kind:"x",name:"示例",label:"分组",version:5,
+        url:"example",include_replies:false,include_reposts:true}]);
+      await editor.locator("summary").click();
+      assert.ok(await reposts.isChecked());
+      assert.ok(!await replies.isChecked());
+    }
+    for(const kind of filters?["x","x","bili_video"]:["x"]){
+      await page.click("#showAdd");
+      await page.selectOption("#kind",kind);
+      const form=page.locator("#addSource");
+      const payload={kind,name:"测试",url:kind==="x"?"sample":"123"};
+      await page.fill("#sourceName",payload.name);await page.fill("#sourceAddress",payload.url);
+      assert.equal(await form.getByText(/FxEmbed/).isVisible(),filters&&kind==="x");
+      if(filters&&kind==="x"){
+        assert.equal(await form.locator("input:checked").count(),0);
+        if(writes.length)await form.getByLabel("包含回复").check();
+        Object.assign(payload,{include_replies:!!writes.length,include_reposts:false});
+      }
+      assert.ok(await form.evaluate(el=>el.scrollWidth<=el.clientWidth));
+      await form.locator("button").click();
+      await page.getByText(/已添加 测试/).waitFor();
+      assert.deepEqual(writes.at(-1),["admin/sources",payload]);
+    }
   }
   assert.deepEqual(errors,[]);
   await page.close();
@@ -70,6 +124,8 @@ async function check(browser,width,root,admin){
     await check(browser,320,"/api/v1/console/",true);
     await check(browser,1280,"/",true);
     await check(browser,375,"/",false);
+    await check(browser,320,"/",false,true);
+    await check(browser,1280,"/",false,true);
     console.log("source health UI OK");
   }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

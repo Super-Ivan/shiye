@@ -1058,6 +1058,9 @@ public final class ReaderCheck extends Instrumentation {
         String md=PublicArchive.wordpress(post.getString("html"));
         if(!md.contains("photo.jpg")||!md.contains("[更多](more)"))throw new AssertionError("WP content");
         JSONObject data=WeeklyArchive.article(42,"# 旧刊\n\n## 小标题\n\n**重点**与[链接](https://example.org)\n\n![图](image.jpg)\n\n结尾");
+        JSONObject gallery=new JSONObject().put("layout",new JSONObject().put("parts",new org.json.JSONArray()
+                .put(new JSONObject().put("image",0).put("alt","前景"))
+                .put(new JSONObject().put("image",1).put("alt","远景"))));
         SampleFeed feed=(SampleFeed)startActivitySync(new Intent(getTargetContext(),Main.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         try{
@@ -1073,6 +1076,11 @@ public final class ReaderCheck extends Instrumentation {
                             &&s.getSpans(0,s.length(),android.text.style.ClickableSpan.class).length>0)link=true;
                 }
                 if(!image||!link||find(article,"结尾")==null)throw new AssertionError("weekly rich layout");
+                RichArticle photos=new RichArticle(feed,gallery,new android.widget.ScrollView(feed),"");
+                photos.render();
+                if(photos.getChildCount()!=2||find(photos,"1 / 2")==null||find(photos,"2 / 2")==null||
+                    !"图 2 / 2 · 远景".contentEquals(photos.getChildAt(1).getContentDescription()))
+                    throw new AssertionError("gallery order");
             });
         }finally{runOnMainSync(feed::finish);waitForIdleSync();}
     }
@@ -1157,20 +1165,16 @@ public final class ReaderCheck extends Instrumentation {
             waitForIdleSync();
             runOnMainSync(()->{
                 View root=feed.sessionDialog.getWindow().getDecorView();
-                ViewGroup form=(ViewGroup)find(root,"全部").getParent().getParent();
-                ((android.widget.EditText)form.findViewWithTag("sourceAddress")).setText("【样例的个人空间-哔哩哔哩】 https://bili2233.cn/Example");
+                ((android.widget.EditText)root.findViewWithTag("sourceAddress")).setText("【样例的个人空间-哔哩哔哩】 https://bili2233.cn/Example");
             });
             SystemClock.sleep(850);waitForIdleSync();
             runOnMainSync(()->{
                 View root=feed.sessionDialog.getWindow().getDecorView();
-                android.widget.RadioButton both=(android.widget.RadioButton)find(root,"全部");
-                ViewGroup form=(ViewGroup)both.getParent().getParent();
-                android.widget.EditText input=(android.widget.EditText)form.findViewWithTag("sourceAddress");
-                if(!both.isShown()||find(root,"B 站 · 45678")==null)throw new AssertionError("Bili preview");
-                both.performClick();
-                if(!both.isChecked())throw new AssertionError("scope");
+                android.widget.EditText input=root.findViewWithTag("sourceAddress");
+                if(find(root,"全部")!=null||find(root,"动态")!=null||find(root,"B 站 · 45678")==null||
+                        !find(root,"B 站仅订阅").isShown())throw new AssertionError("Bili preview");
                 input.setText("https://x.com/example");
-                if(both.isShown()||find(root,"X · example")==null)throw new AssertionError("X preview");
+                if(find(root,"B 站仅订阅").isShown()||find(root,"X · example")==null)throw new AssertionError("X preview");
                 feed.sessionDialog.cancel();
             });
         }finally{runOnMainSync(feed::finish);waitForIdleSync();}
@@ -1185,7 +1189,7 @@ public final class ReaderCheck extends Instrumentation {
                 if(feed.attempts!=0)throw new AssertionError("early launch");
                 feed.unavailable=true;
                 boolean weibo="com.sina.weibo".equals(pkg);
-                find(feed.screen,weibo?"打开微博":"打开原文").performClick();
+                find(feed.screen,weibo?"打开微博":"com.twitter.android".equals(pkg)?"在 X 打开":"打开原文").performClick();
                 if(weibo&&(!"sinaweibo://detail?mblogid=4331051486294436".equals(feed.firstIntent.getDataString())||
                         !feed.firstIntent.hasCategory(Intent.CATEGORY_DEFAULT)))throw new AssertionError("weibo detail");
                 if(feed.attempts!=(weibo?4:1)||!pkg.equals(feed.firstIntent.getPackage())||
@@ -1220,6 +1224,8 @@ public final class ReaderCheck extends Instrumentation {
                 if(!"detail".equals(feed.page)||!"sample-34".equals(feed.selected)||
                         find(feed.screen,"示例正文")==null||feed.attempts!=(pkg==null?0:1)||feed.webFallback)
                     throw new AssertionError("return to detail");
+                if(url.startsWith("https://x.com/")&&find(feed.screen,"在 X 打开")==null)
+                    throw new AssertionError("manual X video entry");
                 if(unavailable){
                     find(feed.screen,"观看原视频").performClick();
                     if(!feed.webFallback)throw new AssertionError("manual fallback");
@@ -1571,6 +1577,7 @@ public final class ReaderCheck extends Instrumentation {
             video("video","https://www.youtube.com/watch?v=12345678901","com.google.android.youtube",false);
             video("video",bili,"tv.danmaku.bili",true);
             video("article",bili,null,false);
+            video("video","https://x.com/example/status/12345",null,false);
             original("https://weibo.com/1234/Hd1N2qpta","com.sina.weibo");
             original("https://x.com/example/status/12345","com.twitter.android");
             original("https://t.bilibili.com/54321","tv.danmaku.bili");

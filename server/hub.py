@@ -24,6 +24,7 @@ from urllib.parse import parse_qsl
 import feeds
 import source_preview
 import fetch_control
+import x_sources
 import mobile_access
 import mobile_gateway
 import rss_media
@@ -155,10 +156,13 @@ def reserve_fetch(*,adding=False):
 def refresh(source):
     if not store.original_space() and source['url'].startswith('local:'):
         return
+    flags=source.get('_x_flags',x_sources.DEFAULT) if isinstance(source,dict) else x_sources.DEFAULT
+    def unchanged(c):
+        return not x_sources.handle(source['url']) or x_sources.preferences(c).get(source['id'],x_sources.DEFAULT)==flags
     try:
-        rows = fetch_control.rows(source['url'],reserve_fetch,background=True)
+        rows = fetch_control.rows(source['url'],reserve_fetch,background=True,flags=flags)
         with db(True) as c:
-            if c.execute('SELECT 1 FROM sources WHERE id=? AND url=? AND enabled',(source['id'],source['url'])).fetchone():
+            if unchanged(c) and c.execute('SELECT 1 FROM sources WHERE id=? AND url=? AND enabled',(source['id'],source['url'])).fetchone():
                 ingest(c, source, rows)
                 quota.check(c)
     except quota.Exceeded as exc:
@@ -173,6 +177,7 @@ def refresh(source):
         fetch_control.retry(source['url'],due)
         logging.warning('source=%d failure=%s',source['id'],code)
         with db(True) as c:
+            if not unchanged(c):return
             c.execute('UPDATE sources SET error=?,failures=failures+1,due=? WHERE id=? AND url=? AND enabled',
                       (code,due,source['id'],source['url']))
 
@@ -210,6 +215,8 @@ def run(force,sid=None):
                 return
             sources = c.execute("""SELECT * FROM sources WHERE enabled AND category!='agent' AND url NOT LIKE ? AND (? IS NULL OR id=?)
                 AND (due<=? OR (? AND failures=0))""",(notes.PREFIX+'%',sid,sid,now(),force)).fetchall()
+            prefs=x_sources.preferences(c)
+            sources=[dict(s,_x_flags=prefs.get(s['id'],x_sources.DEFAULT)) for s in sources]
         if sources:
             list(fetch_pool.map(_fetch,[(store.space.get(),s) for s in sources]))
     finally:
@@ -1289,7 +1296,7 @@ def revoke():
     return {'ok':True}
 
 
-def describe(row, usage=None):
+def describe(row, usage=None, filters=None):
     result=expose(row)
     if row['category']=='subscription':
         error=row['error']
@@ -1316,6 +1323,8 @@ def describe(row, usage=None):
                     kind,value=key,url[len(prefix):]
                     break
         result.update(kind=kind,value=value,archived=bool(result['archived']))
+        if kind=='x':
+            result.update(zip(x_sources.FIELDS,(filters or {}).get(row['id'],x_sources.DEFAULT)))
     return result
 
 
@@ -1379,13 +1388,14 @@ def sources():
         keys=dict(c.execute('SELECT label,gid FROM source_group_ids'))
         personal='personal' in g
         usage=quota.info(c)
+        filters=x_sources.preferences(c)
         if g.get('account_read'):
             # 保留订阅编辑合同的版本号，受限来源仅作只读导航，不暴露投递地址。
             protected=private_groups(c)
             groups=sorted(set(groups)|protected)
             entries=[]
             for row in rows:
-                entry=describe(row,usage)
+                entry=describe(row,usage,filters)
                 if row['category']!='subscription':
                     for field_name in ('url','value','platform_url','error'):
                         entry.pop(field_name,None)
@@ -1393,8 +1403,8 @@ def sources():
                 entries.append(entry)
             return dict(sources=entries,groups=groups,group_version=version,
                         group_ids={name:keys[name] for name in groups if name in keys},
-                        read_only_groups=sorted(protected),account_read=True,manage=True,supports_pending=True)
-        return {'supports_pending':True,'sources':[describe(r,usage) for r in rows if not personal or r['category']=='subscription'],
+                        read_only_groups=sorted(protected),account_read=True,manage=True,supports_pending=True,supports_x_filters=True)
+        return {'supports_pending':True,'supports_x_filters':True,'sources':[describe(r,usage,filters) for r in rows if not personal or r['category']=='subscription'],
                 **({'manage':True} if personal else {}),'groups':groups,'group_version':version,
                 'group_ids':{name:keys[name] for name in groups if name in keys}}
 
@@ -1431,6 +1441,8 @@ def add():
     name=field(data['name'],60)
     label=field(data.get('label',''),30,True)
     kind=data.get('kind','rss')
+    if kind=='bili_dynamic':
+        return {'error':'video_only'},400
     url=feeds.subscription(kind,data['url'].strip())
     with db() as c:
         match='url=? COLLATE NOCASE' if kind in ('telegram','x') else 'url=?'
@@ -1438,12 +1450,13 @@ def add():
             return {'error':'duplicate'},409
         if c.execute('SELECT count(*) FROM sources').fetchone()[0]>=100:
             return {'error':'source_limit','resource':'total_sources'},409
+    flags=x_sources.options(data,kind)
     pending=data.get('pending',False)
     if type(pending)!=bool:
         raise ValueError()
     if not pending:
         try:
-            rows=fetch_control.rows(url,lambda: reserve_fetch(adding=True))
+            rows=fetch_control.rows(url,lambda: reserve_fetch(adding=True),flags=flags)
         except (quota.Exceeded,HTTPException):
             raise
         except Exception as exc:
@@ -1463,6 +1476,7 @@ def add():
         except sqlite3.IntegrityError:
             return {'error':'duplicate'},409
         c.execute('INSERT INTO source_options(id,label,method) VALUES(?,?,?)',(sid,label,kind))
+        if kind=='x':x_sources.save(c,sid,flags)
         register_labels(c,label)
         if pending:
             # 与既有分钟调度共用 due，实际抓取时才计入下载预算。
@@ -1550,6 +1564,7 @@ def edit_group():
         return {'changed':changed,'name':after}
 
 
+@app.post('/admin/sources/<int:sid>/edit')
 @app.post('/api/v1/sources/<int:sid>/edit')
 def edit_source(sid):
     data=payload()
@@ -1563,10 +1578,13 @@ def edit_source(sid):
         if not row or ('personal' in g and row['category']!='subscription'):
             return {'error':'missing'},404
         old=row['url']
+        previous=x_sources.preferences(c).get(sid,x_sources.DEFAULT)
         kind,url='',old
         if row['category']=='subscription':
             kind=field(data.get('kind'),30)
             url=feeds.subscription(kind,field(data.get('url'),2048))
+            if kind=='bili_dynamic' and url!=old:
+                return {'error':'video_only'},400
             if kind in ('telegram','x') and url.lower()==old.lower():
                 url=old
         elif 'url' in data or 'kind' in data:
@@ -1576,9 +1594,10 @@ def edit_source(sid):
             return {'error':'duplicate'},409
         if c.execute('SELECT coalesce((SELECT version FROM source_options WHERE id=?),0)',(sid,)).fetchone()[0]!=version:
             return {'error':'stale'},412
+    flags=x_sources.options(data,kind,previous if old==url else x_sources.DEFAULT)
     if url!=old:
         try:
-            rows=fetch_control.rows(url,reserve_fetch)
+            rows=fetch_control.rows(url,reserve_fetch,flags=flags)
             if not rows:
                 raise ValueError()
         except (quota.Exceeded,HTTPException):
@@ -1600,6 +1619,12 @@ def edit_source(sid):
             return {'error':'stale'},412
         register_labels(c,label)
         c.execute('UPDATE sources SET name=?,url=? WHERE id=?',(name,url,sid))
+        if flags!=previous:
+            x_sources.save(c,sid,flags)
+            if url==old:
+                c.execute("""UPDATE sources SET due=?, failures=0,
+                    error=CASE WHEN error='empty_feed' THEN 'pending' ELSE error END
+                    WHERE id=? AND (failures=0 OR error='empty_feed')""",(now(),sid))
         if url!=old:
             ingest(c,dict(id=sid,url=url,category='subscription'),rows)
             quota.check(c)

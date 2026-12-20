@@ -91,14 +91,23 @@
 <button id="checkSources">刷新状态</button></div>
 <form id="addSource" hidden autocomplete="off">
 <label>来源类型<select id="kind"><option value="rss">RSS / Atom</option><option value="youtube">YouTube</option>
-<option value="bili_video">B 站视频</option><option value="bili_dynamic">B 站动态</option>
+<option value="bili_video">B 站视频</option>
 <option value="weibo">微博</option><option value="telegram">Telegram</option><option value="x">X</option></select></label>
 <label>显示名称<input id="sourceName" required maxlength="60" placeholder="例如 科技周刊"></label>
 <label id="addressLabel" for="sourceAddress">公开订阅地址</label>
 <input id="sourceAddress" required maxlength="2048" spellcheck="false" placeholder="https://…" type="url">
+<div id="newXFilters" hidden></div>
 <p>仅支持公开来源。请勿填写含令牌的私密链接。保存前由 NAS 验证并读取首批文章。</p>
 <button class="primary">验证并添加</button>
 </form>
+<template id="xFilterOptions">
+<fieldset class="xFilters">
+<legend>X 内容范围</legend>
+<label><input type="checkbox" name="include_replies">包含回复</label>
+<label><input type="checkbox" name="include_reposts">包含转帖</label>
+<p>默认不含回复和转帖。Hub 可能将用户名发给 FxEmbed 读取公开帖子，无需登录 X。</p>
+</fieldset>
+</template>
 <p id="sourceMessage" role="status"></p><div id="sourceRows"></div></details>
 <details hidden id="grants"><summary>个人投递 · Agent</summary>
 <p>推荐在 App「订阅源 → 添加订阅 → 接入 Agent 投递」生成接入说明。公开内容优先使用 RSS 或 Atom。助手凭授权投递指定任务，不能读取你的订阅和文章。</p>

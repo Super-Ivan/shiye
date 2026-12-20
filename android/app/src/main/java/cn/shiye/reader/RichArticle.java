@@ -42,9 +42,9 @@ final class RichArticle extends LinearLayout {
         removeAllViews();
         boolean rich=hasLayout()&&m.hub.prefs.getBoolean("richText",true);
         boolean images=m.hub.prefs.getBoolean("images",true);
-        boolean inline=false;
-        if(rich)for(int i=0;i<parts.length();i++)if(parts.optJSONObject(i)!=null&&parts.optJSONObject(i).has("image"))inline=true;
-        if(!archive&&m instanceof Main reader&&!inline&&images&&Pictures.has(item)&&(!hasLayout()||rich)){
+        int inline=0;
+        if(rich)for(int i=0;i<parts.length();i++)if(parts.optJSONObject(i)!=null&&parts.optJSONObject(i).has("image"))inline++;
+        if(!archive&&m instanceof Main reader&&inline==0&&images&&Pictures.has(item)&&(!hasLayout()||rich)){
             m.add(this,reader.picture(item,1000),-1,m.dp(188),0);m.gap(this,16);
         }
         if(!rich){
@@ -60,7 +60,7 @@ final class RichArticle extends LinearLayout {
                 paragraph(out);
                 String path=archive?part.optString("src"):part.optBoolean("cover")?Pictures.coverPath(item):
                         "items/"+item.optString("id")+"/images/"+item.optInt("revision")+"/"+part.optInt("image");
-                addView(new ArticlePicture(m,path,++count,part.optString("alt"),archive),new LayoutParams(-1,-2));
+                addView(new ArticlePicture(m,path,++count,inline,part.optString("alt"),archive),new LayoutParams(-1,-2));
                 continue;
             }
             String value=part.optString("text");if(value.isEmpty())continue;
@@ -88,7 +88,10 @@ final class RichArticle extends LinearLayout {
             });
         }
         paragraph(out);
-        if(getChildCount()==0)addView(m.text(raw,18,Main.INK,false));
+        if(getChildCount()==0){
+            if(!images&&inline>0)addView(m.text("已隐藏 "+inline+" 张配图，可在阅读设置中开启。",15,Main.MUTED,false));
+            else addView(m.text(raw,18,Main.INK,false));
+        }
         post(this::visibleImages);
     }
     void visibleImages(){

@@ -16,10 +16,10 @@ final class SourceForm {
     final Spinner platform;
     final EditText url,name;
     final TextView help,savePending;
-    final Map<String,String> completed=new HashMap<>();
-    final Set<String> eligible=new HashSet<>();
+    boolean saved,eligible;
     final AutoCompleteTextView category;
-    final RadioGroup scope;
+    final XFilters filters;
+    final TextView biliNotice;
     final LinearLayout choices,linkPanel,agentPanel;
     final TextView linkTab,agentTab;
     AlertDialog dialog;
@@ -41,17 +41,23 @@ final class SourceForm {
         });
         savePending.setBackground(m.round(Main.MINT,12));savePending.setVisibility(View.GONE);
         category=SourceEditor.categories(m,"");
-        scope=new RadioGroup(m);scope.setOrientation(LinearLayout.HORIZONTAL);
-        for(String label:new String[]{"视频","动态","全部"}){
-            RadioButton item=new RadioButton(m);item.setId(View.generateViewId());item.setText(label);
-            scope.addView(item,new RadioGroup.LayoutParams(0,m.dp(48),1));
-        }
+        filters=new XFilters(m,null);
+        CompoundButton.OnCheckedChangeListener changed=(button,checked)->{
+            if(eligible){
+                resetOffer();
+                help.setText("筛选条件已更改，请重新验证订阅。");
+            }
+        };
+        filters.replies.setOnCheckedChangeListener(changed);
+        filters.reposts.setOnCheckedChangeListener(changed);
+        biliNotice=m.text("B 站仅订阅该 UP 主的公开视频。",13,Main.MUTED,false);
+        m.pad(biliNotice,8,4);
         choices=m.box(false);
         linkPanel=m.box(false);agentPanel=m.box(false);
         linkTab=m.action("链接订阅",()->select(false));
         agentTab=m.action("Agent 投递",()->select(true));
         platform=new Spinner(m);
-        List<String> types=new ArrayList<>(Arrays.asList(SourceEditor.TYPES));
+        List<String> types=new ArrayList<>(Arrays.asList(SourceEditor.availableTypes(false)));
         types.add(0,"自动识别主页链接");
         ArrayAdapter<String> adapter=new ArrayAdapter<>(m,android.R.layout.simple_spinner_item,types);
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
@@ -70,7 +76,7 @@ final class SourceForm {
         agentPanel.addView(m.text("让你的助手把日报、简讯送进拾页。下一步选择栏目并获取专属投递说明。",15,Main.MUTED,false));
         m.add(linkPanel,platform,Main.MATCH,m.dp(48),0);
         linkPanel.addView(url);linkPanel.addView(help);linkPanel.addView(choices);
-        linkPanel.addView(scope);linkPanel.addView(savePending);m.gap(linkPanel,10);
+        linkPanel.addView(biliNotice);linkPanel.addView(filters);linkPanel.addView(savePending);m.gap(linkPanel,10);
         linkPanel.addView(m.text("订阅名称",14,Main.MUTED,true));
         linkPanel.addView(name);linkPanel.addView(category);
         ScrollView scroll=new ScrollView(m);scroll.addView(form);
@@ -81,16 +87,10 @@ final class SourceForm {
             if(agent){dialog.dismiss();AgentPage.show(m);}
             else submit(false);
         });
-        scope.setOnCheckedChangeListener((g,id)->{
-            if(!eligible.isEmpty()){
-                resetOffer();
-                help.setText("已更改关注内容，只会提交未保存的部分。");
-            }
-        });
         dialog.setOnDismissListener(d->{
             sequence++;
             if(m.sessionDialog==dialog)m.sessionDialog=null;
-            if(!completed.isEmpty()&&version==m.version&&!m.isFinishing()&&!m.isDestroyed()&&session.equals(m.hub.generation())){
+            if(saved&&version==m.version&&!m.isFinishing()&&!m.isDestroyed()&&session.equals(m.hub.generation())){
                 m.sourceFilter="";m.sources();
             }
         });
@@ -131,7 +131,7 @@ final class SourceForm {
             tab.setSelected(active);tab.setTextColor(active?Main.GREEN:Main.MUTED);
             tab.setBackground(m.round(active?Color.WHITE:Color.TRANSPARENT,10));
         }
-        dialog.getButton(-1).setText(agent?"下一步":eligible.isEmpty()?"添加":"重试");
+        dialog.getButton(-1).setText(agent?"下一步":eligible?"重试":"添加");
         if(position<0)preview(false);
     }
 
@@ -146,11 +146,10 @@ final class SourceForm {
     void preview(boolean lookup){
         int ticket=++sequence;
         resetOffer();
-        SourceLink prior=position==0?link:null;
         position=platform.getSelectedItemPosition();
         if(position<0)return;
         pending=needsLookup=false;help.setOnClickListener(null);
-        choices.removeAllViews();scope.setVisibility(View.GONE);link=null;
+        choices.removeAllViews();biliNotice.setVisibility(View.GONE);filters.showFor("");link=null;
         String raw=url.getText().toString().trim();
         if(raw.isEmpty())edited=false;
         suggest("");
@@ -196,11 +195,8 @@ final class SourceForm {
                 "未识别，请粘贴完整的 HTTPS 主页链接，或在上方选择平台。");
             return;
         }
-        if(link.bili()&&position==0){
-            scope.setVisibility(View.VISIBLE);
-            if(prior==null||!prior.kind.equals(link.kind)||!prior.value.equals(link.value))
-                scope.check(scope.getChildAt(link.kind.equals("bili_dynamic")?1:0).getId());
-        }
+        if(link.bili())biliNotice.setVisibility(View.VISIBLE);
+        filters.showFor(link.kind);
         if(link.label!=null)suggest(link.suggestedName());
         if("rss".equals(link.kind)){
             help.setText("RSS / Atom · 请确认链接不含密钥");return;
@@ -240,7 +236,7 @@ final class SourceForm {
                         sequence++;pending=false;
                         if(reply.optString("name").isEmpty()){unavailable(sequence);return;}
                         suggest(reply.optString("name"));
-                        help.setText("B 站 · "+id+(position==0?" · 请选择关注内容":""));
+                        help.setText("B 站 · "+id);
                     },e->shortError(ticket));
                 return;
             }
@@ -262,13 +258,17 @@ final class SourceForm {
                 .put("url",target.value),session),reply->{
             if(!current(ticket))return;
             pending=false;
+            if("x".equals(target.kind)&&Boolean.TRUE.equals(reply.opt("supports_x_filters"))){
+                filters.supported=true;
+                filters.showFor("x");
+            }
             String id=reply.getString("url");
             if(SourceInput.needsId(target)&&id.matches("UC[A-Za-z0-9_-]{22}"))
                 link=new SourceLink("youtube",id,target.label);
             String display=reply.optString("name").trim();
             if(display.isEmpty()||SourceInput.needsId(link)){unavailable(ticket);return;}
             suggest(display);
-            help.setText(target.suggestedName()+(target.bili()&&position==0?" · 请选择关注内容":""));
+            help.setText(target.suggestedName());
         },e->unavailable(ticket));
     }
 
@@ -283,12 +283,12 @@ final class SourceForm {
     void setBusy(boolean active){
         busy=active;
         for(View control:new View[]{dialog.getButton(-1),dialog.getButton(-2),platform,url,name,
-                category,linkTab,agentTab,help,savePending,scope.getChildAt(0),scope.getChildAt(1),scope.getChildAt(2)})
+                category,linkTab,agentTab,help,savePending,filters.replies,filters.reposts})
             control.setEnabled(!active);
         dialog.setCancelable(!active);
     }
     void resetOffer(){
-        eligible.clear();
+        eligible=false;
         savePending.setVisibility(View.GONE);
         if(!agent)dialog.getButton(-1).setText("添加");
     }
@@ -300,47 +300,31 @@ final class SourceForm {
         String custom=name.getText().toString().trim();
         String title=custom.isEmpty()?suggestion:custom;
         String value=link.value;
-        boolean bili=position==0&&link.bili();
-        int choice=scope.indexOfChild(scope.findViewById(scope.getCheckedRadioButtonId()));
-        String[] selected=bili?link.kinds(choice):new String[]{link.kind};
-        if(title.isEmpty()||value.isEmpty()||(selected[0].equals("rss")&&!value.startsWith("https://"))){
+        String kind=link.kind;
+        if(title.isEmpty()||value.isEmpty()||(kind.equals("rss")&&!value.startsWith("https://"))){
             help.setText("请填写名称和有效的地址或账号");return;
         }
-        if(title.codePointCount(0,title.length())>(bili?55:60)){
+        if(title.codePointCount(0,title.length())>60){
             help.setText("名称过长，请缩短后重试");return;
         }
         String label=category.getText().toString().trim();
         if(label.codePointCount(0,label.length())>30){help.setText("分类名最多 30 字");return;}
-        List<String> todo=new ArrayList<>();
-        for(String kind:selected){
-            String key=kind+":"+value;
-            if(completed.containsKey(key))continue;
-            if(deferred&&!eligible.contains(key))return;
-            todo.add(kind);
-        }
-        if(todo.isEmpty()){finish("已保存，无需重复添加");return;}
+        if(deferred&&!eligible)return;
+        XFilters.Options options=filters.options(kind);
         resetOffer();help.setOnClickListener(null);
         setBusy(true);help.setText(deferred?"正在保存待验证订阅…":"正在验证订阅…");
         m.hideKeys(url);
         m.async(()->{
-            JSONObject result=new JSONObject();
-            for(String kind:todo){
-                if(!session.equals(m.hub.generation()))throw new java.io.IOException();
-                String suffix=bili?(kind.equals("bili_video")?" · 视频":" · 动态"):"";
-                try{
-                    JSONObject input=new JSONObject().put("kind",kind).put("url",value)
-                        .put("name",title+suffix).put("label",label);
-                    if(deferred)input.put("pending",true);
-                    JSONObject reply=m.hub.call("sources","POST",input,session);
-                    result.put(kind,receipt(reply,deferred));
-                }catch(Exception e){
-                    if(!m.hub.paired())throw e;
-                    result.put(kind,new JSONObject().put("error",SourceStatus.failure(kind,e))
-                        .put("offer",!deferred&&e instanceof Hub.Problem p&&p.status==422&&p.supportsPending));
-                }
-            }
-            return result;
-        },result->report(result,selected,value),e->{setBusy(false);help.setText(Hub.message(e));});
+            JSONObject input=new JSONObject().put("kind",kind).put("url",value)
+                .put("name",title).put("label",label);
+            options.write(input);
+            if(deferred)input.put("pending",true);
+            return receipt(m.hub.call("sources","POST",input,session),deferred);
+        },result->{
+            if(result.has("saved")){
+                saved=true;dialog.dismiss();m.toast(result.getString("saved"));
+            }else report(result.getString("error"),false);
+        },e->report(SourceStatus.failure(kind,e),!deferred&&e instanceof Hub.Problem p&&p.status==422&&p.supportsPending));
     }
     static JSONObject receipt(JSONObject reply,boolean deferred) throws JSONException {
         Object flag=reply.opt("pending");
@@ -348,34 +332,16 @@ final class SourceForm {
             return new JSONObject().put("error","未确认保存，请先核对订阅列表和 Hub 版本。");
         return new JSONObject().put("saved",deferred?"已保存，待验证":"已添加");
     }
-    void report(JSONObject result,String[] selected,String value) throws JSONException {
+    void report(String message,boolean offer){
         setBusy(false);
         if(!current(sequence))return;
-        int failures=0;
-        StringJoiner report=new StringJoiner("\n");
-        for(String kind:selected){
-            String key=kind+":"+value;
-            JSONObject row=result.optJSONObject(kind);
-            if(row!=null&&row.has("saved"))completed.put(key,row.getString("saved"));
-            String status=completed.get(key);
-            if(status==null){
-                failures++;
-                status=row.getString("error");
-                if(row.optBoolean("offer"))eligible.add(key);
-            }
-            report.add((selected.length==1?"":kind.equals("bili_video")?"视频 · ":"动态 · ")+status);
-        }
-        if(failures==0){finish(report.toString());return;}
-        if(!completed.isEmpty())dialog.getButton(-2).setText("完成");
-        dialog.getButton(-1).setText(failures<selected.length?"重试失败项":"重试");
-        if(eligible.size()==failures){
-            report.add("也可先保存，等 Hub 下次抓取时验证。");
+        dialog.getButton(-1).setText("重试");
+        eligible=offer;
+        if(eligible){
+            message+="\n也可先保存，等 Hub 下次抓取时验证。";
             savePending.setVisibility(View.VISIBLE);
         }
-        help.setText(report.toString());
+        help.setText(message);
         help.post(()->help.requestRectangleOnScreen(new android.graphics.Rect(0,0,help.getWidth(),help.getHeight())));
-    }
-    void finish(String message){
-        dialog.dismiss();m.toast(message);
     }
 }

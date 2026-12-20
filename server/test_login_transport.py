@@ -148,9 +148,10 @@ class Split(unittest.TestCase):
         for bad in (routes['backup_token'],result['token'],''):
             self.assertEqual(call(credential=bad)['status'],401)
         self.assertEqual(call('admin/accounts')['status'],403)
+        self.enterContext(patch('fxembed.fetch',side_effect=TimeoutError()))
         with patch.object(hub.feeds,'download',return_value=b'<rss><channel><title>Reader</title></channel></rss>') as fetch:
             self.assertEqual(call('sources/resolve','POST',kind='x',url='author'),
-                             dict(kind='x',url='author',name='Reader'))
+                             dict(kind='x',url='author',name='Reader',supports_x_filters=True))
             self.assertEqual(call('sources/resolve','POST',credential=routes['backup_token'],
                                   kind='x',url='author')['status'],401)
             self.assertEqual(call('account/sources/resolve','POST',kind='x',url='author')['status'],403)
@@ -164,6 +165,15 @@ class Split(unittest.TestCase):
         stats=self.api.get('/admin/accounts',headers=self.auth).json['accounts'][1]
         self.assertNotIn('private_fixture',repr(stats))
         self.assertEqual(stats['usage']['sources'],1)
+        self.assertTrue(call()['supports_x_filters'])
+        temp=call('sources','POST',name='public',kind='x',url='sample',pending=True,include_reposts=True)
+        uri='sources/'+str(temp['id'])+'/edit'
+        edit=dict(name='public',label='',version=0,kind='x',url='sample',include_replies=True,include_reposts=False)
+        self.assertEqual(call('account/'+uri,'POST',**edit)['status'],403)
+        self.assertEqual(call(uri,'POST',**edit)['version'],1)
+        source=next(s for s in call()['sources'] if s['id']==temp['id'])
+        self.assertTrue(source['include_replies'])
+        self.assertFalse(source['include_reposts'])
         with store.use('second'),store.db(True) as c:
             import mobile_access
             paired=accounts.new_device(c)['token']

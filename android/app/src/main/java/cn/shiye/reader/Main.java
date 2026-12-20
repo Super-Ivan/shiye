@@ -428,7 +428,7 @@ public class Main extends ReaderActivity {
         list=null;cards=null;sourceStatus=null;offline=false;lastCheck=0;checkingCache=false;
         sourceName=cursor=cacheKey="";note=historyLink=typography=readButton=null;
         sourceScroll=null;detailStar=null;
-        begin("pair");reset();tab=0;sourceFilter="";sourceLabels.clear();groupView=false;
+        begin("pair");reset();tab=0;sourceFilter="";sourceLabels.clear();groupView=false;supportsXFilters=false;
         if(mode==LoginPage.Mode.REGISTER)header("注册账号",true);
         else if(replacing)header(mode==LoginPage.Mode.LOGIN?"切换账号":"使用配对码",true);
         loginPage=new LoginPage(this,mode);
@@ -1055,7 +1055,8 @@ public class Main extends ReaderActivity {
             boolean video="video".equals(x.optString("kind"));
             OriginalLink target=OriginalLink.parse(url);
             String title=telegram!=null?"在 Telegram 打开":target!=null&&target.app.equals("com.sina.weibo")?
-                    "打开微博 ↗":video?"观看原视频 ↗":"打开原文 ↗";
+                    "打开微博 ↗":target!=null&&target.app.equals("com.twitter.android")?
+                    "在 X 打开 ↗":video?"观看原视频 ↗":"打开原文 ↗";
             TextView open=primary(title,()->{
                 if(telegram!=null&&openTelegram(telegram))return;
                 JSONObject layout=x.optJSONObject("layout");
@@ -1092,6 +1093,7 @@ public class Main extends ReaderActivity {
         },e->toast(Hub.message(e)));
     }
     final Set<String> sourceLabels=new TreeSet<>();
+    boolean supportsXFilters;
     boolean groupView;
     String sourceFilter="";
     ScrollView sourceScroll;
@@ -1145,6 +1147,7 @@ public class Main extends ReaderActivity {
                 }
                 return;
             }
+            supportsXFilters=Boolean.TRUE.equals(obj.opt("supports_x_filters"));
             SourceGroups groups=new SourceGroups(this,obj);
             tools.setVisibility(View.VISIBLE);
             if(!Hub.remoteResult(obj))Shelf.syncVisible(hub,true);

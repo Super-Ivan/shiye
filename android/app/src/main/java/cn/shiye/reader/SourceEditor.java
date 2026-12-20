@@ -8,9 +8,13 @@ import org.json.JSONObject;
 import java.util.*;
 
 final class SourceEditor {
-    static final String[] KINDS={"rss","youtube","bili_video","bili_dynamic","weibo","telegram","x"};
-    static final String[] TYPES={"RSS / Atom","YouTube 频道","B 站视频","B 站动态","微博博主","Telegram 公开频道","X 公开账号"};
-    static final String[] HINTS={"HTTPS 订阅地址","频道 ID（UC 开头）","UP 主 UID","UP 主 UID","博主 UID","公开频道名","账号名"};
+    // 已有动态保留编辑入口；其他订阅不提供新建或转入动态选项。
+    static final String[] KINDS={"rss","youtube","bili_video","weibo","telegram","x","bili_dynamic"};
+    static final String[] TYPES={"RSS / Atom","YouTube 频道","B 站视频","微博博主","Telegram 公开频道","X 公开账号","B 站动态"};
+    static final String[] HINTS={"HTTPS 订阅地址","频道 ID（UC 开头）","UP 主 UID","博主 UID","公开频道名","账号名","UP 主 UID"};
+    static String[] availableTypes(boolean legacy){
+        return legacy?TYPES:Arrays.copyOf(TYPES,TYPES.length-1);
+    }
     static String method(JSONObject x){
         if("agent".equals(x.optString("category")))return "任务投递";
         int index=Arrays.asList(KINDS).indexOf(x.optString("kind"));
@@ -59,7 +63,7 @@ final class SourceEditor {
                         r->m.sources(),e->m.toast(Hub.message(e)));
                 }).show();
     }
-    static void edit(Main m,JSONObject x){
+    static AlertDialog edit(Main m,JSONObject x){
         LinearLayout form=m.box(false);m.pad(form,22,6);
         ScrollView scroll=new ScrollView(m);scroll.addView(form);
         EditText name=m.edit("显示名称");name.setText(x.optString("name"));
@@ -67,6 +71,7 @@ final class SourceEditor {
         AutoCompleteTextView label=categories(m,x.optString("label"));
         form.addView(m.text("我的分组",13,Main.GREEN,true));form.addView(label);
         int original=Arrays.asList(KINDS).indexOf(x.optString("kind"));
+        XFilters filters=new XFilters(m,x);
         Spinner type=new Spinner(m);
         EditText address=m.edit("订阅地址或账号");
         address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
@@ -74,14 +79,18 @@ final class SourceEditor {
         TextView field=m.text("",13,Main.GREEN,true);
         form.addView(m.text("订阅方式",13,Main.GREEN,true));
         if(original>=0){
-            type.setAdapter(new ArrayAdapter<>(m,android.R.layout.simple_spinner_dropdown_item,TYPES));
+            type.setAdapter(new ArrayAdapter<>(m,android.R.layout.simple_spinner_dropdown_item,
+                    availableTypes("bili_dynamic".equals(x.optString("kind")))));
             type.setSelection(original);
             m.add(form,type,Main.MATCH,m.dp(46),0);
             form.addView(field);form.addView(address);
+            form.addView(filters);
+            filters.showFor(KINDS[original]);
             type.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
                 public void onNothingSelected(AdapterView<?> p){}
                 public void onItemSelected(AdapterView<?> p,View v,int i,long id){
                     field.setText(HINTS[i]);address.setHint(HINTS[i]);
+                    filters.showFor(KINDS[i]);
                 }
             });
         }else{
@@ -102,13 +111,15 @@ final class SourceEditor {
                 link.bili()&&KINDS[pos].startsWith("bili_"))?link.value:value;
             boolean changed=original>=0&&(pos!=original||!endpoint.equals(x.optString("value")));
             Runnable apply=()->{
-                View[] controls={save,d.getButton(-2),d.getButton(-3),address,type,label,name};
+                XFilters.Options options=filters.options(original>=0?KINDS[pos]:"");
+                View[] controls={save,d.getButton(-2),d.getButton(-3),address,type,label,name,filters.replies,filters.reposts};
                 for(View v:controls)v.setEnabled(false);
                 d.setCancelable(false);
                 help.setText(changed?"正在验证新地址…":"正在保存…");
                 m.async(()->{
                     JSONObject payload=new JSONObject().put("name",title).put("label",category).put("version",x.getInt("version"));
                     if(original>=0)payload.put("kind",KINDS[pos]).put("url",endpoint);
+                    options.write(payload);
                     return m.hub.call("sources/"+x.getInt("id")+"/edit","POST",payload);
                 },r->{d.dismiss();m.sources();m.toast("订阅已更新");},e->{
                     d.setCancelable(true);for(View v:controls)v.setEnabled(true);
@@ -120,5 +131,6 @@ final class SourceEditor {
                 .setNegativeButton("取消",null).setPositiveButton("验证并保存",(a,n)->apply.run()).show();
             else apply.run();
         });
+        return d;
     }
 }

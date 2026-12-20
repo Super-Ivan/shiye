@@ -18,6 +18,9 @@ public final class SourceInputCheck {
         profile("https://youtube.com/@sample_channel?si=sample","youtube","@sample_channel");
         profile("https://m.youtube.com/@%E6%B5%8B%E8%AF%95/videos","youtube","@测试");
         profile("订阅 https://example.org/feed.xml","rss","https://example.org/feed.xml");
+        profile("https://space.bilibili.com/123/dynamic","bili_video","123");
+        profile("https://m.bilibili.com/space/456/dynamic?from=share","bili_video","456");
+        check(SourceInput.manual("bili_dynamic","123","B 站")==null);
         String shortUrl="https://b23.tv/example";
         String channel="https://youtube.com/@sample_channel?si=example";
         List<String> urls=SourceInput.links("【个人空间】 "+shortUrl+channel);

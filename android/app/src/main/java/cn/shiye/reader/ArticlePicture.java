@@ -21,17 +21,25 @@ final class ArticlePicture extends FrameLayout {
     private final String caption;
     private boolean busy,failed;
     private volatile int ticket;
-    ArticlePicture(ReaderActivity owner,String url,int index,String alt,boolean publicArchive){
+    ArticlePicture(ReaderActivity owner,String url,int index,int total,String alt,boolean publicArchive){
         super(owner);m=owner;path=url;session=m.hub.generation();
         archive=publicArchive;
-        caption="图 "+index+(alt.isEmpty()?"":" · "+alt);
-        setPadding(0,m.dp(12),0,m.dp(12));
+        caption="图 "+index+(total>1?" / "+total:"")+(alt.isEmpty()?"":" · "+alt);
+        int space=m.dp(total>1?6:12);
+        setPadding(0,space,0,space);
         photo=new ImageView(m);photo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         photo.setBackground(m.round(0xffedf1ef,10));photo.setClipToOutline(true);
         addView(photo,new LayoutParams(-1,m.dp(190)));
         hint=m.text(caption+" · 加载中",13,Main.MUTED,false);
         hint.setMaxLines(3);hint.setGravity(Gravity.CENTER);m.pad(hint,14,10);
         addView(hint,new LayoutParams(-1,-2,Gravity.CENTER));
+        if(total>1){
+            TextView number=m.text(index+" / "+total,12,Color.WHITE,true);
+            number.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            number.setBackground(m.round(0xaa172f3b,12));m.pad(number,8,3);
+            LayoutParams params=new LayoutParams(-2,-2,Gravity.END|Gravity.BOTTOM);
+            params.bottomMargin=params.rightMargin=m.dp(8);addView(number,params);
+        }
         setContentDescription(caption);
         setOnClickListener(v->{
             if(failed){failed=false;fetch();}
@@ -120,7 +128,12 @@ final class ArticlePicture extends FrameLayout {
             m.runOnUiThread(()->{
                 if(ticket!=n||!isAttachedToWindow()||!session.equals(m.hub.generation()))return;
                 busy=false;failed=bitmap==null;
-                if(failed){hint.setText(caption+" · 配图未加载，点此重试");return;}
+                if(failed){
+                    hint.setText(caption+" · 配图未加载，点此重试");
+                    setContentDescription(hint.getText());
+                    LayoutParams size=(LayoutParams)photo.getLayoutParams();
+                    size.height=m.dp(108);photo.setLayoutParams(size);return;
+                }
                 hint.setVisibility(GONE);
                 int height=Math.round((getWidth()-getPaddingLeft()-getPaddingRight())*((float)bitmap.getHeight()/bitmap.getWidth()));
                 LayoutParams params=(LayoutParams)photo.getLayoutParams();

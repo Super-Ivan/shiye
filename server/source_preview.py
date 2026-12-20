@@ -8,6 +8,7 @@ from urllib.parse import urlsplit, unquote, quote
 from defusedxml import ElementTree
 import feeds
 import fetch_control
+import x_sources
 
 
 class Unavailable(Exception):
@@ -133,12 +134,19 @@ def lookup(kind, value, reserve):
         try:
             value, scope = fetch_control.coordinated(kind, 'short:'+value,
                 lambda: _short_profile(value), reserve, preview=True)
-            if scope:
-                kind = 'bili_' + scope
+            # 短链落到动态页也仅预览指定的视频来源，不切换订阅类型。
         except (OSError, http.client.HTTPException, ValueError) as error:
             raise Unavailable() from error
     url = feeds.subscription(kind, value)
     title = ''
+    if kind=='x':
+        try:
+            _,title=fetch_control.timeline(url,reserve,preview=True)
+        except x_sources.Empty as error:
+            title=error.name
+        except (OSError,http.client.HTTPException,ValueError,ElementTree.ParseError):
+            title=''
+        return dict(kind=kind,url=value,name=_name(title),supports_x_filters=True)
     def preview():
         nonlocal title
         data = feeds.download(url, redirects=0, timeout=6)

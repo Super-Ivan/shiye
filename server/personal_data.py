@@ -38,6 +38,11 @@ def catalog(c):
         CASE WHEN s.category='subscription' THEN s.url ELSE '' END url,
         coalesce(o.label,'') AS label,coalesce(o.method,'') AS method,coalesce(o.archived,0) AS archived
         FROM sources s LEFT JOIN source_options o ON o.id=s.id ORDER BY s.id""")]
+    import x_sources
+    flags=x_sources.preferences(c)
+    for source in sources:
+        if x_sources.handle(source['url']):
+            source.update(zip(x_sources.FIELDS,flags.get(source['id'],x_sources.DEFAULT)))
     groups=[row[0] for row in c.execute("""SELECT label FROM source_groups UNION
         SELECT label FROM source_options WHERE label<>'' ORDER BY label""")]
     return dict(format='shiye-1',user=store.space.get(),generated=store.now(),groups=groups,sources=sources)
