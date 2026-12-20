@@ -39,6 +39,13 @@ public class Main extends ReaderActivity {
     private String activeSession;
     private boolean changingSession;
     private LoginPage loginPage;
+    PersonalPage personalPage;
+
+    private void closeSensitiveDialog(){
+        if(("agent".equals(page)||"personal".equals(page))&&sessionDialog!=null){
+            sessionDialog.dismiss();sessionDialog=null;
+        }
+    }
     CheckBox loginRemember;
     final SharedPreferences.OnSharedPreferenceChangeListener sessionListener=(prefs,key)->{
         if(isDestroyed()||isFinishing()||changingSession)return;
@@ -57,7 +64,7 @@ public class Main extends ReaderActivity {
         }
     }
     EditText serverAddress;
-    TextView profileAction,pairMessage,editDomain;
+    TextView profileAction,pairMessage;
     String importedCertificate="";
     static final int OPEN_PROFILE=92,IMPORT_RSS=93,EDIT_SECTIONS=94;
     JSONObject sourceStatus;
@@ -72,11 +79,13 @@ public class Main extends ReaderActivity {
     ReadingPosition readingPosition;
 
     void begin(String name){
+        closeSensitiveDialog();
+        if(personalPage!=null){personalPage.dispose();personalPage=null;}
         if(loginPage!=null){loginPage.clearSecrets();loginPage=null;}
         if("pair".equals(page)){
             if(sessionDialog!=null)sessionDialog.dismiss();
             sessionDialog=null;
-            loginRemember=null;serverAddress=null;profileAction=pairMessage=editDomain=null;importedCertificate="";
+            loginRemember=null;serverAddress=null;profileAction=pairMessage=null;importedCertificate="";
         }
         if(pager!=null){pager.finish();pager.remember();pager=null;}
         if(readingPosition!=null){readingPosition.save();readingPosition=null;}
@@ -89,6 +98,7 @@ public class Main extends ReaderActivity {
             if(n==3){XPage.open(this);return;}
             tab=n;reset();home();
         });
+        XPage.bindNavigation(this);
     }
 
     interface Job {JSONObject run() throws Exception;}
@@ -162,10 +172,52 @@ public class Main extends ReaderActivity {
             }
         }
     }
+    private android.net.ConnectivityManager.NetworkCallback watcher;
+    private long watched;
+    private final Handler uiNetwork=new Handler(Looper.getMainLooper());
+    private final Runnable routeChanged=()->{
+        if(watcher==null||isDestroyed()||isFinishing())return;
+        long current=hub.network();
+        if(current==watched)return;
+        watched=current;
+        PublicLogin.clearReads();
+        if(current==0||!hub.routesEnabled()||hub.preference()!=Hub.AUTO)return;
+        if("feed".equals(page)&&feedNetwork!=current&&!searching){
+            // 不打断阅读正文或正在编辑的表单，切网后只重取当前列表。
+            showFeed(false);
+        }else if("connections".equals(page))connections();
+        else if("sources".equals(page)&&sessionDialog==null)sources();
+    };
+    @Override protected void onStart(){
+        super.onStart();
+        if(hub==null||watcher!=null)return;
+        android.net.ConnectivityManager cm=getSystemService(android.net.ConnectivityManager.class);
+        if(cm==null)return;
+        watched=hub.network();
+        watcher=new android.net.ConnectivityManager.NetworkCallback(){
+            private void changed(){
+                uiNetwork.removeCallbacks(routeChanged);
+                uiNetwork.postDelayed(routeChanged,400);
+            }
+            @Override public void onAvailable(android.net.Network network){changed();}
+            @Override public void onLost(android.net.Network network){changed();}
+        };
+        try{cm.registerDefaultNetworkCallback(watcher);}catch(RuntimeException ignored){watcher=null;}
+    }
+    @Override protected void onStop(){
+        if(watcher!=null){
+            try{getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(watcher);}
+            catch(RuntimeException ignored){}
+            watcher=null;
+        }
+        uiNetwork.removeCallbacks(routeChanged);
+        super.onStop();
+    }
+
     private long lastRouteCheck;
     private void learnRoutes(){
         long now=SystemClock.elapsedRealtime();
-        if(!hub.paired()||hub.routesDisabled()||hub.remoteActive()||
+        if(!hub.paired()||hub.routesDisabled()||hub.remoteActive()||hub.routesEnabled()&&hub.publicNetwork(hub.server())||
                 lastRouteCheck>0&&now-lastRouteCheck<60000)return;
         lastRouteCheck=now;
         Hub current=hub;
@@ -185,12 +237,15 @@ public class Main extends ReaderActivity {
         Shelf.foreground(hub);
     }
     @Override protected void onPause(){
+        closeSensitiveDialog();
         Shelf.background();
         if(pager!=null)pager.remember();
         if(readingPosition!=null)readingPosition.save();
         super.onPause();
     }
     @Override protected void onDestroy(){
+        closeSensitiveDialog();
+        if(personalPage!=null)personalPage.dispose();
         if(loginPage!=null)loginPage.clearSecrets();
         hub.prefs.unregisterOnSharedPreferenceChangeListener(sessionListener);
         super.onDestroy();
@@ -198,7 +253,7 @@ public class Main extends ReaderActivity {
     @Override protected void onRestart(){
         super.onRestart();
         if(!hub.paired()){checkSession();return;}
-        if("pair".equals(page))return;
+        if("pair".equals(page)||"personal".equals(page)||"agent".equals(page))return;
         if("connections".equals(page))connections();
         else if("checks".equals(page))checks();
         else if(!loading){
@@ -241,6 +296,8 @@ public class Main extends ReaderActivity {
     @Override public void onBackPressed(){
         if(loginPage!=null&&loginPage.mode==LoginPage.Mode.REGISTER){loginPage.changeTo(LoginPage.Mode.LOGIN);return;}
         if(page.equals("pair")&&hub.paired()){connections();return;}
+        if(page.equals("personal")){connections();return;}
+        if(page.equals("agent")){sources();return;}
         if(page.equals("connections")){home();return;}
         if(page.equals("checks")){connections();return;}
         if(page.equals("detail")){
@@ -264,12 +321,12 @@ public class Main extends ReaderActivity {
         if(loginPage!=null)loginPage.clearSecrets();
         serverAddress.setEnabled(certificate.isEmpty());
         serverAddress.setText(address);
-        profileAction.setText(certificate.isEmpty()?"导入服务器配置":"移除当前证书并填写新地址");
-        if(editDomain!=null)editDomain.setVisibility(certificate.isEmpty()?View.GONE:View.VISIBLE);
+        if(loginPage!=null)loginPage.profileChanged();
         pairMessage.setText("");
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if(personalPage!=null&&personalPage.result(request,result,data))return;
         if(request==EDIT_SECTIONS){
             if(!hub.paired())checkSession();
             else if("feed".equals(page)&&pager!=null){
@@ -341,9 +398,8 @@ public class Main extends ReaderActivity {
         }else{
             LinearLayout bar=header(source!=0?"阅读":tab==1?"我的收藏":"拾页",source!=0);
             if(source!=0)sourceHeading=(TextView)bar.getChildAt(1);
-            if(source==0)bar.addView(action("连接",this::connections));
             button(bar,R.drawable.ic_search,"搜索",()->{searching=true;showFeed(false);});
-            button(bar,R.drawable.ic_reload,"刷新",this::refresh);
+            if(source==0)bar.addView(action("连接",this::connections));
         }
         if(tab==0 && source==0 && !searching){
             String old=sections==null?null:sections.visible.get(section);
@@ -560,11 +616,16 @@ public class Main extends ReaderActivity {
         if(age<1440)return age/60+" 小时前";
         return dated(value,"MM 月 dd 日");
     }
+    // 旧源偶尔把引号实体作为普通标题文本送出。显示层只解码实体，不解析 HTML。
+    static String titleOf(JSONObject item){
+        return item.optString("title").replace("&quot;","\"").replace("&#34;","\"")
+                .replace("&apos;","'").replace("&#39;","'").replace("&amp;","&");
+    }
     ImageView picture(JSONObject x,int width){
         ImageView cover=new ImageView(this);
         cover.setBackground(round(MINT,12));cover.setClipToOutline(true);
         cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        if(hub.prefs.getBoolean("images",true))Pictures.show(cover,x.optString("image"),width);
+        if(hub.prefs.getBoolean("images",true))Pictures.show(cover,hub,x,width);
         else cover.setVisibility(View.GONE);
         return cover;
     }
@@ -602,7 +663,7 @@ public class Main extends ReaderActivity {
             if(pos>=items.size())return action("加载更多",()->load(true));
             JSONObject x=items.get(pos);
             boolean read=x.optBoolean("read"),video=x.optString("kind").equals("video");
-            boolean hasImage=!x.optString("image").isEmpty()&&hub.prefs.getBoolean("images",true);
+            boolean hasImage=Pictures.has(x)&&hub.prefs.getBoolean("images",true);
             boolean lead=(pos==0&&!searching&&tab==0&&source==0&&hasImage)||kind.equals("video")&&hasImage;
             LinearLayout outer=box(false),content=box(false);pad(content,18,0);outer.addView(content);
             if(lead){
@@ -624,7 +685,7 @@ public class Main extends ReaderActivity {
             add(info,bookmark,dp(44),dp(44),0);
             content.addView(info);
             LinearLayout body=box(true),column=box(false);
-            TextView title=text(x.optString("title"),lead?21:18,read?MUTED:INK,!read);
+            TextView title=text(titleOf(x),lead?21:18,read?MUTED:INK,!read);
             title.setMaxLines(4);title.setEllipsize(TextUtils.TruncateAt.END);
             column.addView(title);
             String desc=ReadingStyle.preview(withoutHeading(x,"excerpt"));
@@ -839,7 +900,7 @@ public class Main extends ReaderActivity {
         String date=x.optLong("published")==0?"日期不详":new SimpleDateFormat("yyyy/MM/dd  HH:mm",Locale.CHINA).format(new Date(x.optLong("published")*1000L));
         body.addView(text((offline?"离线副本  ":"")+x.optString("source_name")+"    "+date,13,GREEN,true));
         gap(body,12);
-        TextView headline=text(x.optString("title"),26,INK,true);
+        TextView headline=text(titleOf(x),26,INK,true);
         headline.setTextIsSelectable(true);body.addView(headline);gap(body,20);
         PublicArchive.Site author=PublicArchive.identify(x.optString("url"));
         if(author!=null){
@@ -948,8 +1009,8 @@ public class Main extends ReaderActivity {
         addSource.setTextSize(14);pad(addSource,12,6);addSource.setMinHeight(dp(40));
         addSource.setVisibility(View.INVISIBLE);bar.addView(addSource);
         button(bar,R.drawable.ic_more,"阅读设置与桌面组件",()->new AlertDialog.Builder(this)
-              .setItems(new String[]{"连接与设备","阅读设置","添加桌面组件","重新加载订阅源","帮助与关于"},(dialog,i)->{
-                  if(i==0)connections();else if(i==1)settings();else if(i==2)pin();else if(i==3)sources();else ReaderHelp.show(this);
+              .setItems(new String[]{"连接与设备","阅读设置","添加桌面组件","重新加载订阅源","Agent 投递","帮助与关于"},(dialog,i)->{
+                  if(i==0)connections();else if(i==1)settings();else if(i==2)pin();else if(i==3)sources();else if(i==4)AgentPage.show(this);else ReaderHelp.show(this);
             }).show());
         line(screen);
         ScrollView scroll=new ScrollView(this);
@@ -1078,6 +1139,12 @@ public class Main extends ReaderActivity {
     }
     void newSource(){
         LinearLayout form=box(false);pad(form,22,8);
+        TextView agent=action("接入 Agent 投递  ›",()->{
+            if(sessionDialog!=null)sessionDialog.dismiss();
+            AgentPage.show(this);
+        });
+        agent.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
+        pad(agent,10,8);agent.setBackground(round(MINT,12));form.addView(agent);gap(form,10);
         String[] types={"自动识别主页链接","RSS / Atom","YouTube 频道","B 站视频","B 站动态","微博博主","Telegram 公开频道","X 公开账号"};
         String[] kinds={"","rss","youtube","bili_video","bili_dynamic","weibo","telegram","x"};
         String[] hints={"粘贴公开主页或订阅链接","https://…","UC 开头的频道 ID","UP 主数字 UID","UP 主数字 UID","博主数字 UID","频道用户名，如 @telegram","用户名，如 @_RSSHub"};
@@ -1087,6 +1154,7 @@ public class Main extends ReaderActivity {
         platform.setAdapter(choices);
         add(form,platform,MATCH,dp(48),0);
         EditText name=edit("名称（可选）"),url=edit(hints[0]);
+        url.setTag("sourceAddress");
         url.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
         form.addView(url);
         TextView help=text("",14,MUTED,false);pad(help,8,6);form.addView(help);
@@ -1230,9 +1298,10 @@ public class Main extends ReaderActivity {
         LinearLayout title=box(false);pad(title,24,16);
         title.addView(text("阅读设置",20,INK,true));
         title.addView(action("连接与设备",()->{readingSettings.dismiss();connections();}));
-        title.addView(action("X 推荐 · 打开方式与入口",()->{readingSettings.dismiss();XPage.settings(this);}));
+        if(XPage.config(this).getInt("xMode",0)==3)
+            title.addView(action("恢复 X 推荐",()->{readingSettings.dismiss();XPage.settings(this);}));
         readingSettings=new AlertDialog.Builder(this).setCustomTitle(title)
-                .setMultiChoiceItems(new String[]{"从原站加载配图"},options,(d,i,on)->hub.prefs.edit().putBoolean("images",on).apply())
+                .setMultiChoiceItems(new String[]{"显示封面和配图"},options,(d,i,on)->hub.prefs.edit().putBoolean("images",on).apply())
                 .setPositiveButton("完成",null)
                 .show();
     }

@@ -50,12 +50,26 @@ final class ArticlePicture extends FrameLayout {
         }
     }
     static void clear(Hub h){pool.execute(()->trim(h,0));}
+    // 同一张图的列表缩略图、详情和放大视图可能同时请求。相同路径只下载一次，
+    // 后到者复用已校验的原图字节，按各自尺寸解码；不占用全局缓存锁等待网络。
+    private static final Object[] locks=new Object[64];
+    static {Arrays.setAll(locks,i->new Object());}
     static Bitmap load(Hub hub,String path,String session,int limit,Callable<byte[]> download) throws Exception{
         if(session.isEmpty()||!session.equals(hub.generation()))throw new IOException();
+        String binding=hub.routeBinding();
+        String digest=session+"|"+binding+"|"+path;
+        byte[] hash=MessageDigest.getInstance("SHA-256").digest(digest.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         StringBuilder name=new StringBuilder();
-        for(byte b:MessageDigest.getInstance("SHA-256").digest((session+path).getBytes(java.nio.charset.StandardCharsets.UTF_8)))
-            name.append(String.format(Locale.ROOT,"%02x",b&255));
-        File folder=dir(hub),file=new File(folder,name.toString());
+        for(byte b:hash)name.append(Character.forDigit((b&255)>>>4,16)).append(Character.forDigit(b&15,16));
+        synchronized(locks[hash[0]&63]){
+            if(!session.equals(hub.generation())||!binding.equals(hub.routeBinding()))throw new IOException();
+            Bitmap result=read(hub,name.toString(),session,binding,limit,download);
+            if(!session.equals(hub.generation())||!binding.equals(hub.routeBinding()))throw new IOException();
+            return result;
+        }
+    }
+    private static Bitmap read(Hub hub,String name,String session,String binding,int limit,Callable<byte[]> download) throws Exception{
+        File folder=dir(hub),file=new File(folder,name);
         if(file.isFile()&&file.length()<=4000000){
             try{return decodeBytes(Files.readAllBytes(file.toPath()),limit);}
             catch(IOException invalid){file.delete();}
@@ -63,7 +77,7 @@ final class ArticlePicture extends FrameLayout {
         byte[] data=download.call();
         Bitmap decoded=decodeBytes(data,limit);
         synchronized(ArticlePicture.class){
-            if(!session.equals(hub.generation()))throw new IOException();
+            if(!session.equals(hub.generation())||!binding.equals(hub.routeBinding()))throw new IOException();
             try{
                 Files.createDirectories(folder.toPath());
                 File temp=File.createTempFile("new",".tmp",folder);
@@ -84,7 +98,7 @@ final class ArticlePicture extends FrameLayout {
         });
         return load(m.hub,path,session,limit,()->m.hub.picture(path,session));
     }
-    private static Bitmap decodeBytes(byte[] bytes,int limit) throws IOException{
+    static Bitmap decodeBytes(byte[] bytes,int limit) throws IOException{
         BitmapFactory.Options opts=new BitmapFactory.Options();opts.inJustDecodeBounds=true;
         BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);
         if(opts.outWidth<=0||opts.outHeight<=0||opts.outWidth>30000||opts.outHeight>30000)throw new IOException();

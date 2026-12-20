@@ -5,6 +5,7 @@
 1 GET items?filter=all&group=demo&q=paper
 1 GET items/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 1 GET items/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/images/2/1
+1 GET items/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/images/2/9999
 1 GET widget/highlights?mode=latest&limit=20
 1 POST cache/check
 1 PATCH items/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/state

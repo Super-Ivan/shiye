@@ -178,7 +178,7 @@ window.ShiyeGrants=(()=>{
   const el=id=>document.getElementById(id);
   const panel=el("grants"),form=el("grantForm"),result=el("grantResult"),config=el("grantConfig");
   const list=el("grantList"),note=el("grantNote"),create=el("grantNew"),fields=el("grantFields");
-  let generation=0,timer,selected,endpoint="",api;
+  let generation=0,timer,selected,endpoint="",connection,api;
   const actions={
     create:["创建授权","仅将投递配置交给可信助手。改密、停用或注销账号会撤销授权。"],
     rotate:["更换密钥","旧密钥立即失效。请将新配置交给助手，并核对桌面展示开关。"],
@@ -191,6 +191,7 @@ window.ShiyeGrants=(()=>{
   }
   function hide(){
     clearTimeout(timer);result.hidden=true;config.textContent="";
+    connection=null;el("grantHub").hidden=true;
   }
   function cancel(){
     form.hidden=true;form.reset();selected=null;
@@ -198,7 +199,7 @@ window.ShiyeGrants=(()=>{
   }
   function clear(){
     generation++;hide();cancel();message();
-    endpoint="";create.disabled=true;list.replaceChildren();
+    endpoint="";create.disabled=true;list.replaceChildren();el("grantRoutes").textContent="";
   }
   function reset(){clear();panel.open=false;panel.hidden=true}
   function edit(action,row,section){
@@ -249,6 +250,9 @@ window.ShiyeGrants=(()=>{
       const data=await api("/admin/grants");
       if(id!==generation||!panel.open)return;
       endpoint=data.endpoint;
+      el("grantRoutes").textContent=data.remote_origin?
+        "本站可从内网或公网投递。请将 grant.json 和 hub.json 私下交给同一助手。":
+        "本站已启用内网投递。请将配置私下交给能访问内网的助手。";
       list.replaceChildren(...data.grants.map(render));
       message(data.grants.length?"":"还没有投递授权。");
       busy(false);
@@ -279,8 +283,15 @@ window.ShiyeGrants=(()=>{
       section?.remove();
       list.prepend(node);message("已保存。");
       if(adding||action==="rotate"){
+        endpoint=row.endpoint||endpoint;
         if(!endpoint||!row.key)throw Error("未取得完整配置，请重新展开列表并更换密钥。");
         config.textContent=JSON.stringify({kind:"shiye-personal-v1",endpoint,grant,agent,task,key:row.key});
+        const c=row.connection;
+        if(c?.format==="shiye-1"&&c.origin+"/inbox/v1/submit"===endpoint&&c.certificate&&c.sha256){
+          connection={format:c.format,origin:c.origin,certificate:c.certificate,sha256:c.sha256,
+                      remote_origin:c.remote_origin,remote_backup:c.remote_backup};
+          el("grantHub").hidden=false;
+        }
         if(document.hidden){hide();message("已保存。如需新配置，请更换密钥。");return}
         result.hidden=false;timer=setTimeout(hide,60000);
         el("grantCopy").focus();
@@ -291,6 +302,13 @@ window.ShiyeGrants=(()=>{
   create.onclick=()=>edit("create");
   el("grantCancel").onclick=()=>{cancel();message()};
   el("grantHide").onclick=()=>{hide();message()};
+  el("grantHub").onclick=()=>{
+    if(!connection||result.hidden)return;
+    const a=document.createElement("a");
+    const url=URL.createObjectURL(new Blob([JSON.stringify(connection)],{type:"application/json"}));
+    a.href=url;a.download="hub.json";a.click();
+    setTimeout(()=>URL.revokeObjectURL(url),60000);
+  };
   el("grantCopy").onclick=async()=>{
     const value=config.textContent;
     if(!value)return;

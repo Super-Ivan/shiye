@@ -8,60 +8,103 @@ import java.io.*;
 import java.net.*;
 import java.util.concurrent.*;
 import javax.net.ssl.HttpsURLConnection;
+import org.json.JSONObject;
 
+/** 封面走文章图片入口。仅兼容旧版内网响应时使用原来的受限直连。 */
 final class Pictures {
     private static volatile long epoch;
     static synchronized void clear(){epoch++;memory.evictAll();}
-    private static final ExecutorService workers=Executors.newFixedThreadPool(3);
+    private static final ExecutorService workers=Executors.newFixedThreadPool(2);
     private static final LruCache<String,Bitmap> memory=new LruCache<>(16*1024*1024){
         protected int sizeOf(String k,Bitmap v){return v.getByteCount();}
     };
 
-    static void show(ImageView target,String url,int width){
+    static boolean has(JSONObject item){
+        return item.has("cover")?item.optBoolean("cover"):!item.optString("image").isEmpty();
+    }
+
+    static String coverPath(JSONObject item){
+        String id=item.optString("id");
+        int revision=item.optInt("revision");
+        if(revision<=0||!id.matches("[0-9a-f]{32}"))return "";
+        return "items/"+id+"/images/"+revision+"/9999";
+    }
+
+    static void show(ImageView target,Hub hub,JSONObject item,int width){
+        boolean proxy=item.optBoolean("cover");
+        String path=proxy?coverPath(item):item.optString("image");
+        if(!has(item)||path.isEmpty()){target.setVisibility(View.GONE);return;}
+        String session=hub.generation(),binding=hub.routeBinding();
         long started=epoch;
-        String key=url+"@"+width;
+        String key=session+"|"+binding+"|"+path+"@"+width;
         target.setTag(key);
         Bitmap cached=memory.get(key);
         if(cached!=null){target.setImageBitmap(cached);return;}
-        workers.execute(()->{
-            if(started!=epoch)return;
-            HttpsURLConnection c=null;
-            try {
-                URL u=new URL(url);
-                if(!u.getProtocol().equals("https") || u.getPort()!=-1 || u.getUserInfo()!=null ||
-                        !u.getHost().matches("(cdn\\.beekka\\.com|img\\.ithome\\.com|i[1-4]\\.ytimg\\.com|ichef\\.bbci\\.co\\.uk|pbs\\.twimg\\.com|i[0-9]\\.hdslb\\.com|cdn[0-9]+\\.telesco\\.pe|img[0-9]+\\.360buyimg\\.com)"))
-                    throw new IOException();
-                c=(HttpsURLConnection)u.openConnection();
-                c.setInstanceFollowRedirects(false);
-                c.setConnectTimeout(3500);
-                c.setReadTimeout(4500);
-                if(c.getResponseCode()!=200 || c.getContentLength()>3000000)throw new IOException();
-                try(InputStream in=c.getInputStream(); ByteArrayOutputStream out=new ByteArrayOutputStream()){
-                    byte[] buf=new byte[16384];
-                    for(int n;(n=in.read(buf))!=-1;){
-                        if(n+out.size()>3000000)throw new IOException();
-                        out.write(buf,0,n);
+        // 列表测量、快速滚动会产生不可见的行。等视图实际停留后才发起请求。
+        class Request implements View.OnAttachStateChangeListener,Runnable {
+            private volatile boolean attached;
+            @Override public void onViewAttachedToWindow(View v){
+                attached=true;
+                v.postDelayed(this,width<=300?90:0);
+            }
+            @Override public void onViewDetachedFromWindow(View v){
+                attached=false;
+                v.removeCallbacks(this);
+            }
+            private boolean current(){
+                return attached&&started==epoch&&session.equals(hub.generation())&&binding.equals(hub.routeBinding());
+            }
+            @Override public void run(){
+                if(!current()||!key.equals(target.getTag())||target.getDrawable()!=null)return;
+                workers.execute(()->{
+                    if(!current())return;
+                    try{
+                        Bitmap bitmap=memory.get(key);
+                        if(bitmap==null){
+                            bitmap=proxy?ArticlePicture.load(hub,path,session,width,()->hub.picture(path,session)):
+                                         legacy(path,width);
+                            synchronized(Pictures.class){
+                                if(started!=epoch||!session.equals(hub.generation()))return;
+                                memory.put(key,bitmap);
+                            }
+                        }
+                        Bitmap image=bitmap;
+                        target.post(()->{
+                            if(current()&&key.equals(target.getTag()))target.setImageBitmap(image);
+                        });
+                    }catch(Exception e){
+                        target.post(()->{
+                            if(current()&&key.equals(target.getTag()))target.setVisibility(View.GONE);
+                        });
                     }
-                    byte[] bytes=out.toByteArray();
-                    BitmapFactory.Options opt=new BitmapFactory.Options();
-                    opt.inJustDecodeBounds=true;
-                    BitmapFactory.decodeByteArray(bytes,0,bytes.length,opt);
-                    if(opt.outWidth<80||opt.outHeight<60)throw new IOException();
-                    opt.inSampleSize=1;
-                    while(opt.outWidth/opt.inSampleSize>width*1.5 || opt.outHeight/opt.inSampleSize>1500)opt.inSampleSize*=2;
-                    opt.inJustDecodeBounds=false;
-                    Bitmap image=BitmapFactory.decodeByteArray(bytes,0,bytes.length,opt);
-                    if(image==null)throw new IOException();
-                    synchronized(Pictures.class){
-                        if(started!=epoch)return;
-                        memory.put(key,image);
-                    }
-                    target.post(()->{if(started==epoch&&key.equals(target.getTag()))target.setImageBitmap(image);});
+                });
+            }
+        }
+        Request request=new Request();
+        target.addOnAttachStateChangeListener(request);
+        if(target.isAttachedToWindow())request.onViewAttachedToWindow(target);
+    }
+
+    private static Bitmap legacy(String url,int width) throws IOException {
+        URL u=new URL(url);
+        if(!u.getProtocol().equals("https")||u.getPort()!=-1||u.getUserInfo()!=null||
+                !u.getHost().matches("(cdn\\.beekka\\.com|img\\.ithome\\.com|i[1-4]\\.ytimg\\.com|ichef\\.bbci\\.co\\.uk|pbs\\.twimg\\.com|i[0-9]\\.hdslb\\.com|cdn[0-9]+\\.telesco\\.pe|img[0-9]+\\.360buyimg\\.com)"))
+            throw new IOException();
+        HttpsURLConnection c=(HttpsURLConnection)u.openConnection();
+        try{
+            c.setInstanceFollowRedirects(false);
+            c.setUseCaches(false);
+            c.setConnectTimeout(3500);
+            c.setReadTimeout(4500);
+            if(c.getResponseCode()!=200||c.getContentLength()>3000000)throw new IOException();
+            try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                byte[] buf=new byte[16384];
+                for(int n;(n=in.read(buf))!=-1;){
+                    if(n+out.size()>3000000)throw new IOException();
+                    out.write(buf,0,n);
                 }
-            }catch(Exception e){
-                target.post(()->{if(started==epoch&&key.equals(target.getTag()))target.setVisibility(View.GONE);});
-            }finally{if(c!=null)c.disconnect();}
-        });
+                return ArticlePicture.decodeBytes(out.toByteArray(),width);
+            }
+        }finally{c.disconnect();}
     }
 }
-

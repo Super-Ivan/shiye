@@ -1,10 +1,107 @@
 """正文配图只按已入库条目和修订读取。外部请求不转发登录态。"""
+import ipaddress
+import json
 import ssl
 from urllib.parse import urljoin, urlsplit
 
 import feeds
 
 LIMIT = 4_000_000
+
+# rss_layout 解析器每篇最多 4096 个片段，9999 留给没有正文位置的缩略图。
+COVER=9999
+
+
+def _eligible(row):
+    url=row['source_url'] or ''
+    if row['category']=='hot':
+        return url=='route:weibo/search/hot'
+    return row['category']=='subscription' and (url.startswith('https://') or feeds.permitted_route(url))
+
+
+def _sources(c):
+    return {r['id'] for r in c.execute("""SELECT s.id,s.url AS source_url,s.category
+        FROM sources s LEFT JOIN source_options o ON o.id=s.id
+        WHERE s.enabled=1 AND coalesce(o.archived,0)=0""") if _eligible(r)}
+
+
+def enabled(c,sid):
+    return sid in _sources(c)
+
+
+def _public(url):
+    if not isinstance(url,str) or not url:
+        return None
+    try:
+        clean=feeds.public_url(url)
+    except ValueError:
+        return None
+    # 先过滤显式内网地址。下载和每次重定向仍由 VerifiedConnection 验证实际地址。
+    try:
+        ip=ipaddress.ip_address(urlsplit(clean).hostname)
+    except ValueError:
+        return clean
+    return clean if ip.is_global and not ip.is_multicast else None
+
+
+def _cover(image,parts):
+    # 保留作者指定封面，缺失时兼容仅有 data-src 的延迟配图。
+    return _public(image) or next((src for part in parts if (src:=_public(part.get('src')))),None)
+
+
+def advertise(c,items):
+    """列表只传布尔值。按页批量核对来源，避免逐篇查询，不传递图片地址。"""
+    if not items:
+        return
+    allowed=_sources(c)
+    missing={}
+    for item in items:
+        available=item['source'] in allowed
+        item['cover']=available and bool(_public(item.get('image')))
+        if available and not item['cover']:
+            missing[item['id']]=item
+    if missing:
+        marks=','.join('?' for _ in missing)
+        for row in c.execute(f'SELECT item,layout FROM rss_layouts WHERE item IN ({marks}) AND instr(layout,?)>0',
+                             (*missing,'"src"')):
+            missing[row['item']]['cover']=bool(_cover(None,json.loads(row['layout']).get('parts',[])))
+
+
+def decorate(row,page):
+    """相同封面与正文配图在手机共用按设备、文章、修订隔离的缓存。"""
+    parts=page.get('parts',[])
+    cover=_cover(row['image'],parts)
+    if cover:
+        for part in parts:
+            if part.get('src')==cover:
+                part['cover']=True
+
+
+def resolve(c,key,revision,index):
+    """不接收客户端提供的地址。下载前和返回前都按同一套规则验证来源、文章与布局。"""
+    if not 0<=index<=COVER:
+        return None
+    row=c.execute("""SELECT i.title,i.body,i.url,i.image,i.fingerprint,
+        coalesce(r.layout,'') layout,s.category,s.url source_url
+        FROM items i JOIN sources s ON s.id=i.source
+        LEFT JOIN rss_layouts r ON r.item=i.id
+        LEFT JOIN source_options o ON o.id=s.id
+        WHERE i.id=? AND i.revision=? AND i.active=1 AND s.enabled=1
+          AND coalesce(o.archived,0)=0""",(key,revision)).fetchone()
+    if not row or not _eligible(row):
+        return None
+    layout=row['layout']
+    if row['fingerprint']!=feeds.content_fingerprint(row['title'],row['body'],row['url'],row['image'],layout):
+        return None
+    if index==COVER and (cover:=_public(row['image'])):
+        return cover
+    if layout and row['source_url'].startswith('https://'):
+        parts=json.loads(layout).get('parts',[])
+        if index==COVER:
+            return _cover(None,parts)
+        if index<len(parts):
+            return _public(parts[index].get('src'))
+    return None
 
 
 def mime(blob):

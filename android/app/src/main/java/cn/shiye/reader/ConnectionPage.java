@@ -1,8 +1,6 @@
 package cn.shiye.reader;
 
 import android.app.AlertDialog;
-import android.content.Intent;
-import android.net.Uri;
 import android.view.View;
 import android.widget.*;
 import java.util.ArrayList;
@@ -13,34 +11,12 @@ final class ConnectionPage {
     private static final String[] LABELS={"内网","IPv6 直连","Cloudflare 备用"};
     private final Main m;
     private final Hub hub;
-    private TextView status,address,device,mode,description,account,usage,profile,route,notice,sync,disclosure;
+    private TextView status,address,device,mode,description,account,usage,notice,sync,disclosure;
     private LinearLayout details;
     private final ArrayList<View> controls=new ArrayList<>();
 
     static void show(Main main){new ConnectionPage(main).render();}
     private ConnectionPage(Main main){m=main;hub=main.hub;}
-
-    private static Uri localPage(Main m){
-        String target=m.hub.prefs.getString("localWeb","");
-        Uri base=Uri.parse(m.hub.server());
-        if(target.isEmpty()&&m.hub.server().equals(Hub.DEFAULT)&&base.getPort()==18443&&
-                base.getHost()!=null&&base.getHost().matches("(10|192\\.168|172\\.(1[6-9]|2[0-9]|3[01]))\\.[0-9.]+"))
-            target="http://"+base.getHost()+":18445";
-        if(target.isEmpty())return null;
-        Uri url=Uri.parse(target);
-        if(!"http".equals(url.getScheme())||url.getHost()==null||!url.getHost().equals(base.getHost())||
-                url.getUserInfo()!=null||url.getQuery()!=null||url.getFragment()!=null||
-                !"".equals(url.getPath())||url.getPort()<1||url.getPort()>65535)return null;
-        return url.buildUpon().path("/").build();
-    }
-    static void webLink(Main m,LinearLayout parent){
-        Uri url=localPage(m);
-        if(url==null)return;
-        parent.addView(m.action("打开内网管理页",()->{
-            try{m.startActivity(new Intent(Intent.ACTION_VIEW,url.buildUpon().path("/").build()).addCategory(Intent.CATEGORY_BROWSABLE));}
-            catch(RuntimeException e){m.toast("请用浏览器打开 "+url);}
-        }));
-    }
 
     private TextView row(LinearLayout group,String title,Runnable action){
         TextView button=m.action(title,action);
@@ -59,18 +35,19 @@ final class ConnectionPage {
         m.add(m.screen,scroll,Main.MATCH,0,1);
         LinearLayout info=card(body);
         info.setBackground(m.round(Main.MINT,18));
-        status=m.text("正在检查连接…",19,Main.GREEN,true);
+        status=m.text("正在检查连接…",15,Main.GREEN,true);
         String id=hub.prefs.getString("deviceId","");
         device=m.text(id.isEmpty()?"已登录":"设备编号  "+id,13,Main.MUTED,false);
         address=m.text(hub.server(),15,Main.INK,false);
         account=m.text("",19,Main.INK,true);
-        m.gap(info,5);info.addView(account);m.gap(info,6);
-        status.setTextSize(15);info.addView(status);
-        route=m.text("",14,Main.MUTED,false);info.addView(route);
+        LinearLayout identity=m.box(true);
+        m.fill(identity,account);
+        TextView change=m.action("切换账号",m::pair);
+        change.setBackground(m.round(0x99ffffff,12));identity.addView(change);
+        info.addView(identity);m.gap(info,6);info.addView(status);m.gap(info,4);
         notice=m.text("",14,Main.MUTED,false);notice.setVisibility(View.GONE);info.addView(notice);
-        row(info,"切换账号",m::pair);
         CheckBox remember=new CheckBox(m);
-        remember.setText("切换时记住本账号，免输密码");remember.setTextColor(Main.INK);
+        remember.setText("记住此账号");remember.setTextColor(Main.INK);
         remember.setChecked(hub.remember());
         String session=hub.generation();
         remember.setOnCheckedChangeListener((button,checked)->{
@@ -78,7 +55,6 @@ final class ConnectionPage {
                 if(session.equals(hub.generation()))hub.prefs.edit().putBoolean("remember",checked).apply();
             }
         });
-        info.addView(remember);
         LinearLayout routes=card(body);
         details=m.box(false);
         disclosure=row(routes,"连接详情  ▾",this::toggleDetails);
@@ -88,21 +64,17 @@ final class ConnectionPage {
         description=m.text("",14,Main.MUTED,false);details.addView(description);
         row(details,"重新检测",()->test(hub.preference(),false));
         sync=row(details,"更新连接配置",this::sync);
-        m.line(details);row(details,"更换服务器或重新配对",()->m.pair(LoginPage.Mode.PAIR));
-        webLink(m,details);
+        m.line(details);details.addView(remember);
+        row(details,"更换服务器",m::pair);
         LinearLayout data=card(body);
-        data.addView(m.text("个人数据与配额",17,Main.INK,true));m.gap(data,7);
+        LinearLayout dataTitle=m.box(true);
+        m.fill(dataTitle,m.text("个人数据与配额",17,Main.GREEN,true));
+        TextView arrow=m.text("›",24,Main.MUTED,false);
+        arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        dataTitle.addView(arrow);data.addView(dataTitle);m.gap(data,4);
         usage=m.text("正在读取用量…",14,Main.MUTED,false);
         data.addView(usage);
-        profile=row(data,"在内网网页管理个人数据",()->{
-            Uri url=localPage(m);
-            if(url==null){m.toast("请连接内网后重新检测");return;}
-            try{
-                m.startActivity(new Intent(Intent.ACTION_VIEW,url.buildUpon().fragment("profile").build())
-                        .addCategory(Intent.CATEGORY_BROWSABLE));
-            }catch(RuntimeException e){m.toast("请用浏览器打开 "+url);}
-        });
-        profile.setVisibility(View.GONE);
+        data.setOnClickListener(v->PersonalPage.show(m));
         LinearLayout manage=card(body);
         row(manage,"桌面组件与离线检查",m::checks);
         m.line(manage);
@@ -118,34 +90,33 @@ final class ConnectionPage {
     }
 
     static String describeQuota(JSONObject budget){
-        if(budget==null)return "在内网网页用阅读账号登录，可导出自己的订阅和文章。";
+        if(budget==null)return "查看用量与数据选项";
         JSONObject used=budget.optJSONObject("used"),limits=budget.optJSONObject("limits");
         if(used==null||limits==null)return "暂时无法读取用量";
         StringBuilder text=new StringBuilder();
         String[] keys={"sources","items","mib","fetches"};
-        String[] names={"启用订阅","文章","数据库（MiB）","近一小时抓取"};
-        for(int i=0;i<keys.length;i++){
-            int n=used.optInt(keys[i],-1),cap=limits.optInt(keys[i],-1);
-            if(n<0||cap<1)return "暂时无法读取用量";
-            text.append(names[i]).append("  ").append(n).append(" / ").append(cap).append("\n");
+        for(String key:keys){
+            if(used.optInt(key,-1)<0||limits.optInt(key,-1)<1)return "暂时无法读取用量";
         }
+        text.append(used.optInt("sources")).append(" 个订阅 · ").append(used.optInt("items")).append(" 篇文章");
         int total=budget.optInt("total_sources",-1),cap=budget.optInt("source_cap",-1);
-        if(total>=0&&cap>0){
-            text.append("来源总数（含归档）  ").append(total).append(" / ").append(cap).append("\n");
-            if(total>=cap)text.append("总名额已满，归档仍占名额。\n");
-        }
-        if(used.optInt("sources")>=limits.optInt("sources"))text.append("新增前请暂停其他订阅或申请提高配额。\n");
+        if(cap>0&&total>=cap)text.append("\n来源已满，归档仍占名额。");
+        else if(used.optInt("sources")>=limits.optInt("sources"))text.append("\n已达启用订阅上限。");
         if(used.optInt("items")>=limits.optInt("items")||used.optInt("mib")>=limits.optInt("mib"))
-            text.append("文章或空间已达上限，归档不会清理历史，请联系管理员。\n");
+            text.append("\n文章或空间已达上限。");
         if(used.optInt("fetches")>=limits.optInt("fetches")){
             long reset=budget.optLong("reset_at");
-            text.append("抓取次数已满").append(reset>0?"，下次释放 "+Main.stamp(reset):"，请稍后重试").append("。\n");
+            text.append("\n抓取次数已满").append(reset>0?"，下次释放 "+Main.stamp(reset):"，请稍后重试").append("。");
         }
-        return text.append("可在内网网页导出数据或申请注销。").toString();
+        return text.toString();
     }
 
     private void update(){
-        account.setText(hub.account().isEmpty()?"旧配对，待服务器确认":hub.account());
+        account.setText(hub.account().isEmpty()?"正在核对账号…":hub.account());
+        if(hub.publicOnly()){
+            mode.setVisibility(View.GONE);sync.setVisibility(View.GONE);
+            description.setText("此站点使用公网地址自动连接。");return;
+        }
         int value=hub.preference();
         mode.setText("切换线路   ·   "+(value==Hub.AUTO?"自动选择":LABELS[value]));
         description.setText(value==Hub.AUTO?"按可用配置依次尝试内网、IPv6 和备用线路。":"已固定线路。选择「自动选择」可恢复自动切换。");
@@ -185,8 +156,7 @@ final class ConnectionPage {
     }
     private void busy(boolean value){for(View v:controls)v.setEnabled(!value);}
     private void test(int choice,boolean save){
-        busy(true);explain("");route.setText("");
-        profile.setVisibility(View.GONE);
+        busy(true);explain("");
         status.setText("正在检查连接…");status.setTextColor(Main.GREEN);
         m.async(()->{
             JSONObject r=hub.inspectRoute(choice,save);
@@ -195,18 +165,16 @@ final class ConnectionPage {
         },r->{
             busy(false);update();
             int line=r.getInt("line");
-            status.setText("已连接 · "+(hub.preference()==Hub.AUTO?"自动":"固定"));status.setTextColor(Main.GREEN);
-            route.setText(LABELS[line]);
+            status.setText("已连接 · "+(hub.preference()==Hub.AUTO?"自动":"固定")+" · "+(hub.publicOnly()?"公网":LABELS[line]));
+            status.setTextColor(Main.GREEN);
             String state=r.optString("route_state",hub.routesEnabled()&&!hub.prefs.getBoolean("followAll",false)?"custom":"");
             explain(routeNotice(state,hub.routesDisabled(),hub.preference(),hub.routesEnabled()));
             long expiry=r.optLong("route_expires");
             if(expiry>0&&("follow".equals(state)||"custom".equals(state)))description.append("\n线路凭据有效至 "+Main.stamp(expiry));
-            sync.setVisibility(!hub.routesDisabled()&&("disabled".equals(state)||"unconfigured".equals(state))?View.GONE:View.VISIBLE);
+            sync.setVisibility(hub.publicOnly()||!hub.routesDisabled()&&("disabled".equals(state)||"unconfigured".equals(state))?View.GONE:View.VISIBLE);
             address.setText(r.getString("address"));
             device.setText("设备编号  "+r.getString("id"));
             usage.setText(describeQuota(r.optJSONObject("quota")));
-            if(line==RoutePolicy.LAN&&localPage(m)!=null)profile.setVisibility(View.VISIBLE);
-            else if(line!=RoutePolicy.LAN&&r.has("quota"))usage.append("\n个人数据管理仅限内网网页。");
             if(save) m.toast("已切换，账号与阅读记录保留");
         },e->{
             busy(false);update();status.setTextColor(Main.RED);

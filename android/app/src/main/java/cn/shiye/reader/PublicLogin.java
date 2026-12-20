@@ -23,11 +23,12 @@ final class PublicLogin {
         if(!"login".equals(action)&&!"pair".equals(action)&&!"register".equals(action))throw new IOException();
         final Hub hub=new Hub(ctx);
         if(!action.equals("pair")&&!BuildConfig.SHIYE_DIRECT.isEmpty()&&
-                (target.equals(BuildConfig.SHIYE_DIRECT)||target.equals(Hub.DEFAULT)&&imported.isEmpty())){
+                (target.equals(BuildConfig.SHIYE_DIRECT)||target.equals(Hub.DEFAULT))&&
+                (imported.isEmpty()||imported.equals(hub.identityCert(Hub.DEFAULT,"")))){
             String[] urls={Hub.DEFAULT,BuildConfig.SHIYE_DIRECT,BuildConfig.SHIYE_BACKUP};
             // 只自动重试无密码的入口探测。登录请求发出后禁止重放。
             int count=urls[2].isEmpty()?2:3;
-            int first=target.equals(Hub.DEFAULT)?RoutePolicy.LAN:RoutePolicy.DIRECT;
+            int first=target.equals(Hub.DEFAULT)&&!hub.publicNetwork(target)?RoutePolicy.LAN:RoutePolicy.DIRECT;
             return RoutePolicy.run(first,count-1,attempt->{
                 String url=urls[attempt.route];
                 if(attempt.route==RoutePolicy.DIRECT)RoutePolicy.requireDirect(InetAddress.getAllByName(new URL(url).getHost()));
@@ -74,9 +75,14 @@ final class PublicLogin {
         }
         if(!"remote".equals(entry.optString("mode")))throw new Hub.Problem(403,"该入口没有开启远程登录");
         if("pair".equals(action))throw new Hub.Problem(403,"公网请使用账号密码，配对码只在内网使用");
-        String cert=hub.identityCert(Hub.DEFAULT,imported);
+        boolean cloud=entry.optBoolean("public_only")&&!local&&factory==null
+                &&!target.equals(BuildConfig.SHIYE_DIRECT)&&!target.equals(BuildConfig.SHIYE_BACKUP);
+        String cert=cloud&&imported.isEmpty()?entry.getString("certificate"):hub.identityCert(Hub.DEFAULT,imported);
         if(cert.isEmpty())throw new Hub.Problem(0,"首次连接此 Hub 请先导入它的服务器配置");
-        return remote(target,body,cert,packet->fetch(target,"connect",packet,null)).put("entryOrigin",target);
+        JSONObject reply=remote(target,body,cert,packet->fetch(target,"connect",packet,null));
+        if(cloud&&(!reply.getJSONObject("routes").optBoolean("public_only")||!target.equals(reply.getString("lan"))))
+            throw new SSLException("unexpected single site");
+        return reply.put("entryOrigin",target);
     }
 
     private static Hub.Problem problem(int code,String action){
@@ -93,6 +99,13 @@ final class PublicLogin {
             case 429 -> "尝试过于频繁，请稍后再试";
             default -> "未确认注册结果，请先尝试用新账号登录";
         });
+        if("self".equals(action))return new Hub.Problem(code,switch(code){
+            case 401 -> "账号授权已失效，请重新登录";
+            case 403 -> "当前设备没有操作权限，请核对登录方式和 Hub 版本";
+            case 429 -> "尝试过于频繁，请稍后再试";
+            case 400 -> "请核对输入内容或重新打开本页";
+            default -> "暂时无法确认操作结果，请重新打开本页核对";
+        },true);
         if("account".equals(action))return new Hub.Problem(code,switch(code){
             case 401 -> "当前线路授权已失效，请重新登录";
             case 400,403 -> "此设备未获完整阅读授权，请检查 Hub 版本及设备权限";
@@ -140,6 +153,8 @@ final class PublicLogin {
                 try(OutputStream out=c.getOutputStream()){out.write(bytes);}
             }
             int code=c.getResponseCode();
+            if(code==410&&path.equals("connect")&&data.optString("channel").startsWith("r."))
+                throw new ExpiredRead();
             if(code!=200){
                 Hub.Problem specific=Hub.specificProblem(code,c);
                 if(specific!=null)throw specific;
@@ -159,7 +174,7 @@ final class PublicLogin {
     }
 
     static byte[] manage(Context ctx,String endpoint,String imported,String credential,String path,
-                         String method,JSONObject data,RoutePolicy.Attempt attempt) throws Exception {
+                         String method,JSONObject data,RoutePolicy.Attempt attempt,boolean publicOnly) throws Exception {
         if(!RoutePolicy.personal(path,method)||attempt.route==RoutePolicy.LAN)throw new IOException();
         String cert=new Hub(ctx).identityCert(Hub.DEFAULT,imported);
         if(cert.isEmpty())throw new Hub.Problem(403,"请重新导入服务器配置");
@@ -167,8 +182,52 @@ final class PublicLogin {
                 .put("body",data==null?new JSONObject():data);
         if(request.toString().getBytes(StandardCharsets.UTF_8).length>=4096)
             throw new Hub.Problem(413,path.startsWith("account/")?"查询条件过长，请缩短后重试":"本次修改太大，请分批操作");
-        JSONObject result=remote(endpoint,request,cert,packet->fetch(endpoint,"connect",packet,null,attempt.route==RoutePolicy.DIRECT),attempt);
+        Transport transport=packet->fetch(endpoint,"connect",packet,null,!publicOnly&&attempt.route==RoutePolicy.DIRECT);
+        JSONObject result;
+        if(method.equals("GET")&&path.startsWith("account/")){
+            Hub h=new Hub(ctx);
+            result=read(endpoint,request,cert,transport,attempt,h.network(),h.routeBinding());
+        }else result=remote(endpoint,request,cert,transport,attempt);
         return result.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    // One idle read connection. Never shared concurrently or used for mutations.
+    private static final class ExpiredRead extends IOException {}
+    private static final class Read {
+        final String origin,cert,binding,credentialHash;
+        final long network,expires;
+        SSLEngine engine;
+        String channel;
+        Read(String origin,String cert,String binding,String credentialHash,long network){
+            this.origin=origin;this.cert=cert;this.binding=binding;
+            this.credentialHash=credentialHash;this.network=network;
+            expires=android.os.SystemClock.elapsedRealtime()+45000;
+        }
+        void close(){if(engine!=null)engine.closeOutbound();}
+    }
+    private static Read idle;
+    static synchronized void clearReads(){
+        if(idle!=null)idle.close();
+        idle=null;
+    }
+    static JSONObject read(String origin,JSONObject request,String cert,Transport transport,
+                           RoutePolicy.Attempt attempt,long network,String binding) throws Exception {
+        String hash=Base64.encodeToString(MessageDigest.getInstance("SHA-256")
+                .digest(request.getString("credential").getBytes(StandardCharsets.UTF_8)),Base64.NO_WRAP);
+        Read current;
+        synchronized(PublicLogin.class){
+            current=idle;idle=null;
+        }
+        if(current!=null){
+            if(network!=0&&network==current.network&&origin.equals(current.origin)&&cert.equals(current.cert)
+                    &&binding.equals(current.binding)&&hash.equals(current.credentialHash)
+                    &&android.os.SystemClock.elapsedRealtime()<current.expires){
+                try{return exchangeFrame(origin,request,cert,transport,attempt,current);}
+                catch(ExpiredRead expired){ /* 410 before dispatch. Retry a read only, using a new session. */ }
+            }else current.close();
+        }
+        return exchangeFrame(origin,request,cert,transport,attempt,
+                network==0?null:new Read(origin,cert,binding,hash,network));
     }
 
     interface Transport { JSONObject send(JSONObject packet) throws Exception; }
@@ -177,28 +236,43 @@ final class PublicLogin {
     }
     static JSONObject remote(String origin,JSONObject login,String certificate,Transport transport,
                                      RoutePolicy.Attempt attempt) throws Exception {
-        // 仅账号详情和来源目录允许最多 2 MiB 明文。预留 TLS 记录开销，按实际包长分配。
+        return exchangeFrame(origin,login,certificate,transport,attempt,null);
+    }
+    private static JSONObject exchangeFrame(String origin,JSONObject login,String certificate,Transport transport,
+                                             RoutePolicy.Attempt attempt,Read read) throws Exception {
+        // 大响应按实际包长分配，预留 TLS 记录开销。
         String path=login.optString("path");
-        boolean large=path.equals("account/sources")||path.matches("account/items/[a-f0-9]{32}");
+        boolean large=path.equals("self/profile/export")||path.equals("account/sources")||path.matches("account/items/[a-f0-9]{32}");
         int capacity=attempt==null?MAX:large?34*MAX:12*MAX;
+        boolean resume=read!=null&&read.engine!=null;
+        boolean retained=false;
         byte[] expected=Base64.decode(certificate,Base64.DEFAULT);
-        X509Certificate leaf=(X509Certificate)CertificateFactory.getInstance("X.509")
-                .generateCertificate(new ByteArrayInputStream(expected));
-        leaf.checkValidity();
-        KeyStore trust=KeyStore.getInstance(KeyStore.getDefaultType());trust.load(null);
-        trust.setCertificateEntry("hub",leaf);
-        TrustManagerFactory tm=TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-        tm.init(trust);
-        SSLContext context=SSLContext.getInstance("TLS");context.init(null,tm.getTrustManagers(),null);
-        SSLEngine engine=context.createSSLEngine();
-        engine.setUseClientMode(true);
-        engine.beginHandshake();
+        SSLEngine engine;
+        if(resume)engine=read.engine;
+        else{
+            X509Certificate leaf=(X509Certificate)CertificateFactory.getInstance("X.509")
+                    .generateCertificate(new ByteArrayInputStream(expected));
+            leaf.checkValidity();
+            KeyStore trust=KeyStore.getInstance(KeyStore.getDefaultType());trust.load(null);
+            trust.setCertificateEntry("hub",leaf);
+            TrustManagerFactory tm=TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+            tm.init(trust);
+            SSLContext context=SSLContext.getInstance("TLS");context.init(null,tm.getTrustManagers(),null);
+            engine=context.createSSLEngine();
+            engine.setUseClientMode(true);
+            engine.beginHandshake();
+        }
         try{
             ByteBuffer empty=ByteBuffer.allocate(0),output=ByteBuffer.allocate(MAX),app=ByteBuffer.allocate(MAX);
             ByteBuffer input=empty;
             ByteBuffer request=empty;
-            boolean sent=false;
-            String channel="";
+            boolean sent=resume;
+            String channel=resume?read.channel:"";
+            boolean reusable=resume;
+            if(resume){
+                request=readFrame(login);
+                attempt.sent=true;
+            }
             for(int step=0;step<192;step++){
                 SSLEngineResult.HandshakeStatus state=engine.getHandshakeStatus();
                 if(state==SSLEngineResult.HandshakeStatus.NEED_TASK){
@@ -225,19 +299,26 @@ final class PublicLogin {
                         if(!MessageDigest.isEqual(expected,engine.getSession().getPeerCertificates()[0].getEncoded())
                                 ||!origin.equals(response.getString("origin"))||!response.getBoolean("ready"))
                             throw new SSLException("Hub identity mismatch");
-                        request=ByteBuffer.wrap((login.toString()+"\n").getBytes(StandardCharsets.UTF_8));
+                        reusable=read!=null&&response.optInt("read_reuse")==1;
+                        request=reusable?readFrame(login):ByteBuffer.wrap((login.toString()+"\n").getBytes(StandardCharsets.UTF_8));
                         if(attempt!=null)attempt.sent=true;
                         sent=true;
                         continue;
                     }
-                    if(!channel.isEmpty())throw new IOException();
+                    if(!channel.isEmpty()&&(!reusable||!channel.matches("r[.][a-zA-Z0-9_-]{32}")))throw new IOException();
                     if(response.has("error")){
                         int code=response.optInt("status",401);
                         Hub.Problem specific=Hub.specificProblem(code,response);
                         if(specific!=null)throw specific;
                         throw problem(code,"DELETE".equals(login.optString("method"))?"logout":
+                                login.optString("path").startsWith("self/")?"self":
                                 login.optString("path").startsWith("account/")?"account":
                                 attempt!=null?"subscriptions":login.has("invite")?"register":"login");
+                    }
+                    if(!channel.isEmpty()){
+                        read.engine=engine;read.channel=channel;
+                        synchronized(PublicLogin.class){clearReads();idle=read;}
+                        retained=true;
                     }
                     if(attempt!=null)return response;
                     String lan=Hub.origin(response.getString("lan"));
@@ -259,6 +340,10 @@ final class PublicLogin {
                     app=ByteBuffer.allocate(bytes.length+MAX);
             }
             throw new SSLException("TLS exchange limit");
-        }finally{engine.closeOutbound();}
+        }finally{if(!retained)engine.closeOutbound();}
+    }
+    private static ByteBuffer readFrame(JSONObject login) throws Exception {
+        JSONObject copy=new JSONObject(login.toString()).put("reuse",true);
+        return ByteBuffer.wrap((copy.toString()+"\n").getBytes(StandardCharsets.UTF_8));
     }
 }

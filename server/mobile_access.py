@@ -74,8 +74,11 @@ def _save(c,device,routes,scope):
 
 def account_device(c,device):
     # 线路、设备名和账号标识本身都不证明持有人曾经登录该账号。
-    return bool(mobile_gateway.public_login() and mobile_gateway.proxy_http()
-                and c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_logins'").fetchone()
+    return mobile_gateway.public_login() and mobile_gateway.proxy_http() and password_device(c,device)
+
+
+def password_device(c,device):
+    return bool(c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_logins'").fetchone()
                 and c.execute('SELECT 1 FROM account_logins WHERE device=?',(device,)).fetchone())
 
 
@@ -134,6 +137,8 @@ def config(c,device,credential):
         salt=secrets.token_hex(32)
         c.execute('UPDATE mobile_grants SET salt=? WHERE device=?',(salt,device))
     result=dict(enabled=True,direct=routes[0],backup=routes[1],count=len(selected),follow=following(grant))
+    if mobile_gateway.public_only():
+        result['public_only']=True
     if can_manage(c,device,grant):
         result.update(manage=True,account_read=True)
     if mobile_gateway.proxy_http():

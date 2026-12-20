@@ -37,6 +37,7 @@ import inbox
 import inbox_protocol as wire
 import lifecycle
 import personal_data
+import mobile_export
 import quota
 import throttle
 from flask import Response, stream_with_context
@@ -281,7 +282,7 @@ def auth():
     request.environ['shiye.space_token']=store.space.set(accounts.OWNER)
     if request.environ.get('shiye.mobile'):
         if request.environ.get('shiye.connect') and mobile_gateway.public_login() and request.endpoint in (
-                'entry','public_connect'):
+                'entry','public_connect','public_delivery'):
             return
         if request.endpoint not in ('index','detail','article_image','session_info','sources','widget','state','check_cache'):
             return {'error':'denied'},403
@@ -299,13 +300,19 @@ def auth():
     if any(k.lower() in ('forwarded','x-real-ip','cf-connecting-ip') or k.lower().startswith('x-forwarded-')
            for k in request.headers.keys()):
         return {'error':'proxy_not_configured'},403
-    if os.getenv('HUB_SCHEDULE') == '1' and request.endpoint != 'health':
+    if request.environ.get('shiye.console'):
+        if request.endpoint not in ('portal','login','resume','logout','change_password','revoke_browsers',
+                                     'manage_accounts','change_account','invitation','downloads','download'):
+            abort(403)
+    elif os.getenv('HUB_SCHEDULE') == '1' and request.endpoint != 'health':
         if ipaddress.ip_address(request.remote_addr) not in lan:
             return {'error':'lan_only'},403
     if request.environ.get('shiye.web'):
         if (request.endpoint=='pair' or request.headers.get('Authorization','').startswith('Bearer ')
                 or (request.method not in ('GET','HEAD') and request.headers.get('Origin')!='http://'+request.host)):
             return {'error':'denied'},403
+    if request.endpoint=='phone_self' and (request.method not in ('GET','POST') or request.query_string):
+        abort(403)
     if request.endpoint=='personal_inbox':
         if not request.headers.get('X-Shiye-Grant') or store.primary_user()==accounts.OWNER:
             abort(404)
@@ -322,6 +329,8 @@ def auth():
             if g.admin in admins:
                 store.space.set(admins[g.admin][4])
             if valid_admin(g.admin):
+                if request.environ.get('shiye.console') and store.space.get()!=accounts.OWNER:
+                    abort(403)
                 if store.space.get()==accounts.OWNER and store.primary_user()!=accounts.OWNER and request.endpoint not in (
                         'manage_accounts','change_account','invitation','downloads','download','connection','logout',
                         'change_password','revoke_browsers'):
@@ -367,12 +376,16 @@ def portal():
     return send_from_directory('web',request.path[1:] or 'index.html')
 
 
+def web_scope():
+    return request.environ.get('shiye.console') or bool(request.environ.get('shiye.web'))
+
+
 def valid_admin(key):
     entry=admins.get(key)
     if not entry:
         return False
     expires,epoch,grant,web,name=entry
-    if web!=bool(request.environ.get('shiye.web')) or name!=store.space.get():
+    if web!=web_scope() or name!=store.space.get():
         return False
     if request.path.startswith(browser.PATH+'/') and grant and browser.identify(browser_cookie(),browser_binding())!=grant:
         return False
@@ -396,6 +409,8 @@ def same_site():
 
 
 def browser_binding():
+    if request.environ.get('shiye.console'):
+        return 'console '+request.environ['shiye.console']+'\n'
     # Cookie 没有端口隔离。HTTP 还需独立的同源浏览器随机值，不能凭 Cookie 单独续期。
     if not request.environ.get('shiye.web'):
         return ''
@@ -405,7 +420,13 @@ def browser_binding():
     return None
 
 
+def cookie_path():
+    return (mobile_gateway.CONSOLE if request.environ.get('shiye.console') else '')+browser.PATH
+
+
 def cookie_name():
+    if request.environ.get('shiye.console'):
+        return '__Secure-shiye-console'
     return browser.HTTP_COOKIE if request.environ.get('shiye.web') else browser.COOKIE
 
 
@@ -415,7 +436,7 @@ def browser_cookie():
 
 def forget_cookie(response):
     if browser_cookie():
-        response.delete_cookie(cookie_name(),path=browser.PATH,secure=request.is_secure,httponly=True,samesite='Strict')
+        response.delete_cookie(cookie_name(),path=cookie_path(),secure=request.is_secure,httponly=True,samesite='Strict')
     return response
 
 
@@ -437,13 +458,13 @@ def issue_session(cookie=None,grant=None,*,write_cookie=True):
         del admins[next(iter(admins))]
     web=request.environ.get('shiye.web')
     name=store.space.get()
-    admins[feeds.digest(key)]=(current+ttl,feeds.digest(browser.credential()),identity,bool(web),name)
+    admins[feeds.digest(key)]=(current+ttl,feeds.digest(browser.credential()),identity,web_scope(),name)
     response=app.json.response(session=key,ttl=ttl,remember=bool(grant and grant['remember']),
                                split_admin=store.primary_user()!=accounts.OWNER,primary=name==store.primary_user(),
                                account=name,owner=name==accounts.OWNER,accounts_enabled=store.account_root() is not None,
                                **({'app_origin':web} if web else {}))
     if cookie and write_cookie:
-        response.set_cookie(cookie_name(),cookie,path=browser.PATH,secure=request.is_secure,httponly=True,
+        response.set_cookie(cookie_name(),cookie,path=cookie_path(),secure=request.is_secure,httponly=True,
                             samesite='Strict',max_age=browser.LIFETIME if grant['remember'] else None)
     return response
 
@@ -454,6 +475,11 @@ def login():
     data=payload()
     name=data.get('username',accounts.OWNER)
     interactive=request.path.startswith(browser.PATH+'/')
+    if request.environ.get('shiye.console'):
+        if name!=accounts.OWNER or not interactive:
+            return {'error':'denied'},403
+        if not throttle.allow('console','login',12):
+            return {'error':'slow_down'},429
     if interactive and (not same_site() or type(data.get('remember')) is not bool):
         return {'error':'denied'},403
     with lock:
@@ -492,7 +518,7 @@ def resume():
     with lock:
         if not key:
             return {'session':None}
-        for name in accounts.web_names():
+        for name in ([accounts.OWNER] if request.environ.get('shiye.console') else accounts.web_names()):
             store.space.set(name)
             grants=browser.active(now())
             if key in grants:
@@ -746,8 +772,15 @@ def personal_inbox():
     return agent_grants.submit(request.headers.get('X-Shiye-Grant',''),request.headers,request.get_data())
 
 
+def delivery_routes():
+    direct,backup=mobile_gateway.origins()
+    if not mobile_gateway.feature('DELIVERY') or not direct:
+        return {}
+    return dict(remote_origin=direct,remote_backup=backup)
+
+
 def _inbox_endpoint():
-    origin=os.getenv('HUB_LOGIN_LAN')
+    origin=os.getenv('HUB_LOGIN_LAN') or (mobile_gateway.origins()[0] if mobile_gateway.public_only() else '')
     if not origin:
         host=os.getenv('HUB_WEB_HOST','').split(':')[0] or request.host.split(':')[0]
         if host=='localhost':
@@ -766,12 +799,29 @@ def personal_grants(gid=None):
         abort(403)
     if request.method in ('GET','HEAD'):
         with db() as c:
-            return dict(grants=agent_grants.list_grants(c),endpoint=_inbox_endpoint())
-    data=payload()
+            return dict(grants=agent_grants.list_grants(c),endpoint=_inbox_endpoint(),**delivery_routes())
+    return grant_response(gid,payload(),name,with_connection=bool(delivery_routes()))
+
+
+def grant_response(gid,data,name,*,with_connection):
+    config=None
+    if with_connection and (not gid or data.get('action')=='rotate'):
+        config=connection()
+        if not isinstance(config,dict):
+            return config
+        endpoint=_inbox_endpoint()
+        config.update(origin=endpoint.removesuffix(wire.PATH),**delivery_routes())
+    result=edit_grant(gid,data,name)
+    if config and isinstance(result,dict) and 'key' in result:
+        result.update(connection=config,endpoint=endpoint)
+    return result
+
+
+def edit_grant(gid,data,name):
     if set(data)!=({'agent','task','name','password'} if not gid else {'action','password'}):
         raise ValueError()
     with lock:
-        if not valid_admin(g.admin):
+        if 'admin' in g and not valid_admin(g.admin):
             abort(401)
         if limited(name) or not throttle.allow(name,'grants',20):
             return {'error':'slow_down'},429
@@ -838,6 +888,85 @@ def personal_action():
     response.headers['Content-Disposition']='attachment; filename="shiye-data.zip"'
     response.call_on_close(_export_slot.release)
     return response
+
+
+@app.get('/api/v1/self/profile')
+@app.post('/api/v1/self/profile/close')
+@app.post('/api/v1/self/profile/export')
+@app.get('/api/v1/self/grants')
+@app.post('/api/v1/self/grants')
+@app.post('/api/v1/self/grants/<gid>')
+def phone_self(gid=None):
+    if (not request.is_secure or request.environ.get('shiye.web') or request.query_string
+            or ipaddress.ip_address(request.remote_addr) not in lan):
+        abort(403)
+    return self_action(request.path[8:],request.method,payload() if request.method=='POST' else {})
+
+
+def self_action(path,method,data):
+    name=store.space.get()
+    if name==accounts.OWNER or store.primary_user()==accounts.OWNER or 'key' not in g:
+        abort(403)
+    with db() as c:
+        if not mobile_access.password_device(c,g.key):
+            return {'error':'login_required'},403
+    if path=='self/profile' and method=='GET' and not data:
+        return my_profile()
+    if path=='self/grants' or re.fullmatch('self/grants/[a-f0-9]{32}',path):
+        gid=path[12:] or None
+        if method=='GET' and not gid and not data:
+            with db() as c:
+                return dict(grants=agent_grants.list_grants(c),endpoint=_inbox_endpoint(),**delivery_routes())
+        if method!='POST':
+            abort(403)
+        if gid and set(data)=={'action'} and data['action'] in ('widget_on','widget_off','revoke'):
+            # 已登录的本人设备可收紧投递授权或改变个人桌面偏好。签发与换钥仍须重新验密。
+            if not throttle.allow(name,'grants',20):
+                return {'error':'slow_down'},429
+            with db(True) as c:
+                if not mobile_access.password_device(c,g.key):
+                    abort(403)
+                return agent_grants.change(c,gid,data['action'])
+        return grant_response(gid,data,name,with_connection=True)
+    if method!='POST' or path not in ('self/profile/close','self/profile/export'):
+        abort(403)
+    closing=path.endswith('/close')
+    continuing=not closing and set(data)=={'cursor'}
+    if continuing:
+        if not isinstance(data['cursor'],str) or not re.fullmatch('[a-f0-9]{48}',data['cursor']):
+            raise ValueError()
+    elif set(data)!=({'password','username'} if closing else {'password'}) or data.get('username',name)!=name:
+        raise ValueError()
+    with lock:
+        with db() as c:
+            if not mobile_access.password_device(c,g.key):
+                abort(403)
+        if not continuing and (limited(name) or not throttle.allow(name,'confirm',8)):
+            return {'error':'slow_down'},429
+        if closing:
+            if store.original_space():
+                return {'error':'primary_protected'},403
+            try:
+                state=lifecycle.close(name,data['password'])
+            except PermissionError:
+                limited(name,True)
+                return {'error':'wrong_current'},400
+            clear_sessions(name)
+            return dict(ok=True,expires=state['deadline'])
+        record=browser.credential()
+        if not continuing:
+            if not browser.check(data['password'],record):
+                limited(name,True)
+                return {'error':'wrong_current'},400
+            if not throttle.allow(name,'export',3):
+                return {'error':'slow_down'},429
+        owner=(name,g.key,feeds.digest(record))
+    with db() as c:
+        result=mobile_export.download(c,owner,data.get('cursor'))
+    with db():
+        if not hmac.compare_digest(record,browser.credential()):
+            abort(401)
+    return result
 
 
 def device_id(key):
@@ -943,10 +1072,44 @@ def phone_login():
 @app.get('/api/v1/entry')
 def entry():
     if request.environ.get('shiye.connect'):
-        return {'protocol':'shiye-1','registration':registration.mode(),'mode':'remote'}
+        info={'protocol':'shiye-1','registration':registration.mode(),'mode':'remote'}
+        if mobile_gateway.public_only():
+            # 仅适用于公开单域名部署，由外层系统信任的 HTTPS 确认首次访问的站点。
+            config=connection()
+            if not isinstance(config,dict):
+                return config
+            info.update(public_only=True,certificate=config['certificate'])
+        return info
     if not request.is_secure or request.environ.get('shiye.web') or ipaddress.ip_address(request.remote_addr) not in lan:
         return {'error':'lan_only'},403
     return {'protocol':'shiye-1','registration':registration.mode(),'mode':'lan','split_admin':store.primary_user()!=accounts.OWNER}
+
+
+@app.post('/api/v1/deliver')
+def public_delivery():
+    if not request.environ.get('shiye.connect') or not mobile_gateway.feature('DELIVERY'):
+        abort(403)
+    request.max_content_length=1024*1024
+    return login_transport.exchange(request.environ['shiye.origin'],payload(),receive_delivery,delivery=True)
+
+
+def receive_delivery(data):
+    headers=data['headers']
+    fields={'Content-Type','X-Agent-Id','X-Agent-Time','X-Agent-Nonce','X-Agent-Signature'}
+    if (not isinstance(headers,dict) or set(headers)!=fields or
+            not all(isinstance(v,str) and len(v)<=128 for v in headers.values()) or
+            headers['Content-Type']!='application/json' or not isinstance(data['body'],str)):
+        return {'status':400,'error':'invalid_input'}
+    try:
+        raw=base64.b64decode(data['body'],validate=True)
+    except ValueError:
+        return {'status':400,'error':'invalid_input'}
+    if not throttle.allow('site','personal_inbox',180):
+        return {'status':429,'error':'slow_down'}
+    result,status=agent_grants.submit(data['grant'],headers,raw)
+    if status>=400:
+        result['status']=status
+    return result
 
 
 @app.post('/api/v1/connect')
@@ -1005,6 +1168,12 @@ def remote_request(data):
             action,args=account_operation(path[len('account/'):],method,body)
         except (ValueError,UnicodeError):
             return {'status':400,'error':'invalid_input'}
+    # 手机个人操作复用可信内层 TLS，不转发到管理路由。站点可分别关闭。
+    if path.startswith('self/'):
+        policy=os.getenv('HUB_MOBILE_SELF','off')
+        if policy!='all' and not (policy=='data' and path.startswith('self/profile')):
+            return {'error':'local_required','status':403}
+        action,args=self_action,(path,method,body)
     if not action or (method=='GET' and body):
         return {'status':403,'error':'denied'}
     for name in accounts.readers():
@@ -1055,7 +1224,7 @@ def reader_login(data,remote):
             if remote:
                 device=feeds.digest(result['token'])
                 mobile_access.follow(c,device)
-                result.update(lan=os.environ['HUB_LOGIN_LAN'],
+                result.update(lan=mobile_gateway.origins()[0] if mobile_gateway.public_only() else os.environ['HUB_LOGIN_LAN'],
                               routes=mobile_access.config(c,device,result['token']))
                 if not result['routes']['enabled']:
                     raise ValueError()
@@ -1539,6 +1708,7 @@ def index(args=None):
         args=request.args
     with reading_db() as c:
         page=query(c,args,allowed=g.get('mobile'))
+        rss_media.advertise(c,page['items'])
         if 'mobile' not in g:
             private={r[0] for r in c.execute("SELECT id FROM sources WHERE url LIKE 'local:personal-agent:%'")}
             for item in page['items']:
@@ -1581,6 +1751,7 @@ def detail(key):
         if not row or ('mobile' in g and row['source'] not in g.mobile):
             return {'error':'missing'},404
         data=expose(row)
+        rss_media.advertise(c,[data])
         if row['category']=='agent' and c.execute(
                 "SELECT 1 FROM sources WHERE id=? AND url LIKE 'local:personal-agent:%'",(row['source'],)).fetchone():
             data['private_agent']=True
@@ -1589,10 +1760,14 @@ def detail(key):
         if row['category']=='subscription':
             page=current_layout(c,key,row['revision'])
             if page:
+                enabled=rss_media.enabled(c,row['source'])
+                if enabled:
+                    rss_media.decorate(row,page)
                 for idx,part in enumerate(page.get('parts',[])):
                     if 'src' in part:
                         part.pop('src')
-                        part['image']=idx
+                        if enabled:
+                            part['image']=idx
                 data['layout']=page
         if row['category']=='agent':
             data['reports']=[dict(r) for r in c.execute("""SELECT r.id,r.title,r.published,m.revision
@@ -1604,28 +1779,34 @@ def detail(key):
 _image_slots=threading.BoundedSemaphore(3)
 
 
+def permitted_picture(c,key,revision,index):
+    if 'mobile' in g:
+        row=c.execute("SELECT i.source,s.category FROM items i JOIN sources s ON s.id=i.source WHERE i.id=?",(key,)).fetchone()
+        if not row:
+            return None
+        if row['source'] not in g.mobile:
+            if row['category']!='hot' or not mobile_access.can_manage(c,g.key,
+                    c.execute("SELECT * FROM mobile_grants WHERE device=?",(g.key,)).fetchone()):
+                return None
+    return rss_media.resolve(c,key,revision,index)
+
+
 @app.get('/api/v1/items/<key>/images/<int:revision>/<int:index>')
 def article_image(key,revision,index):
     if request.args or request.method!='GET':
         return {'error':'invalid_image'},400
     with reading_db() as c:
-        if 'mobile' in g:
-            row=c.execute('SELECT source FROM items WHERE id=?',(key,)).fetchone()
-            if not row or row['source'] not in g.mobile:
-                return {'error':'missing'},404
-        page=current_layout(c,key,revision,for_image=True)
-    parts=page.get('parts',[]) if page else []
-    if index>=len(parts) or not parts[index].get('src'):
+        src=permitted_picture(c,key,revision,index)
+    if not src:
         return {'error':'missing'},404
     if not store.original_space() and not throttle.allow(store.space.get(),'image',180):
         return {'error':'slow_down'},429
     if not _image_slots.acquire(timeout=2):
         return {'error':'busy'},429
     try:
-        blob,mime=rss_media.download(parts[index]['src'])
+        blob,mime=rss_media.download(src)
         with reading_db() as c:
-            row=c.execute('SELECT source FROM items WHERE id=? AND active=1 AND revision=?',(key,revision)).fetchone()
-            if not row or ('mobile' in g and row['source'] not in g.mobile):
+            if permitted_picture(c,key,revision,index)!=src:
                 return {'error':'missing'},404
         return app.response_class(blob,mimetype=mime,headers={'X-Content-Type-Options':'nosniff'})
     except (OSError,ValueError,UpstreamError):

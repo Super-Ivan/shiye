@@ -4,13 +4,13 @@
 
 [架构与接口](docs/架构与接口.md) · [部署与配对](docs/部署与配对.md) · [协作与测试](docs/协作与测试.md) · [Hermes 投递](docs/Hermes投递.md)
 
-**Android 8+**　·　**0.20.0**　·　**Python / Flask / SQLite**
+**Android 8+**　·　**0.21.0**　·　**Python / Flask / SQLite**
 
 | 场景 | 动手入口 |
 | --- | --- |
 | 首次安装 | 在 Hub 网页下载安装包 → 登录或凭邀请注册阅读账号。可选用[局域网 HTTP 网页](docs/部署与配对.md)，App 保留其独立的 HTTPS 地址 |
-| 个人日报 | 在内网网页授权投递。用阅读账号登录 App，在家和外出都能打开本人的日报。新私人栏目默认不进桌面，详见[接入指南](docs/Agent接入指南.md) |
-| 账号与数据 | 在 App「连接」查看用量，用内网网页「个人数据与配额」导出或注销。管理员在「管理用户」调整配额或协助恢复 |
+| 个人日报 | 在「订阅源 → 添加订阅 → 接入 Agent 投递」授权。用阅读账号登录 App，在家和外出都能打开本人的日报。新私人栏目默认不进桌面，详见[接入指南](docs/Agent接入指南.md) |
+| 账号与数据 | 在 App「连接」查看用量，点「个人数据与配额」导出或注销。管理员在「管理用户」调整配额或协助恢复 |
 | 在外阅读 | [可选手机入口](docs/部署与配对.md)默认关闭。授权后优先走内网，其次 IPv6 直连，最后使用可选的备用 HTTPS 地址 |
 | 接入其他 Agent | [优先订阅 RSS 或 Atom](docs/Agent接入指南.md)，需要签收时再由管理员单独授权 |
 | 把散落的订阅集中起来 | [Hub](server/) 接收 RSS、Atom、本地快照和受控路由，支持网页管理、批量导入和分组 |
@@ -49,5 +49,7 @@ gradle -p android :app:assembleDebug :app:assembleDebugAndroidTest
 1. 将 [.env.example](.env.example) 复制为本机 `.env`，按[部署说明](docs/部署与配对.md)设置地址、端口和证书目录。阅读 [Compose 配置](compose.yaml)，准备 `tls/hub.crt` 与 `tls/hub.key`，证书需覆盖访问地址。创建 `data`、`accounts`、`browser`、`backups`、`releases` 目录，前四者需允许容器用户 `1000:1001` 写入。
 2. 在仓库根目录执行 `docker compose up -d --build hub`，再用 `docker compose exec hub python manage.py reset-admin` 设置管理员口令。默认仅绑定本机。接入手机前核对 `HUB_BIND`、`HUB_NETWORK` 和防火墙。
 3. 在可信浏览器打开自己的 HTTPS 地址，默认端口 `18443`。登录后下载连接配置，独立核对证书指纹，在手机导入后配对。
+
+可选[公网部署](docs/部署与配对.md)支持单域名、管理页、手机个人操作和签名投递。管理员入口为站点的 `/api/v1/console/`，需要单独启用。
 
 仓库不分发部署证书、签名文件和用户数据。初始连接只使用回环地址。远程阅读和任务收件分别配置。请勿将管理端口发布到公网。

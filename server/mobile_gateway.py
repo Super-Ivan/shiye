@@ -86,16 +86,63 @@ def proxy_http():
     return mode=='1'
 
 
+def public_only():
+    return os.getenv('HUB_PUBLIC_ONLY')=='1'
+
+
 def public_login():
     return (os.getenv('HUB_PUBLIC_LOGIN')=='1' and bool(os.getenv('HUB_PRIMARY_USER'))
-            and os.getenv('HUB_PAIRED_ROAM')=='1' and bool(os.getenv('HUB_LOGIN_LAN')))
+            and os.getenv('HUB_PAIRED_ROAM')=='1' and (public_only() or bool(os.getenv('HUB_LOGIN_LAN'))))
+
+
+CONSOLE='/api/v1/console'
+_CONSOLE_POST=re.compile(r'/admin/(?:remember(?:/(?:login|logout|password|revoke))?|accounts(?:/[a-z][a-z0-9_]{2,23})?|invitations(?:/[a-f0-9]{12})?)')
+_CONSOLE_GET=re.compile(r'/admin/(?:accounts|releases(?:/[a-zA-Z0-9_.-]{1,128})?)')
+
+
+def feature(name):
+    return public_login() and os.getenv('HUB_PUBLIC_'+name)=='1'
+
+
+def _console(env,start,app,origin,method,path,query):
+    """Only the browser administrator surface. No generic reverse proxy into LAN routes."""
+    local=path[len(CONSOLE):]
+    navigation=(method=='GET' and local in ('','/') and env.get('HTTP_SEC_FETCH_MODE')=='navigate')
+    if (query or env.get('HTTP_ORIGIN',origin)!=origin
+            or env.get('HTTP_X_FORWARDED_PROTO','https').lower()!='https'
+            or not navigation and env.get('HTTP_SEC_FETCH_SITE','same-origin') not in ('none','same-origin')):
+        return _error(403)(env,start)
+    if not local and method=='GET':
+        return Response('',status=308,headers={'Location':CONSOLE+'/','Cache-Control':'no-store'})(env,start)
+    page=method=='GET' and local in ('/','/app.js','/app.css','/users.js')
+    if not page:
+        if env.get('HTTP_X_SHIYE_CONSOLE')!='1' or env.get('HTTP_SEC_FETCH_SITE','same-origin')!='same-origin':
+            return _error(403)(env,start)
+        if method=='GET':
+            if not _CONSOLE_GET.fullmatch(local):
+                return _error(403)(env,start)
+        elif method=='POST':
+            if env.get('HTTP_ORIGIN')!=origin or not _CONSOLE_POST.fullmatch(local):
+                return _error(403)(env,start)
+        else:
+            return _error(403)(env,start)
+    # Only already configured HTTPS proxy peer and literal host can reach this branch.
+    for key in list(env):
+        if key.startswith('HTTP_') and key not in ('HTTP_HOST','HTTP_ORIGIN','HTTP_AUTHORIZATION',
+                'HTTP_COOKIE','HTTP_SEC_FETCH_SITE'):
+            del env[key]
+    env.update({'shiye.console':origin,'wsgi.url_scheme':'https','PATH_INFO':local,'SCRIPT_NAME':CONSOLE})
+    return app(env,start)
 
 
 def wrap(app):
     plain=proxy_http()
     if os.getenv('HUB_PUBLIC_LOGIN','0') not in ('0','1'):
         raise ValueError('invalid login mode')
-    if os.getenv('HUB_PUBLIC_LOGIN')=='1':
+    if public_only():
+        if not public_login() or not plain or not origins()[0] or origins()[1]:
+            raise ValueError('public-only requires a single signed endpoint')
+    elif os.getenv('HUB_PUBLIC_LOGIN')=='1':
         lan=re.fullmatch(r'https://([0-9.]+):([1-9][0-9]{0,4})',os.getenv('HUB_LOGIN_LAN',''))
         if (not public_login() or not origins()[0] or not lan or int(lan[2])>65535 or
                 ipaddress.IPv4Address(lan[1]) not in ipaddress.IPv4Network(os.getenv('HUB_NETWORK','127.0.0.1/32'))):
@@ -138,6 +185,7 @@ def wrap(app):
         env.pop('shiye.origin',None)
         env.pop('shiye.web',None)
         env.pop('shiye.connect',None)
+        env.pop('shiye.console',None)
         sock = env.get('gunicorn.socket')
         if sock is None and not allowed and not web:
             # 保留未启用远程监听的 Flask 本机测试入口。
@@ -181,7 +229,10 @@ def wrap(app):
         target = path + ('?' + query if query else '')
         opening=public_login() and (method,path) in {
             ('GET','/api/v1/entry'),('POST','/api/v1/connect')}
-        if not opening and (method not in _ROUTES or not _ROUTES[method].fullmatch(path)):
+        delivery=feature('DELIVERY') and method=='POST' and path=='/api/v1/deliver'
+        console=feature('CONSOLE') and (path==CONSOLE or path.startswith(CONSOLE+'/'))
+        opening=opening or delivery
+        if not console and not opening and (method not in _ROUTES or not _ROUTES[method].fullmatch(path)):
             return reject(env,start,'route')
         if env.get('SCRIPT_NAME') or env.get('RAW_URI')!=target:
             return reject(env,start,'target')
@@ -191,6 +242,8 @@ def wrap(app):
                  and env['HTTP_TRANSFER_ENCODING'].lower()=='chunked'
                  and 'CONTENT_LENGTH' not in env and env.get('wsgi.input_terminated') is True)
         for header in sorted(_DENIED):
+            if console and header in ('HTTP_COOKIE','HTTP_ORIGIN','HTTP_REFERER'):
+                continue
             if header in env and not (chunked and header=='HTTP_TRANSFER_ENCODING'):
                 return reject(env,start,header[5:].lower())
         auth_pattern=r'Shiye1 [0-9]{10}\.[a-f0-9]{32}\.[a-f0-9]{64}' if plain else r'Bearer [A-Za-z0-9._~-]{1,256}'
@@ -198,20 +251,21 @@ def wrap(app):
             return reject(env,start,'entry_fields')
         if not valid_query(path,query):
             return _error(400)(env,start)
-        if not opening and not re.fullmatch(auth_pattern,env.get('HTTP_AUTHORIZATION','')):
+        if not console and not opening and not re.fullmatch(auth_pattern,env.get('HTTP_AUTHORIZATION','')):
             return _error(401)(env,start)
+        limit=1024*1024 if delivery else 8192
         if chunked:
             try:
-                raw=env['wsgi.input'].read(1 if method=='GET' else 8193)
+                raw=env['wsgi.input'].read(1 if method=='GET' else limit+1)
             except (OSError,ValueError):
                 return _error(400)(env,start)
-            if len(raw)>8192:
+            if len(raw)>limit:
                 return _error(413)(env,start)
             env['wsgi.input']=io.BytesIO(raw)
             env['CONTENT_LENGTH']=str(len(raw))
             env.pop('wsgi.input_terminated',None)
         length = env.get('CONTENT_LENGTH') or '0'
-        if not re.fullmatch(r'[0-9]{1,4}',length) or int(length)>8192:
+        if not re.fullmatch(r'[0-9]{1,7}',length) or int(length)>limit:
             return _error(413)(env,start)
         if method=='GET':
             if int(length):
@@ -219,6 +273,8 @@ def wrap(app):
         elif not int(length) or not re.fullmatch(r'application/json(?:;\s*charset=utf-8)?',
                                                  env.get('CONTENT_TYPE',''), re.I):
             return _error(415)(env,start)
+        if console:
+            return _console(env,start,app,origin,method,path,query)
         for key in list(env):
             if key.startswith('HTTP_') and key not in ('HTTP_HOST','HTTP_AUTHORIZATION'):
                 del env[key]

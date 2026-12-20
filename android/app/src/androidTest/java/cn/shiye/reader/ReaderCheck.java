@@ -67,7 +67,7 @@ public final class ReaderCheck extends Instrumentation {
             pageHint();
         }
         @Override void async(Job job,Done done,Failed fail){
-            if("connections".equals(page)||"pair".equals(page)||"sources".equals(page)&&getIntent().getBooleanExtra("manage",false)){
+            if("personal".equals(page)||"agent".equals(page)||"connections".equals(page)||"pair".equals(page)||"sources".equals(page)&&getIntent().getBooleanExtra("manage",false)){
                 super.async(job,done,fail);return;
             }
             if(!"detail".equals(page))throw new AssertionError("unexpected request");
@@ -445,6 +445,16 @@ public final class ReaderCheck extends Instrumentation {
                     throw new AssertionError("unexpected route");
                 if(inspectPublic&&!probeUser.equals(reopened.inspectRoute(connected,true).getString("account")))
                     throw new AssertionError("public session");
+                if(inspectPublic&&probeUser.matches("qa[0-9a-f]{16}")){
+                    long started=android.os.SystemClock.elapsedRealtime();
+                    JSONObject row=reopened.get("items?filter=following").getJSONArray("items").getJSONObject(0);
+                    long lap=android.os.SystemClock.elapsedRealtime();
+                    JSONObject article=reopened.get("items/"+row.getString("id"));
+                    long end=android.os.SystemClock.elapsedRealtime();
+                    JSONObject diary=reopened.get("reports/"+article.getJSONArray("reports").getJSONObject(0).getString("id"));
+                    if(!"QA markdown".equals(diary.optString("markdown")))throw new AssertionError("report roundtrip");
+                    probeResult+=" coldMs="+(lap-started)+" warmMs="+(end-lap);
+                }
                 probeResult+=" line="+connected;
                 return;
             }
@@ -552,7 +562,11 @@ public final class ReaderCheck extends Instrumentation {
             String prefs=h.prefs.getAll().toString();
             if(prefs.contains(sample)||!invite.isEmpty()&&prefs.contains(invite))
                 throw new AssertionError("registration secret stored");
-            if(manage)checkManagement(feed,h);
+            if(manage){
+                checkManagement(feed,h);
+                PersonalCheck.check(this,feed,h,sample);
+                probeResult+="; personal data and grant";
+            }
         }finally{runOnMainSync(()->{feed.hub=original;feed.finish();});waitForIdleSync();}
     }
     // 仅在本次新注册的空账号测试，不访问外部订阅。
@@ -564,7 +578,7 @@ public final class ReaderCheck extends Instrumentation {
         Hub.IO.submit(()->{}).get(40,java.util.concurrent.TimeUnit.SECONDS);
         JSONObject info=h.inspectRoute(line,true);
         String usage=ConnectionPage.describeQuota(info.optJSONObject("quota"));
-        if(!usage.contains("启用订阅  0 / 50")||!usage.contains("近一小时抓取")||!usage.contains("注销"))
+        if(!usage.contains("0 个订阅")||!usage.contains("0 篇文章"))
             throw new AssertionError("registration quota");
         JSONObject catalog=h.get("sources");
         if(Hub.remoteResult(catalog)!=remote||remote&&!catalog.optBoolean("manage")||
@@ -593,13 +607,21 @@ public final class ReaderCheck extends Instrumentation {
         }
         probeResult+="; empty subscriptions, personal group create and delete";
     }
+    private int readCalls,firstCalls;
     private JSONObject encryptedRead(String credential,String path,JSONObject body,PublicLogin.Transport transport) throws Exception {
         String method=body==null?"GET":"PATCH";
         if(!RoutePolicy.accountRoute(path,method))throw new AssertionError("unrecognized account read");
         JSONObject request=new JSONObject().put("method",method).put("path","account/"+path)
                 .put("credential",credential).put("body",body==null?new JSONObject():body);
         RoutePolicy.Attempt attempt=new RoutePolicy.Attempt(RoutePolicy.DIRECT);
-        JSONObject response=PublicLogin.remote("https://read.example.org:19093",request,routeCert,transport,attempt);
+        int[] trips={0};
+        JSONObject response=body==null?PublicLogin.read("https://read.example.org:19093",request,routeCert,
+                packet->{trips[0]++;return transport.send(packet);},attempt,22L,"fixture"):
+                PublicLogin.remote("https://read.example.org:19093",request,routeCert,transport,attempt);
+        if(body==null){
+            if(readCalls++==0)firstCalls=trips[0];
+            else if(trips[0]!=1)throw new AssertionError("expected one warm exchange");
+        }
         if(!attempt.sent)throw new AssertionError("missing authenticated exchange");
         return response;
     }
@@ -642,6 +664,13 @@ public final class ReaderCheck extends Instrumentation {
         String rss=encryptedRead(credential,"items?filter=all&q=Sample",null,transport)
                 .getJSONArray("items").getJSONObject(0).getString("id");
         JSONObject large=encryptedRead(credential,"items/"+rss,null,transport);
+        if(!Pictures.has(large)||!Pictures.coverPath(large).endsWith("/9999")||large.has("image"))
+            throw new AssertionError("cover identity");
+        if(Pictures.has(new JSONObject().put("cover",false).put("image","https://example.org/p.jpg")))
+            throw new AssertionError("suppressed cover");
+        if(!"标题 \"引号\"".equals(Main.titleOf(new JSONObject().put("title","标题 &quot;引号&quot;"))))
+            throw new AssertionError("title entities");
+        probeResult+="; cold="+firstCalls+", warm=1 x"+(readCalls-1);
         if(large.getString("body").length()<130000||!large.has("layout"))throw new AssertionError("large article");
         return id;
     }
@@ -916,7 +945,13 @@ public final class ReaderCheck extends Instrumentation {
             runOnMainSync(()->{
                 feed.hub=h;
                 View entry=find(feed.screen,"连接");
-                if(entry==null||!entry.performClick())throw new AssertionError("connection entry");
+                if(entry==null)throw new AssertionError("connection entry");
+                ViewGroup bar=(ViewGroup)entry.getParent();
+                if(bar.getChildAt(bar.getChildCount()-1)!=entry)throw new AssertionError("connection order");
+                for(int i=0;i<bar.getChildCount();i++){
+                    if("刷新".equals(bar.getChildAt(i).getContentDescription()))throw new AssertionError("duplicate refresh");
+                }
+                if(!entry.performClick())throw new AssertionError("connection entry");
                 if(find(feed.screen,"外出阅读")!=null||find(feed.screen,"同步线路")!=null)
                     throw new AssertionError("obsolete access panel");
             });
@@ -942,7 +977,7 @@ public final class ReaderCheck extends Instrumentation {
             });
             waitForIdleSync();
             runOnMainSync(()->{
-                find(feed.screen,"更换服务器或重新配对").performClick();
+                find(feed.screen,"更换服务器").performClick();
                 if(!"pair".equals(feed.page))throw new AssertionError("pair entry");
                 feed.onBackPressed();
                 if(!"connections".equals(feed.page)||!old.equals(h.generation()))throw new AssertionError("cancel");
@@ -975,6 +1010,7 @@ public final class ReaderCheck extends Instrumentation {
                 feed.onBackPressed();
                 if(field(feed.screen,"密码").length()!=0||field(feed.screen,"邀请码")!=null)
                     throw new AssertionError("back from registration");
+                find(feed.screen,"高级设置").performClick();
                 find(feed.screen,"使用配对码").performClick();
                 if(field(feed.screen,"8 位配对码")==null)throw new AssertionError("code login");
                 View help=find(feed.screen,"帮助与关于");
@@ -1069,7 +1105,7 @@ public final class ReaderCheck extends Instrumentation {
             String[] expected=new String[1];
             runOnMainSync(()->{
                 android.widget.ListView list=ref[0];
-                expected[0]="sample"+(list.getFirstVisiblePosition()+2);
+                expected[0]=data.optJSONArray("items").optJSONObject(list.getFirstVisiblePosition()+1).optString("id");
                 list.performItemClick(list.getChildAt(1),list.getFirstVisiblePosition()+1,0);
             });
             for(int i=0;i<40&&feed.briefId==null;i++)SystemClock.sleep(50);
@@ -1100,14 +1136,14 @@ public final class ReaderCheck extends Instrumentation {
             runOnMainSync(()->{
                 View root=feed.sessionDialog.getWindow().getDecorView();
                 ViewGroup form=(ViewGroup)find(root,"全部").getParent().getParent();
-                ((android.widget.EditText)form.getChildAt(1)).setText("【样例的个人空间-哔哩哔哩】 https://bili2233.cn/Example");
+                ((android.widget.EditText)form.findViewWithTag("sourceAddress")).setText("【样例的个人空间-哔哩哔哩】 https://bili2233.cn/Example");
             });
             SystemClock.sleep(850);waitForIdleSync();
             runOnMainSync(()->{
                 View root=feed.sessionDialog.getWindow().getDecorView();
                 android.widget.RadioButton both=(android.widget.RadioButton)find(root,"全部");
                 ViewGroup form=(ViewGroup)both.getParent().getParent();
-                android.widget.EditText input=(android.widget.EditText)form.getChildAt(1);
+                android.widget.EditText input=(android.widget.EditText)form.findViewWithTag("sourceAddress");
                 if(!both.isShown()||find(root,"B 站 · 45678")==null)throw new AssertionError("Bili preview");
                 both.performClick();
                 if(!both.isChecked())throw new AssertionError("scope");

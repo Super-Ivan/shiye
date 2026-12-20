@@ -89,6 +89,10 @@ final class RoutePolicy {
         return accountRead&&accountRoute(path,method);
     }
     static boolean personal(String path,String method){
+        if(path.startsWith("self/")){
+            if(method.equals("GET"))return path.equals("self/profile")||path.equals("self/grants");
+            return method.equals("POST")&&path.matches("self/(profile/(export|close)|grants(/[a-f0-9]{32})?)");
+        }
         if(path.startsWith("account/"))return accountRoute(path.substring(8),method);
         return ("session".equals(path)&&"DELETE".equals(method))
                 ||("sources".equals(path)&&("GET".equals(method)||"POST".equals(method)))

@@ -20,7 +20,7 @@ final class LoginPage {
     private final int version;
     private EditText address,username,code,confirm,invite;
     private CheckBox remember;
-    private TextView connect,choices;
+    private TextView connect,choices,changeServer,advanced;
     private boolean busy;
 
     LoginPage(Main main,Mode mode){
@@ -45,18 +45,18 @@ final class LoginPage {
         choices.setBackground(m.round(Main.MINT,14));
         choices.setVisibility(mode!=Mode.REGISTER&&hub.saved.any()?View.VISIBLE:View.GONE);panel.addView(choices);
         m.gap(panel,10);
-        if(mode==Mode.PAIR)panel.addView(m.text("在内网管理页选择「配对手机」，输入 10 分钟内有效的一次性码。",14,Main.MUTED,false));
+        if(mode==Mode.PAIR)panel.addView(m.text("仅供旧设备在内网配对。在 Hub 网页选择「配对手机」，输入 10 分钟内有效的一次性码。",14,Main.MUTED,false));
         if(mode==Mode.REGISTER)panel.addView(m.text("创建个人阅读账号，注册成功后自动登录。",14,Main.MUTED,false));
         LinearLayout label=m.box(true);
         m.fill(label,m.text("服务器地址",14,Main.MUTED,true));
-        if(mode!=Mode.PAIR&&!BuildConfig.SHIYE_DIRECT.isEmpty())
-            label.addView(m.action("预设线路",this::presets));
+        changeServer=m.action("更换",this::changeServer);
+        changeServer.setContentDescription("更换服务器");
+        label.addView(changeServer);
         panel.addView(label);
         address=m.serverAddress=m.edit("域名或 IP，可带端口");
         address.setSaveEnabled(false);
         address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
         panel.addView(address);
-        if(replacing&&mode!=Mode.PAIR&&hub.routesEnabled())panel.addView(m.action("选择已验证的线路",this::endpoints));
         username=m.edit("账号");code=secretField(mode==Mode.PAIR?"8 位配对码":"密码");
         if(mode!=Mode.PAIR){
             username.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -74,7 +74,7 @@ final class LoginPage {
             invite=secretField("邀请码");panel.addView(invite);
             panel.addView(m.text("私有站点需邀请码，请向管理员索取。开放站点可留空。",13,Main.MUTED,false));
         }
-        remember=m.loginRemember=new CheckBox(m);remember.setText("记住此账号，切换时免输密码");
+        remember=m.loginRemember=new CheckBox(m);remember.setText("记住此账号");
         remember.setTextColor(Main.INK);remember.setChecked(true);panel.addView(remember);
         m.pairMessage=m.text("",14,Main.RED,false);panel.addView(m.pairMessage);m.gap(panel,8);
         connect=m.primary(title(),this::submit);panel.addView(connect);
@@ -82,31 +82,45 @@ final class LoginPage {
             m.gap(panel,10);
             TextView register=m.action("注册账号",()->changeTo(Mode.REGISTER));
             register.setBackground(m.round(Main.MINT,14));panel.addView(register);
-            panel.addView(m.action("使用配对码",()->changeTo(Mode.PAIR)));
         }else panel.addView(m.action("使用账号密码登录",()->changeTo(Mode.LOGIN)));
         m.profileAction=m.action("导入服务器配置",this::importProfile);
         String initial=hub.server();
         if(!replacing&&initial.equals("https://127.0.0.1:18443"))initial="";
+        if(initial.equals(Hub.DEFAULT)&&!BuildConfig.SHIYE_DIRECT.isEmpty()&&initial.endsWith(":18443"))
+            initial=android.net.Uri.parse(initial).getHost();
         m.setProfile(initial,replacing?hub.prefs.getString("certificate",""):"");
-        if(mode!=Mode.PAIR){
-            m.editDomain=m.action("使用此证书连接公网域名",()->{
-                if(!current())return;
-                address.setEnabled(true);address.setText("");address.requestFocus();clearSecrets();
-                m.editDomain.setVisibility(View.GONE);
-            });
-            m.editDomain.setVisibility(m.importedCertificate.isEmpty()?View.GONE:View.VISIBLE);
-            panel.addView(m.editDomain);
-        }
-        panel.addView(m.action("帮助与关于",()->ReaderHelp.show(m)));
+        m.gap(panel,10);
+        LinearLayout footer=m.box(true);panel.addView(footer);
         LinearLayout extra=m.box(false);extra.setVisibility(View.GONE);
-        panel.addView(m.action("更多选项",()->extra.setVisibility(extra.getVisibility()==View.GONE?View.VISIBLE:View.GONE)));
-        panel.addView(extra);
+        advanced=m.action("高级设置  ▾",()->{
+            boolean open=extra.getVisibility()!=View.VISIBLE;
+            extra.setVisibility(open?View.VISIBLE:View.GONE);
+            advanced.setText(open?"高级设置  ▴":"高级设置  ▾");
+            if(open)scroll.post(()->{if(active()&&extra.isShown())scroll.smoothScrollTo(0,extra.getBottom());});
+        });
+        m.fill(footer,advanced);m.fill(footer,m.action("帮助与关于",()->ReaderHelp.show(m,this::clearSecrets)));
+        extra.setBackground(m.round(0xffffffff,16));m.pad(extra,12,6);panel.addView(extra);
+        if(mode!=Mode.PAIR){
+            if(replacing&&hub.routesEnabled())extra.addView(m.action("选择已验证的地址",this::endpoints));
+            else if(!BuildConfig.SHIYE_DIRECT.isEmpty())extra.addView(m.action("预设线路",this::presets));
+        }
         extra.addView(m.profileAction);
-        if(!m.importedCertificate.isEmpty())extra.setVisibility(View.VISIBLE);
-        ConnectionPage.webLink(m,extra);
-        if(XPage.config(m).getInt("xMode",0)!=3)extra.addView(m.action("直接浏览 X 推荐",()->XPage.open(m)));
-        extra.addView(m.action("X 打开方式",()->XPage.settings(m)));
-        extra.addView(m.text("只加密保存设备授权，不保存密码或邀请码。共享设备请取消记住并在使用后退出。",13,Main.MUTED,false));
+        if(mode==Mode.LOGIN)extra.addView(m.action("使用配对码（旧版）",()->changeTo(Mode.PAIR)));
+    }
+    void profileChanged(){
+        changeServer.setVisibility(m.importedCertificate.isEmpty()?View.GONE:View.VISIBLE);
+    }
+    private void changeServer(){
+        if(!current())return;
+        if(mode==Mode.PAIR){m.setProfile("","");address.requestFocus();return;}
+        // 已导入的服务器可以手填其公网地址。切换到不同站点时不用旧站点的信任配置。
+        m.sessionDialog=new AlertDialog.Builder(m).setTitle("更换服务器")
+            .setItems(new String[]{"填写其他服务器地址","填写当前服务器的另一个地址"},(d,i)->{
+                if(!current())return;
+                if(i==0)m.setProfile("","");
+                else{address.setEnabled(true);address.setText("");clearSecrets();m.pairMessage.setText("");}
+                address.requestFocus();
+            }).setNegativeButton("取消",null).show();
     }
     private EditText secretField(String hint){
         EditText field=m.edit(hint);
@@ -135,7 +149,6 @@ final class LoginPage {
     }
     private void importProfile(){
         if(!current())return;
-        if(!m.importedCertificate.isEmpty()){m.setProfile("","");return;}
         try{
             m.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                     .setType("*/*"),Main.OPEN_PROFILE);

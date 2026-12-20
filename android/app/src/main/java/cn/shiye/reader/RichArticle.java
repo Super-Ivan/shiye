@@ -44,7 +44,7 @@ final class RichArticle extends LinearLayout {
         boolean images=m.hub.prefs.getBoolean("images",true);
         boolean inline=false;
         if(rich)for(int i=0;i<parts.length();i++)if(parts.optJSONObject(i)!=null&&parts.optJSONObject(i).has("image"))inline=true;
-        if(!archive&&m instanceof Main reader&&!inline&&images&&!item.optString("image").isEmpty()&&(!hasLayout()||rich)){
+        if(!archive&&m instanceof Main reader&&!inline&&images&&Pictures.has(item)&&(!hasLayout()||rich)){
             m.add(this,reader.picture(item,1000),-1,m.dp(188),0);m.gap(this,16);
         }
         if(!rich){
@@ -58,7 +58,8 @@ final class RichArticle extends LinearLayout {
             if(part.has("image")){
                 if(!images)continue;
                 paragraph(out);
-                String path=archive?part.optString("src"):"items/"+item.optString("id")+"/images/"+item.optInt("revision")+"/"+part.optInt("image");
+                String path=archive?part.optString("src"):part.optBoolean("cover")?Pictures.coverPath(item):
+                        "items/"+item.optString("id")+"/images/"+item.optInt("revision")+"/"+part.optInt("image");
                 addView(new ArticlePicture(m,path,++count,part.optString("alt"),archive),new LayoutParams(-1,-2));
                 continue;
             }

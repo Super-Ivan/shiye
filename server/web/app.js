@@ -1,6 +1,34 @@
 "use strict";
 const $=s=>document.querySelector(s), modal=$("dialog");
+const consoleRoot="/api/v1/console/";
+const publicAdmin=location.pathname===consoleRoot;
 const lanHttp=location.protocol==="http:";
+const identityLabel=publicAdmin?"系统管理":"信息中心";
+if(publicAdmin){
+  document.title="拾页 · 系统管理";
+  $("#identity").textContent=identityLabel;
+  $("#login h1").textContent="登录系统管理";
+  $("#login p").textContent="此入口仅供管理员使用。阅读和订阅请使用拾页 App。";
+  $("#username").defaultValue="admin";
+  $("#username").readOnly=true;
+  $("#remember").defaultChecked=false;
+  $("#login details").hidden=true;
+  $("#adminIntro").textContent="管理阅读账号、邀请和系统安全。";
+  $("#connection").hidden=true;
+}
+// 外网管理与手机请求在同域使用不同路径，管理请求禁止跨域、重定向及其他业务路径。
+function hubRequest(path,options){
+  const headers=new Headers(options.headers);
+  if(publicAdmin){
+    const allowed=options.method==="POST"?
+      /^\/admin\/(?:remember(?:\/(?:login|logout|password|revoke))?|accounts(?:\/[a-z][a-z0-9_]{2,23})?|invitations(?:\/[a-f0-9]{12})?)$/:
+      /^\/admin\/(?:accounts|releases(?:\/[A-Za-z0-9][A-Za-z0-9_.-]{0,127})?)$/;
+    if(lanHttp||!allowed.test(path)||path.includes(".."))throw Error("此操作不在管理范围内。");
+    headers.set("X-Shiye-Console","1");
+    path=consoleRoot+path.slice(1);
+  }
+  return fetch(path,{...options,headers,mode:"same-origin",credentials:"same-origin",redirect:"error",cache:"no-store"});
+}
 let appOrigin=location.origin;
 // HTTP Cookie 与同一 IP 的其他端口共享，另用本源随机值绑定浏览器。
 function browserHeaders(create=false){
@@ -20,7 +48,7 @@ if(lanHttp)$("#remember").closest("label").nextElementSibling.textContent=
   "仅在可信内网的个人设备使用。此浏览器可记住 90 天，取消勾选仅登录本页 30 分钟。";
 let token="", cursor="", version=0, sources=[], timeout;
 let account="",owner=false,adminOnly=false,privateReader=false,accountsEnabled=false,epoch=0,restoring,deadline=0;
-const sessionEvents=window.BroadcastChannel?new BroadcastChannel("shiye-session"):null;
+const sessionEvents=window.BroadcastChannel?new BroadcastChannel(publicAdmin?"shiye-console":"shiye-session"):null;
 if(sessionEvents)sessionEvents.onmessage=()=>{
   reset();
   $("#error").textContent="其他标签页已更改登录状态，请重新登录。";
@@ -35,7 +63,7 @@ const historyCursors=new Map();
 function reset(){
   epoch++;restoring=null;
   account="";owner=adminOnly=privateReader=accountsEnabled=false;appOrigin=location.origin;document.body.hidden=false;
-  $("#login").reset();$("#identity").textContent="信息中心";
+  $("#login").reset();$("#identity").textContent=identityLabel;
   window.ShiyeUsers.reset();deadline=0;
   window.ShiyeGrants.reset();
   clearProfile();$("#profile").open=false;$("#profile").hidden=$("#profileHint").hidden=true;
@@ -65,6 +93,9 @@ function rememberSession(data,expected){
   const name=legacy?"admin":data.account,isOwner=legacy||data.owner===true;
   const manager=isOwner&&data.split_admin===true;
   const personal=data.split_admin===true?!isOwner&&data.primary===true:isOwner;
+  if(publicAdmin&&(legacy||name!=="admin"||!manager)){
+    reset();throw Error("请使用系统管理员账号。");
+  }
   if(!data.session||!name||(expected&&name!==expected)||
      (account&&(owner!==isOwner||adminOnly!==manager||privateReader!==personal))){
     reset();throw Error("账号已更换，请重新登录。");
@@ -72,7 +103,7 @@ function rememberSession(data,expected){
   account=name;owner=isOwner;adminOnly=manager;privateReader=personal;
   $("#identity").textContent=account+(owner?" · 管理员":"");
   accountsEnabled=data.accounts_enabled===true;
-  $("#exit").textContent=accountsEnabled?"退出 / 切换":"退出";
+  $("#exit").textContent=accountsEnabled&&!publicAdmin?"退出 / 切换":"退出";
   $("#profile").hidden=owner;
   $("#grants").hidden=owner||data.split_admin!==true;
   $("#accounts").hidden=!owner||!accountsEnabled;
@@ -101,7 +132,7 @@ async function restore(){
   if(restoring)return restoring;
   const active=token,start=epoch;
   restoring=(async()=>{
-    const response=await fetch("/admin/remember",{method:"POST",headers:browserHeaders(),body:"{}",redirect:"error"});
+    const response=await hubRequest("/admin/remember",{method:"POST",headers:browserHeaders(),body:"{}",redirect:"error"});
     if(!response.ok)throw Error("无法验证登录状态");
     const data=await response.json();
     if(start!==epoch||active!==token)return false;
@@ -123,7 +154,7 @@ async function api(path,data,retry=true){
     if(start!==epoch||active!==token)throw Error("会话已更换");
   }
   if(token)headers.Authorization="Admin "+token;
-  const r=await fetch(path,{method:data?"POST":"GET",headers,body:JSON.stringify(data),redirect:"error"});
+  const r=await hubRequest(path,{method:data?"POST":"GET",headers,body:JSON.stringify(data),redirect:"error"});
   checkSession();
   if(r.status===401){
     if(!active)throw Error("账号或密码不正确");
@@ -211,13 +242,14 @@ modal.onclose=clearDialog;
 $("#close").onclick=()=>modal.close();
 async function enterDesk(){
   $("#login").hidden=true;$("#desk").hidden=$("#exit").hidden=false;
-  showProfileLink();
+  if(!publicAdmin)showProfileLink();
   if(adminOnly)$("#accounts").open=accountsEnabled;
   else await reloadSources();
 }
 $("#login").onsubmit=run(async()=>{
   const username=$("#username").value.trim();
   if(!username)throw Error("请填写账号。");
+  if(publicAdmin&&username!=="admin")throw Error("请使用系统管理员账号。");
   const password=$("#password").value;$("#password").value="";
   const login=$("#login button");login.disabled=true;
   try{
@@ -255,7 +287,7 @@ function clearProfile(){
   for(const button of $("#profileTools").querySelectorAll("button"))button.disabled=false;
 }
 function showProfileLink(){
-  const requested=location.hash==="#profile"&&!!token;
+  const requested=!publicAdmin&&location.hash==="#profile"&&!!token;
   $("#profileHint").hidden=!requested||!owner;
   if(!requested)return;
   const panel=owner?$("#profileHint"):$("#profile");
@@ -344,7 +376,7 @@ function editPassword(username,initial,recover=false){
   $("#saveMember").textContent=recover?"确认恢复":initial?"设置阅读密码":"确认重置";
   $("#cancelReset").hidden=false;
   $("#accountHint").textContent=recover?"请先核实用户身份，再为此账号设置新密码。旧设备需要重新登录。":initial?
-    "首次使用，请在可信内网为主阅读账号设置独立密码。原订阅、阅读记录和手机配对都会保留。":
+    "首次使用，请为主阅读账号设置独立密码。原订阅、阅读记录和手机配对都会保留。":
     "重置会退出此账号的所有浏览器，并撤销其手机配对和个人投递授权。";
 }
 $("#cancelReset").onclick=()=>{clearMemberForm();$("#memberMessage").textContent=""};
@@ -448,7 +480,8 @@ $("#memberForm").onsubmit=memberTask(async()=>{
   $("#memberPassword").value="";
   if(initial){
     await api("/admin/accounts/"+encodeURIComponent(username),{password,initial:true});
-    return "已设置 "+username+" 的阅读密码。原配对已保留，点「退出 / 切换」后用 "+username+" 登录。";
+    return "已设置 "+username+" 的阅读密码。原配对已保留。"+
+      (publicAdmin?"请在 App 登录。":"点「退出 / 切换」后用 "+username+" 登录。");
   }
   if(updating)await api("/admin/accounts/"+encodeURIComponent(username),{password});
   else await api("/admin/accounts",{username,password});
@@ -614,7 +647,7 @@ $("#downloads").ontoggle=run(async()=>{
       if(epoch!==start)return;
       button.disabled=true;button.textContent="正在下载…";
       try{
-        const r=await fetch("/admin/releases/"+encodeURIComponent(file.name),{
+        const r=await hubRequest("/admin/releases/"+encodeURIComponent(file.name),{
           headers:{Authorization:"Admin "+token},redirect:"error"});
         if(epoch!==start)return;
         if(r.status===401){reset();throw Error("登录已过期，请重新登录")}
@@ -876,7 +909,7 @@ async function uploadNotes(apply){
   $("#previewNotes").disabled=true;
   msg.textContent=apply?"正在导入…":"正在核对版本和正文…";
   try{
-    const res=await fetch("/admin/notes/"+(apply?"apply":"preview"),{
+    const res=await hubRequest("/admin/notes/"+(apply?"apply":"preview"),{
       method:"POST",headers,body:file,redirect:"error"});
     const result=await res.json();
     if(current!==noteVersion)return;

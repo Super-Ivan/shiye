@@ -45,15 +45,29 @@ public final class XPage extends ReaderActivity {
     private WebChromeClient.CustomViewCallback callback;
 
     static SharedPreferences config(Context c){return c.getSharedPreferences("platforms",MODE_PRIVATE);}
+    static void bindNavigation(Main m){
+        // 即使 X 使用外部浏览器或客户端，也可从对应栏目管理，无需回登录页。
+        View last=m.screen.getChildAt(m.screen.getChildCount()-1);
+        if(!(last instanceof LinearLayout tabs)||tabs.getChildCount()!=4)return;
+        View x=tabs.getChildAt(3);
+        x.setOnLongClickListener(v->{settings(m);return true;});
+        x.setTooltipText("长按设置 X 打开方式");
+    }
     static void settings(Activity a){
-        SharedPreferences p=config(a);
+        boolean embedded=a instanceof XPage;
         String[] choices={MODES[0]+(Build.VERSION.SDK_INT<28?"（需 Android 9）":""),MODES[1],MODES[2],"隐藏 X 入口"};
+        int current=embedded?0:config(a).getInt("xMode",Build.VERSION.SDK_INT<28?1:0);
         new AlertDialog.Builder(a).setTitle("X 打开方式")
-            .setSingleChoiceItems(choices,p.getInt("xMode",Build.VERSION.SDK_INT<28?1:0),(dialog,index)->{
+            .setSingleChoiceItems(choices,current,(dialog,index)->{
                 if(index==0&&Build.VERSION.SDK_INT<28){message(a,"这台手机请使用兼容模式");return;}
-                p.edit().putInt("xMode",index).apply();
                 dialog.dismiss();
-                if(a instanceof Main m){
+                if(embedded){
+                    ResultReceiver receiver=a.getIntent().getParcelableExtra("remember");
+                    if(receiver==null){message(a,"请长按拾页底部的 X 推荐设置");return;}
+                    receiver.send(index,null);
+                    if(index!=0)a.finish();
+                }else if(a instanceof Main m){
+                    config(a).edit().putInt("xMode",index).apply();
                     if(m.hub.paired())m.home();else m.pair();
                 }
             }).setNegativeButton("取消",null).show();
@@ -63,10 +77,14 @@ public final class XPage extends ReaderActivity {
         if(mode==2&&official(a,HOME))return;
         if(mode!=0||Build.VERSION.SDK_INT<28){compatible(a,HOME);return;}
         SharedPreferences prefs=config(a);
+        java.lang.ref.WeakReference<Activity> owner=new java.lang.ref.WeakReference<>(a);
         // 仅由主进程保存偏好，不跨进程共享或复制 Cookie。
         ResultReceiver remember=new ResultReceiver(new Handler(Looper.getMainLooper())){
             @Override protected void onReceiveResult(int code,Bundle data){
-                if(code==1)prefs.edit().putInt("xMode",1).apply();
+                if(code<0||code>3)return;
+                prefs.edit().putInt("xMode",code).apply();
+                if(code==3&&owner.get() instanceof Main m&&!m.isFinishing()&&!m.isDestroyed()&&m.hub.paired())
+                    m.home();
             }
         };
         a.startActivity(new Intent(a,XPage.class).putExtra("remember",remember)
@@ -124,7 +142,7 @@ public final class XPage extends ReaderActivity {
         remember.setText("以后点 X 推荐直接用浏览器");
         remember.setChecked(true);
         panel.addView(remember);
-        panel.addView(text("可在阅读设置或配对页切回内嵌模式。",13,MUTED,false));
+        panel.addView(text("长按拾页底部的「X 推荐」可切回内嵌模式。",13,MUTED,false));
         signIn=new AlertDialog.Builder(this).setTitle("在浏览器中登录 X").setView(panel)
             .setNegativeButton("取消",null).setPositiveButton("打开 X 首页",(d,n)->{
                 // 不转发 WebView 发起的第三方授权地址或任何参数。由同一浏览器从首页开始完整流程。
@@ -141,7 +159,7 @@ public final class XPage extends ReaderActivity {
         return u.buildUpon().clearQuery().fragment(null).build().toString();
     }
     void more(){
-        String[] actions={"复制当前链接","分享链接","使用 Google / Apple 登录","在 X 客户端打开","清除内嵌 X 登录状态","回到 X 首页","网页后退"};
+        String[] actions={"复制当前链接","分享链接","使用 Google / Apple 登录","在 X 客户端打开","清除内嵌 X 登录状态","回到 X 首页","网页后退","X 打开方式"};
         new AlertDialog.Builder(this).setTitle(Uri.parse(current()).getHost()).setItems(actions,(d,n)->{
             switch(n){
                 case 0 -> {getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("X",current()));message(this,"已复制链接");}
@@ -151,13 +169,14 @@ public final class XPage extends ReaderActivity {
                 case 4 -> clearLogin();
                 case 5 -> goHome();
                 case 6 -> onBackPressed();
+                case 7 -> settings(this);
             }
         }).show();
     }
     void clearLogin(){
         if(!initialized){message(this,"独立网页环境尚未启动");return;}
         new AlertDialog.Builder(this).setTitle("清除内嵌 X 的登录状态？")
-            .setMessage("将关闭此页面并清除独立网页的 Cookie 和网站存储。系统浏览器、X 客户端及拾页配对不受影响。")
+            .setMessage("将关闭此页面并清除独立网页的 Cookie 和网站存储。系统浏览器、X 客户端及拾页账号不受影响。")
             .setNegativeButton("取消",null).setPositiveButton("清除",(d,n)->{
                 if(web!=null){web.stopLoading();web.clearCache(true);web.clearHistory();dispose();}
                 WebStorage.getInstance().deleteAllData();

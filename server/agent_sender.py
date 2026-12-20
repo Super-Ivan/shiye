@@ -96,7 +96,7 @@ def private_json(path):
     return wire.loads(path.read_bytes())
 
 
-def personal_transport(profile,config):
+def personal_transport(profile,config,*,remote=False):
     # 用独立核验过的连接配置限制目标，授权文件不能自行指定新主机、证书或队列。
     wire.require(set(profile)=={'kind','agent','task','grant','endpoint','key'}
                  and profile['kind']=='shiye-personal-v1' and config['format']=='shiye-1')
@@ -105,16 +105,26 @@ def personal_transport(profile,config):
                  and re.fullmatch('[0-9a-f]{32}',profile['grant']) and wire.KEY.fullmatch(profile['key']))
     origin=config['origin']
     target=urlsplit(origin)
-    address=ipaddress.IPv4Address(target.hostname)
     port=target.port or 443
-    wire.require(origin=='https://'+str(address)+(':'+str(port) if target.port else '')
-                 and profile['endpoint']==origin+wire.PATH and any(address in ipaddress.ip_network(network)
-                 for network in ('127.0.0.1/32','10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')))
+    wire.require(profile['endpoint']==origin+wire.PATH)
+    try:
+        address=ipaddress.IPv4Address(target.hostname)
+    except ValueError:
+        wire.require(remote)
+        import agent_remote
+        agent_remote.origin(origin)
+    else:
+        wire.require(origin=='https://'+str(address)+(':'+str(port) if target.port else '')
+                     and any(address in ipaddress.ip_network(network)
+                     for network in ('127.0.0.1/32','10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')))
     der=base64.b64decode(config['certificate'],validate=True)
     wire.require(hmac.compare_digest(hashlib.sha256(der).hexdigest(),config['sha256']))
-    context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context=ssl.create_default_context() if remote else ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.minimum_version=ssl.TLSVersion.TLSv1_2
     context.load_verify_locations(cadata=der)
+    if remote:
+        import agent_remote
+        return agent_remote.transport(profile,config,context,der,target.hostname)
 
     def send(raw,headers):
         packet=wire.loads(raw)
@@ -291,8 +301,10 @@ if __name__=='__main__':
     channel.add_argument('--lan-profile',type=Path)
     channel.add_argument('--personal-profile',type=Path)
     p.add_argument('--hub-config',type=Path)
+    p.add_argument('--remote',action='store_true',help='仅使用个人配置中的公网加密投递线路')
     args=p.parse_args()
     try:
+        wire.require(not args.remote or args.personal_profile)
         if args.status or args.retry is not None:
             wire.require(args.queue.is_file())
             db=queue(args.queue)
@@ -305,7 +317,7 @@ if __name__=='__main__':
             wire.require(args.hub_config and not args.identity)
             profile=private_json(args.personal_profile)
             config=lan_profile(args.hub_config)
-            transport=personal_transport(profile,config)
+            transport=personal_transport(profile,config,remote=args.remote)
             identity=dict(agent_id=profile['agent'],key=profile['key'])
             access=dict(tasks=[profile['task']])
         else:

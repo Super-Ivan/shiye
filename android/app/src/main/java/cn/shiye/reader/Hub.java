@@ -34,6 +34,9 @@ final class Hub {
     static String enteredOrigin(String input) throws Problem {
         String raw=input.trim();
         URI preset=URI.create(DEFAULT);
+        // 内网网页地址是填写服务器的快捷方式，认证仍使用同站点的受信连接。
+        if(raw.matches("(?i)http://"+java.util.regex.Pattern.quote(preset.getHost())+"(?::18445)?/?"))
+            return DEFAULT;
         if(preset.getPort()==18443 && raw.matches("(?i)(?:https?://)?"+
                 java.util.regex.Pattern.quote(preset.getHost())+":18445/?"))return DEFAULT;
         if(raw.matches("(?i)(?:https?://)?[0-9.]+:18444/?"))
@@ -160,6 +163,7 @@ final class Hub {
         return iv.isEmpty()?"":java.util.UUID.nameUUIDFromBytes(iv.getBytes(StandardCharsets.UTF_8)).toString();
     }
     private String binding(){return prefs.getString("routeIv","");}
+    boolean publicOnly(){return prefs.getBoolean("publicOnly",false);}
     boolean routesDisabled(){return prefs.getBoolean("lanOnly",false);}
     boolean routesEnabled(){return paired()&&!routesDisabled()&&!binding().isEmpty();}
     long network(){
@@ -167,8 +171,33 @@ final class Hub {
         android.net.Network net=cm==null?null:cm.getActiveNetwork();
         return net==null?0:net.getNetworkHandle();
     }
+    boolean publicNetwork(String target){
+        // 默认移动数据上无需等待家庭 IP 超时。VPN、Wi-Fi、以太网及未知网络照常探测。
+        String host=android.net.Uri.parse(target).getHost();
+        if(host==null||!host.matches("(10|192\\.168|172\\.(1[6-9]|2[0-9]|3[01]))\\.[0-9.]+"))return false;
+        android.net.ConnectivityManager cm=ctx.getSystemService(android.net.ConnectivityManager.class);
+        if(cm==null)return false;
+        android.net.Network net=cm.getActiveNetwork();
+        if(net==null)return false;
+        android.net.NetworkCapabilities caps=cm.getNetworkCapabilities(net);
+        if(caps==null||!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                ||!caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)
+                ||caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                ||caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+                ||caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN))return false;
+        android.net.LinkProperties lp=cm.getLinkProperties(net);
+        if(lp==null)return false;
+        try{
+            InetAddress lan=InetAddress.getByName(host);
+            for(android.net.RouteInfo route:lp.getRoutes())
+                if(!route.isDefaultRoute()&&route.matches(lan))return false;
+        }catch(Exception unavailable){return false;}
+        return true;
+    }
+
     int preference(){return routesDisabled()?RoutePolicy.LAN:prefs.getInt("preferredRoute",AUTO);}
     private int activeRoute(){
+        if(publicOnly())return RoutePolicy.DIRECT;
         if(!routesEnabled())return RoutePolicy.LAN;
         int chosen=preference();
         return chosen==AUTO?recent.first(binding(),network(),android.os.SystemClock.elapsedRealtime()):chosen;
@@ -176,7 +205,7 @@ final class Hub {
     boolean remoteActive(){return activeRoute()!=RoutePolicy.LAN;}
     String routeLabel(){
         return switch(activeRoute()){
-            case RoutePolicy.DIRECT -> "IPv6 直连";
+            case RoutePolicy.DIRECT -> publicOnly()?"公网":"IPv6 直连";
             case RoutePolicy.BACKUP -> "Cloudflare 备用";
             default -> "内网";
         };
@@ -215,7 +244,7 @@ final class Hub {
         final String session,target,imported;
         final long epoch;
         synchronized(Hub.class){
-            if(!paired()||routesDisabled())return;
+            if(!paired()||routesDisabled()||publicOnly())return;
             session=generation();target=server();imported=prefs.getString("certificate","");epoch=routeEpoch;
         }
         JSONObject config=request(target,imported,"mobile-config","GET",null,session);
@@ -327,6 +356,7 @@ final class Hub {
             saved.preserve(editor);
             editor.apply();
         }
+        PublicLogin.clearReads();
         Pictures.clear();
         ArticlePicture.clear(this);
         Shelf.redrawAfterPair(this);
@@ -427,7 +457,10 @@ final class Hub {
             Cipher rc=Cipher.getInstance("AES/GCM/NoPadding");
             rc.init(Cipher.ENCRYPT_MODE,key());
             rc.updateAAD(routeContext(target,iv));
-            pending.put("loginRoute",profile.optInt("loginRoute",RoutePolicy.LAN))
+            if(config.optBoolean("public_only")&&(!target.equals(checked.direct)||!checked.backup.isEmpty()||!checked.signed))
+                throw new IOException();
+            pending.put("publicOnly",config.optBoolean("public_only"))
+                    .put("loginRoute",profile.optInt("loginRoute",RoutePolicy.LAN))
                     .put("verifiedRoute",profile.getInt("verifiedRoute"))
                     .put("routeIv",Base64.encodeToString(rc.getIV(),Base64.NO_WRAP))
                     .put("routeData",Base64.encodeToString(rc.doFinal(config.toString()
@@ -452,7 +485,7 @@ final class Hub {
                     .putString("account",pending.getString("account")).putString("certificate",pending.getString("certificate"))
                     .putString("iv",pending.getString("iv")).putString("device",pending.getString("device"));
             if(!pending.getString("deviceId").isEmpty())editor.putString("deviceId",pending.getString("deviceId"));
-            if(pending.has("routeIv"))editor.putInt("loginRoute",pending.getInt("loginRoute"))
+            if(pending.has("routeIv"))editor.putBoolean("publicOnly",pending.optBoolean("publicOnly")).putInt("loginRoute",pending.getInt("loginRoute"))
                     .putString("routeIv",pending.getString("routeIv"))
                     .putString("routeData",pending.getString("routeData")).putBoolean("routeBackup",pending.getBoolean("routeBackup"))
                     .putInt("routeCount",pending.getInt("routeCount")).putBoolean("followAll",pending.getBoolean("followAll"))
@@ -463,6 +496,7 @@ final class Hub {
             routeEpoch++;
             editor.apply();
         }
+        PublicLogin.clearReads();
         Pictures.clear();
         ArticlePicture.clear(this);
         Shelf.redrawAfterPair(this);
@@ -484,7 +518,7 @@ final class Hub {
 
     // 仅识别协议约定的错误码。不把代理返回的正文、地址或授权信息显示给用户。
     static Problem specificProblem(int status,HttpsURLConnection connection){
-        if(status!=409&&status!=429)return null;
+        if(status<400||status>=500)return null;
         try(InputStream in=connection.getErrorStream()){
             if(in==null)return null;
             byte[] buffer=new byte[1024];
@@ -495,6 +529,14 @@ final class Hub {
     }
     static Problem specificProblem(int status,JSONObject result){
         String message=switch(result.optString("error")){
+            case "local_required" -> "此服务器仅在内网允许这项操作";
+            case "wrong_current" -> "密码不正确，请重新输入";
+            case "duplicate_grant" -> "此任务已有授权，请在列表中查看或换钥";
+            case "grant_limit" -> "可用授权已满，请先撤销不用的授权";
+            case "primary_protected" -> "主阅读账号不能注销";
+            case "login_required" -> "请用阅读账号和密码登录后操作";
+            case "export_expired" -> "导出已过期，请重新导出";
+            case "export_large" -> "数据量超过手机导出限制，请在 Hub 网页导出";
             case "device_limit" -> "设备授权已满，请先在网页撤销旧设备";
             case "source_limit","limit" -> "来源总数已满，归档仍占名额。可查看或恢复已有订阅";
             case "quota_exceeded" -> switch(result.optString("resource")){
@@ -572,6 +614,34 @@ final class Hub {
         if(!reply.personal&&path.equals("sources"))result.remove("manage");
         return result;
     }
+    void exportData(String session,String password,OutputStream output) throws Exception {
+        final String path="self/profile/export";
+        JSONObject body=new JSONObject().put("password",password);
+        MessageDigest hash=MessageDigest.getInstance("SHA-256");
+        String expected=null;
+        int size=0,written=0;
+        for(int part=0;part<64;part++){
+            if(!session.equals(generation()))throw new IOException();
+            JSONObject data=call(path,"POST",body,session);
+            int total=data.getInt("size");
+            if(part==0){expected=data.getString("sha256");size=total;}
+            if(total!=size||size<1||size>48*1024*1024||!expected.equals(data.getString("sha256")))
+                throw new IOException();
+            byte[] bytes=Base64.decode(data.getString("chunk"),Base64.NO_WRAP);
+            if(bytes.length==0||written+bytes.length>size||!session.equals(generation()))throw new IOException();
+            output.write(bytes);hash.update(bytes);written+=bytes.length;
+            String cursor=data.getString("cursor");
+            if(cursor.isEmpty()){
+                StringBuilder actual=new StringBuilder();
+                for(byte value:hash.digest())actual.append(String.format(java.util.Locale.ROOT,"%02x",value&255));
+                if(written!=size||!expected.contentEquals(actual)||!session.equals(generation()))throw new IOException();
+                output.flush();return;
+            }
+            body=new JSONObject().put("cursor",cursor);
+        }
+        throw new IOException();
+    }
+
     byte[] picture(String path,String session) throws Exception {
         if(!path.matches("items/[0-9a-f]{32}/images/[0-9]+/[0-9]+")||session.isEmpty())throw new IOException();
         return receive(server(),prefs.getString("certificate",""),path,"GET",null,session).bytes;
@@ -603,6 +673,7 @@ final class Hub {
         boolean accountRoute=RoutePolicy.accountRoute(path,method);
         if(checking&&(!path.equals("session")||!method.equals("GET")))throw new IOException();
         RoutePolicy savedRoutes=checking&&candidate.has("routes")?routes(candidate.getJSONObject("routes")):null;
+        boolean publicSite=checking?savedRoutes!=null&&candidate.getJSONObject("routes").optBoolean("public_only"):publicOnly();
         String iv=checking?candidate.getString("savedId"):binding();
         int last=RoutePolicy.LAN;
         if(checking){
@@ -617,6 +688,12 @@ final class Hub {
             if(mode<AUTO||mode>last)throw new Problem(0,"请连接内网同步远程授权");
             if(mode!=AUTO)first=last=mode;
             else if(probe!=null)first=RoutePolicy.LAN;
+            if(mode==AUTO&&first==RoutePolicy.LAN&&last>=RoutePolicy.DIRECT&&publicNetwork(target))
+                first=RoutePolicy.DIRECT;
+        }
+        if(publicSite){
+            if(last<RoutePolicy.DIRECT)throw new Problem(403,"此站点不提供该操作",true);
+            first=last=RoutePolicy.DIRECT;
         }
         byte[] payload=data==null?null:data.toString().getBytes(StandardCharsets.UTF_8);
         return RoutePolicy.run(first,last,attempt->{
@@ -635,6 +712,8 @@ final class Hub {
                         throw new Problem(403,"请登录阅读账号后阅读此分组",true);
                     if(!accountRequest&&path.startsWith("reports/"))
                         throw new Problem(403,"当前设备没有完整阅读权限，请用阅读账号登录",true);
+                    if(!manage&&path.startsWith("self/"))
+                        throw new Problem(403,"请使用阅读账号登录并核对设备权限",true);
                     if(!manage&&!RoutePolicy.allowed(path,method))
                         throw new Problem(403,"此设备只可远程阅读，管理订阅请连接内网");
                     signed=policy.signed;
@@ -645,20 +724,20 @@ final class Hub {
                 if(!checking)checkSession(target,imported,session,remote?iv:null);
                 else if(!session.equals(generation())||!saved.current(candidate))throw new IOException();
                 URL url=new URL(endpoint+"/api/v1/"+path);
-                if(attempt.route==RoutePolicy.DIRECT){
+                if(!publicSite&&attempt.route==RoutePolicy.DIRECT){
                     RoutePolicy.requireDirect(InetAddress.getAllByName(url.getHost()));
                     if(!checking)checkSession(target,imported,session,iv);
                 }
                 if(manage){
                     // 仅在密文里使用 account/ 前缀。拒绝时不重试普通阅读接口。
                     String inner=accountRequest?"account/"+path:path;
-                    byte[] bytes=PublicLogin.manage(ctx,endpoint,imported,credential,inner,method,data,attempt);
+                    byte[] bytes=PublicLogin.manage(ctx,endpoint,imported,credential,inner,method,data,attempt,publicSite);
                     checkSession(target,imported,session,iv);
                     recent.remember(attempt.route,iv,handle,android.os.SystemClock.elapsedRealtime());
                     return new Reply(bytes,attempt.route,true);
                 }
                 conn=(HttpsURLConnection)(remote?url.openConnection(Proxy.NO_PROXY):url.openConnection());
-                if(attempt.route==RoutePolicy.DIRECT)
+                if(!publicSite&&attempt.route==RoutePolicy.DIRECT)
                     conn.setSSLSocketFactory(new RouteSocketFactory(conn.getSSLSocketFactory()));
                 if(!remote&&(DEFAULT.equals(target)||!imported.isEmpty()))conn.setSSLSocketFactory(factory(imported));
                 if(path.equals("mobile-config")){
@@ -700,7 +779,7 @@ final class Hub {
         conn.setInstanceFollowRedirects(false);
         conn.setConnectTimeout(config?1200:switching?(remote?3200:1400):4500);
         boolean mutation=payload!=null&&(path.equals("sources")||path.endsWith("/edit"));
-        conn.setReadTimeout(config?1800:path.contains("/images/")?15000:mutation?30000:6500);
+        conn.setReadTimeout(path.equals("self/profile/export")?35000:config?1800:path.contains("/images/")?15000:mutation?30000:6500);
         conn.setRequestMethod(method);
         if(payload!=null){
             conn.setDoOutput(true);
