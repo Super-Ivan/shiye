@@ -42,7 +42,7 @@ final class SourceGroups {
         }
         if(!types.containsKey(m.sourceFilter))m.sourceFilter="";
     }
-    static boolean failed(JSONObject x){return x.optBoolean("enabled")&&!x.optString("error").isEmpty();}
+    static boolean failed(JSONObject x){return SourceStatus.failed(x);}
     static String type(JSONObject x){
         if("agent".equals(x.optString("category")))return "Agent 投递";
         int i=Arrays.asList(SourceEditor.KINDS).indexOf(x.optString("kind"));
@@ -91,7 +91,7 @@ final class SourceGroups {
             filter.setTextSize(14);summary.addView(filter);
         }
         if(failedOnly){
-            body.addView(m.text("保留已收内容，系统会自动重试。点来源查看缓存。",14,Main.MUTED,false));
+            body.addView(m.text("已收内容会保留。点来源查看缓存，重试时间见各订阅。",14,Main.MUTED,false));
             for(JSONObject x:active)if(failed(x))m.sourceRow(body,x);
         }else if(m.groupView){
             if(m.sourceLabels.isEmpty()){

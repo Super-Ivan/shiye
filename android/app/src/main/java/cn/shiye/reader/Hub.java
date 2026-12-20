@@ -532,7 +532,13 @@ final class Hub {
         final int status;
         final boolean remote;
         Problem(int s,String msg){this(s,msg,false);}
-        Problem(int s,String msg,boolean remote){super(msg);status=s;this.remote=remote;}
+        final String reason;
+        final boolean supportsPending;
+        Problem(int s,String msg,boolean remote){this(s,msg,remote,"",false);}
+        Problem(int s,String msg,boolean remote,String reason,boolean supportsPending){
+            super(msg);status=s;this.remote=remote;this.reason=reason;this.supportsPending=supportsPending;
+        }
+        Problem asRemote(){return new Problem(status,getMessage(),true,reason,supportsPending);}
         boolean denied(){return status==401||status==403||status==404||status==410||status==412;}
     }
 
@@ -548,6 +554,11 @@ final class Hub {
         }catch(Exception ignored){return null;}
     }
     static Problem specificProblem(int status,JSONObject result){
+        if(status==422&&"feed_unavailable".equals(result.optString("error"))){
+            String reason=result.optString("reason");
+            return new Problem(status,SourceStatus.explain(reason),false,reason,
+                Boolean.TRUE.equals(result.opt("supports_pending")));
+        }
         String message=switch(result.optString("error")){
             case "local_required" -> "此服务器仅在内网允许这项操作";
             case "wrong_current" -> "密码不正确，请重新输入";
@@ -792,7 +803,7 @@ final class Hub {
                         (path.equals("sources")||path.startsWith("items?")))allowLocalList(session,false);
                 if(remote){
                     recent.invalidate(iv,handle);
-                    if(failed instanceof Problem p&&!p.remote)throw new Problem(p.status,p.getMessage(),true);
+                    if(failed instanceof Problem p&&!p.remote)throw p.asRemote();
                 }
                 throw failed;
             }finally{if(conn!=null)conn.disconnect();}

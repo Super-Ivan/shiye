@@ -15,7 +15,9 @@ final class SourceForm {
     final int version;
     final Spinner platform;
     final EditText url,name;
-    final TextView help;
+    final TextView help,savePending;
+    final Map<String,String> completed=new HashMap<>();
+    final Set<String> eligible=new HashSet<>();
     final AutoCompleteTextView category;
     final RadioGroup scope;
     final LinearLayout choices,linkPanel,agentPanel;
@@ -34,6 +36,10 @@ final class SourceForm {
         name=m.edit("识别后自动填入，可修改");
         name.setTag("sourceName");
         help=m.text("",14,Main.MUTED,false);m.pad(help,8,4);
+        savePending=m.action("保存为待验证",()->{
+            if(current(sequence)&&!agent)submit(true);
+        });
+        savePending.setBackground(m.round(Main.MINT,12));savePending.setVisibility(View.GONE);
         category=SourceEditor.categories(m,"");
         scope=new RadioGroup(m);scope.setOrientation(LinearLayout.HORIZONTAL);
         for(String label:new String[]{"视频","动态","全部"}){
@@ -64,7 +70,7 @@ final class SourceForm {
         agentPanel.addView(m.text("让你的助手把日报、简讯送进拾页。下一步选择栏目并获取专属投递说明。",15,Main.MUTED,false));
         m.add(linkPanel,platform,Main.MATCH,m.dp(48),0);
         linkPanel.addView(url);linkPanel.addView(help);linkPanel.addView(choices);
-        linkPanel.addView(scope);m.gap(linkPanel,10);
+        linkPanel.addView(scope);linkPanel.addView(savePending);m.gap(linkPanel,10);
         linkPanel.addView(m.text("订阅名称",14,Main.MUTED,true));
         linkPanel.addView(name);linkPanel.addView(category);
         ScrollView scroll=new ScrollView(m);scroll.addView(form);
@@ -73,9 +79,21 @@ final class SourceForm {
         dialog.getButton(-1).setOnClickListener(v->{
             if(!current(sequence))return;
             if(agent){dialog.dismiss();AgentPage.show(m);}
-            else submit();
+            else submit(false);
         });
-        dialog.setOnDismissListener(d->{sequence++;if(m.sessionDialog==dialog)m.sessionDialog=null;});
+        scope.setOnCheckedChangeListener((g,id)->{
+            if(!eligible.isEmpty()){
+                resetOffer();
+                help.setText("已更改关注内容，只会提交未保存的部分。");
+            }
+        });
+        dialog.setOnDismissListener(d->{
+            sequence++;
+            if(m.sessionDialog==dialog)m.sessionDialog=null;
+            if(!completed.isEmpty()&&version==m.version&&!m.isFinishing()&&!m.isDestroyed()&&session.equals(m.hub.generation())){
+                m.sourceFilter="";m.sources();
+            }
+        });
         name.addTextChangedListener(new Change(){
             public void onTextChanged(CharSequence s,int start,int before,int count){
                 if(!autofill)edited=true;
@@ -113,7 +131,7 @@ final class SourceForm {
             tab.setSelected(active);tab.setTextColor(active?Main.GREEN:Main.MUTED);
             tab.setBackground(m.round(active?Color.WHITE:Color.TRANSPARENT,10));
         }
-        dialog.getButton(-1).setText(agent?"下一步":"添加");
+        dialog.getButton(-1).setText(agent?"下一步":eligible.isEmpty()?"添加":"重试");
         if(position<0)preview(false);
     }
 
@@ -127,6 +145,7 @@ final class SourceForm {
 
     void preview(boolean lookup){
         int ticket=++sequence;
+        resetOffer();
         SourceLink prior=position==0?link:null;
         position=platform.getSelectedItemPosition();
         if(position<0)return;
@@ -256,7 +275,7 @@ final class SourceForm {
     void unavailable(int ticket){
         if(!current(ticket))return;
         pending=false;
-        help.setText(SourceInput.needsId(link)?"未取得频道 ID，点此重试或改用 UC 频道链接":
+        help.setText(SourceInput.needsId(link)?"未能将 YouTube 用户名匹配到频道。点此重试，或粘贴 youtube.com/channel/UC… 地址。":
             link.suggestedName()+("x".equals(link.kind)?" · 已识别账号，暂未取得公开昵称。点此重试，添加时会验证帖子。":" · 未取得显示名，可自行修改或点此重试"));
         help.setOnClickListener(v->preview(true));
     }
@@ -264,11 +283,16 @@ final class SourceForm {
     void setBusy(boolean active){
         busy=active;
         for(View control:new View[]{dialog.getButton(-1),dialog.getButton(-2),platform,url,name,
-                category,linkTab,agentTab,help,scope.getChildAt(0),scope.getChildAt(1),scope.getChildAt(2)})
+                category,linkTab,agentTab,help,savePending,scope.getChildAt(0),scope.getChildAt(1),scope.getChildAt(2)})
             control.setEnabled(!active);
         dialog.setCancelable(!active);
     }
-    void submit(){
+    void resetOffer(){
+        eligible.clear();
+        savePending.setVisibility(View.GONE);
+        if(!agent)dialog.getButton(-1).setText("添加");
+    }
+    void submit(boolean deferred){
         if(needsLookup){preview(true);return;}
         if(link==null){m.toast(help.getText().toString());return;}
         if(pending){m.toast("请等待账号查询完成");return;}
@@ -287,42 +311,71 @@ final class SourceForm {
         }
         String label=category.getText().toString().trim();
         if(label.codePointCount(0,label.length())>30){help.setText("分类名最多 30 字");return;}
-        setBusy(true);help.setText("正在验证订阅…");
+        List<String> todo=new ArrayList<>();
+        for(String kind:selected){
+            String key=kind+":"+value;
+            if(completed.containsKey(key))continue;
+            if(deferred&&!eligible.contains(key))return;
+            todo.add(kind);
+        }
+        if(todo.isEmpty()){finish("已保存，无需重复添加");return;}
+        resetOffer();help.setOnClickListener(null);
+        setBusy(true);help.setText(deferred?"正在保存待验证订阅…":"正在验证订阅…");
+        m.hideKeys(url);
         m.async(()->{
             JSONObject result=new JSONObject();
-            for(String kind:selected){
+            for(String kind:todo){
                 if(!session.equals(m.hub.generation()))throw new java.io.IOException();
                 String suffix=bili?(kind.equals("bili_video")?" · 视频":" · 动态"):"";
                 try{
-                    m.hub.call("sources","POST",new JSONObject().put("kind",kind).put("url",value).put("name",title+suffix).put("label",label));
-                    result.put(kind,"已添加");
+                    JSONObject input=new JSONObject().put("kind",kind).put("url",value)
+                        .put("name",title+suffix).put("label",label);
+                    if(deferred)input.put("pending",true);
+                    JSONObject reply=m.hub.call("sources","POST",input,session);
+                    result.put(kind,receipt(reply,deferred));
                 }catch(Exception e){
                     if(!m.hub.paired())throw e;
-                    result.put(kind,e instanceof Hub.Problem p&&p.status==422?
-                            switch(kind){
-                                case "x" -> "已识别 X 账号，但暂时读不到公开帖子。请稍后再试，或联系管理员检查 RSSHub 的 X 访问状态。";
-                                case "bili_dynamic" -> "暂未取得动态，请确认该账号有公开动态或稍后重试。";
-                                default -> Hub.message(e);
-                            }:Hub.message(e));
+                    result.put(kind,new JSONObject().put("error",SourceStatus.failure(kind,e))
+                        .put("offer",!deferred&&e instanceof Hub.Problem p&&p.status==422&&p.supportsPending));
                 }
             }
             return result;
-        },result->{
-            int added=0;
-            StringJoiner report=new StringJoiner("\n");
-            for(String kind:selected){
-                String status=result.getString(kind);
-                if(status.equals("已添加"))added++;
-                report.add((selected.length==1?"":kind.equals("bili_video")?"视频 · ":"动态 · ")+status);
+        },result->report(result,selected,value),e->{setBusy(false);help.setText(Hub.message(e));});
+    }
+    static JSONObject receipt(JSONObject reply,boolean deferred) throws JSONException {
+        Object flag=reply.opt("pending");
+        if(reply.optLong("id")<=0||!(deferred?Boolean.TRUE.equals(flag):flag==null||Boolean.FALSE.equals(flag)))
+            return new JSONObject().put("error","未确认保存，请先核对订阅列表和 Hub 版本。");
+        return new JSONObject().put("saved",deferred?"已保存，待验证":"已添加");
+    }
+    void report(JSONObject result,String[] selected,String value) throws JSONException {
+        setBusy(false);
+        if(!current(sequence))return;
+        int failures=0;
+        StringJoiner report=new StringJoiner("\n");
+        for(String kind:selected){
+            String key=kind+":"+value;
+            JSONObject row=result.optJSONObject(kind);
+            if(row!=null&&row.has("saved"))completed.put(key,row.getString("saved"));
+            String status=completed.get(key);
+            if(status==null){
+                failures++;
+                status=row.getString("error");
+                if(row.optBoolean("offer"))eligible.add(key);
             }
-            if(added>0){
-                dialog.dismiss();m.sourceFilter="";m.sources();
-                if(added<selected.length)new AlertDialog.Builder(m).setTitle("部分订阅已添加")
-                    .setMessage(report.toString()+"\n稍后可单独添加未成功的类型。").setPositiveButton("知道了",null).show();
-                else m.toast(added==2?"已添加视频和动态":"订阅已添加");
-            }else{
-                setBusy(false);help.setText(report.toString());
-            }
-        },e->{setBusy(false);help.setText(Hub.message(e));});
+            report.add((selected.length==1?"":kind.equals("bili_video")?"视频 · ":"动态 · ")+status);
+        }
+        if(failures==0){finish(report.toString());return;}
+        if(!completed.isEmpty())dialog.getButton(-2).setText("完成");
+        dialog.getButton(-1).setText(failures<selected.length?"重试失败项":"重试");
+        if(eligible.size()==failures){
+            report.add("也可先保存，等 Hub 下次抓取时验证。");
+            savePending.setVisibility(View.VISIBLE);
+        }
+        help.setText(report.toString());
+        help.post(()->help.requestRectangleOnScreen(new android.graphics.Rect(0,0,help.getWidth(),help.getHeight())));
+    }
+    void finish(String message){
+        dialog.dismiss();m.toast(message);
     }
 }

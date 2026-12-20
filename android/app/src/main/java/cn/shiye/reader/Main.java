@@ -493,7 +493,10 @@ public class Main extends ReaderActivity {
         return dated(seconds,"MM/dd HH:mm");
     }
     String retryTime(JSONObject status){
-        long due=status.optLong("due");
+        long due=status.optLong("next_retry",status.optLong("due"));
+        if(status.optBoolean("quota_blocked"))return due>0?"配额已满，最早 "+stamp(due)+" 可重试":"请检查账号配额";
+        if(!status.optBoolean("automatic",true))return "请在 Hub 网页手动刷新";
+        if(due<=0&&status.has("next_retry"))return "暂无重试计划";
         return due*1000L>System.currentTimeMillis()?stamp(due)+" 自动重试":"等待重试";
     }
     void offlineHint(){
@@ -505,7 +508,9 @@ public class Main extends ReaderActivity {
         hint((at>0?"离线快照  "+stamp(at/1000):"连接中断")+"   ·   点击重试",()->load(false));
     }
     void pageHint(){
-        if(sourceStatus!=null && sourceStatus.optInt("failures")>0){
+        if(sourceStatus!=null&&"pending".equals(sourceStatus.optString("status"))){
+            hint("待验证 · "+retryTime(sourceStatus),null);
+        }else if(sourceStatus!=null && sourceStatus.optInt("failures")>0){
             long last=sourceStatus.optLong("last_success");
             String url=sourceStatus.optString("platform_url");
             boolean link=url.startsWith("https://");
@@ -1113,14 +1118,7 @@ public class Main extends ReaderActivity {
         },e->{msg.setText(getString(R.string.retry,Hub.message(e)));msg.setOnClickListener(v->sources());});
     }
     static String sourceProblem(JSONObject x){
-        return switch(x.optString("error")){
-            case "http_503","empty_feed" -> "来源暂不可用";
-            case "http_429" -> "来源限流";
-            case "http_401","http_403" -> "来源拒绝访问";
-            case "TimeoutError","timeout" -> "来源响应超时";
-            case "not_feed" -> "订阅格式异常";
-            default -> "更新失败";
-        };
+        return SourceStatus.explain(x.optString("status",x.optString("error")));
     }
     void sourceRow(LinearLayout body,JSONObject x){
         LinearLayout row=box(true),desc=box(false);pad(row,0,10);
@@ -1137,9 +1135,9 @@ public class Main extends ReaderActivity {
             meta.setMaxLines(1);meta.setEllipsize(TextUtils.TruncateAt.END);desc.addView(meta);gap(desc,3);
         }
         long last=x.optLong("last_success");
-        String error=x.optString("error");
-        boolean failed=x.optBoolean("enabled")&&!error.isEmpty();
-        desc.addView(text(x.optInt("count")+" 篇  ·  "+(last>0?
+        boolean failed=SourceStatus.failed(x);
+        if(SourceStatus.waiting(x))desc.addView(text("待验证 · "+retryTime(x),13,GREEN,true));
+        else desc.addView(text(x.optInt("count")+" 篇  ·  "+(last>0?
                 (failed?"上次成功 "+stamp(last):when(last)+"更新"):"尚未更新"),12,MUTED,false));
         if(failed)desc.addView(text(sourceProblem(x)+" · "+retryTime(x),12,RED,false));
         fill(row,desc);

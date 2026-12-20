@@ -62,6 +62,21 @@ dialog{width:min(92%,720px);overflow-wrap:anywhere}dialog::backdrop{background:#
 #desk details{margin:12px 0}
 #desk details[open]{padding:16px;border:1px solid #d9e4dd;background:#fff;border-radius:12px}
 #desk details section{padding:12px 0;border-top:1px solid #d9e4dd;overflow-wrap:anywhere}
+#sourceHealth .top,#healthRows h3{display:flex;justify-content:space-between;align-items:center;gap:8px}
+#sourceHealth .top{margin:12px 0}
+#refreshHealth{flex:none;font-size:14px}
+#sourceHealth p,#healthRows h3{margin:0}
+#healthRows h3{font-size:16px;flex-wrap:wrap}
+#healthRows h3 span{font-size:14px;color:#006855}
+#healthRows h3 .pending{color:#536965}
+#sourceHealth .warning{color:#9a361c}
+#healthRows dl{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:6px 0;font-size:14px}
+#healthRows dt{color:#536965}
+#healthRows dd{font-variant-numeric:tabular-nums;margin:0}
+@media(max-width:480px){
+  #healthRows dl{display:block}
+  #healthRows dl div{display:flex;justify-content:space-between;gap:8px}
+}
 #files p,#fingerprint{font:13px/1.6 monospace;overflow-wrap:anywhere}
 #devicesList button{margin:0 8px 4px 0}
 #devicesList button.danger{color:#9a361c}

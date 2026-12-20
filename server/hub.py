@@ -23,6 +23,7 @@ from urllib.parse import parse_qsl
 
 import feeds
 import source_preview
+import fetch_control
 import mobile_access
 import mobile_gateway
 import rss_media
@@ -116,6 +117,15 @@ def package_label(name):
             return label
 
 
+@app.get('/admin/source-health')
+def source_health():
+    with lock:
+        if not valid_admin(g.admin) or store.space.get()!=accounts.OWNER:
+            return {'error':'denied'},403
+    import source_health as health
+    return health.report()
+
+
 @app.get('/admin/releases')
 def downloads():
     entries=[]
@@ -146,8 +156,7 @@ def refresh(source):
     if not store.original_space() and source['url'].startswith('local:'):
         return
     try:
-        reserve_fetch()
-        rows = feeds.parse(feeds.download(source['url']), source['url'])
+        rows = fetch_control.rows(source['url'],reserve_fetch,background=True)
         with db(True) as c:
             if c.execute('SELECT 1 FROM sources WHERE id=? AND url=? AND enabled',(source['id'],source['url'])).fetchone():
                 ingest(c, source, rows)
@@ -159,14 +168,13 @@ def refresh(source):
                 c.execute("""UPDATE sources SET due=max(due,?),error='quota_exceeded'
                              WHERE id=? AND url=? AND enabled""",(now()+1800,source['id'],source['url']))
     except Exception as exc:
-        code = str(exc)
-        if code not in ('not_public','empty_feed','too_large','not_feed','invalid_snapshot','invalid_url') and not (
-                code.startswith('http_') and code[5:].isdigit()):
-            code = type(exc).__name__
+        code = fetch_control.code_for(exc)
+        due = now()+fetch_control.backoff(code, source['failures'])
+        fetch_control.retry(source['url'],due)
         logging.warning('source=%d failure=%s',source['id'],code)
         with db(True) as c:
             c.execute('UPDATE sources SET error=?,failures=failures+1,due=? WHERE id=? AND url=? AND enabled',
-                      (code,now()+min(14400,120*2**min(7,source['failures'])),source['id'],source['url']))
+                      (code,due,source['id'],source['url']))
 
 
 def job_state():
@@ -303,7 +311,7 @@ def auth():
         return {'error':'proxy_not_configured'},403
     if request.environ.get('shiye.console'):
         if request.endpoint not in ('portal','login','resume','logout','change_password','revoke_browsers',
-                                     'manage_accounts','change_account','invitation','downloads','download'):
+                                     'manage_accounts','source_health','change_account','invitation','downloads','download'):
             abort(403)
     elif os.getenv('HUB_SCHEDULE') == '1' and request.endpoint != 'health':
         if ipaddress.ip_address(request.remote_addr) not in lan:
@@ -333,10 +341,10 @@ def auth():
                 if request.environ.get('shiye.console') and store.space.get()!=accounts.OWNER:
                     abort(403)
                 if store.space.get()==accounts.OWNER and store.primary_user()!=accounts.OWNER and request.endpoint not in (
-                        'manage_accounts','change_account','invitation','downloads','download','connection','logout',
+                        'manage_accounts','source_health','change_account','invitation','downloads','download','connection','logout',
                         'change_password','revoke_browsers'):
                     return {'error':'management_only'},403
-                if store.space.get()!=accounts.OWNER and request.endpoint in ('manage_accounts','change_account','invitation'):
+                if store.space.get()!=accounts.OWNER and request.endpoint in ('manage_accounts','source_health','change_account','invitation'):
                     return {'error':'denied'},403
                 if not store.original_space() and request.endpoint in ('import_notes','withdraw_note'):
                     return {'error':'denied'},403
@@ -1281,8 +1289,19 @@ def revoke():
     return {'ok':True}
 
 
-def describe(row):
+def describe(row, usage=None):
     result=expose(row)
+    if row['category']=='subscription':
+        error=row['error']
+        result['status']=('paused' if not row['enabled'] else fetch_control.classify(error)
+                          if error else 'ok' if row['last_success'] else 'pending')
+        result['next_retry']=row['due'] if row['enabled'] and error else 0
+        if row['enabled'] and error:
+            result['automatic']=os.getenv('HUB_SCHEDULE')=='1' and __name__!='__main__'
+            if usage and usage['blocked']:
+                result['quota_blocked']=True
+                result['next_retry']=(max(row['due'],usage['reset_at'])
+                    if usage['used']['fetches']>=usage['limits']['fetches'] and usage['reset_at'] else 0)
     result['platform_url']=feeds.platform_url(row['url'])
     result['manual_import']=row['url'].startswith(notes.PREFIX)
     if 'method' in result:
@@ -1359,13 +1378,14 @@ def sources():
         groups,_,version=group_snapshot(c)
         keys=dict(c.execute('SELECT label,gid FROM source_group_ids'))
         personal='personal' in g
+        usage=quota.info(c)
         if g.get('account_read'):
             # 保留订阅编辑合同的版本号，受限来源仅作只读导航，不暴露投递地址。
             protected=private_groups(c)
             groups=sorted(set(groups)|protected)
             entries=[]
             for row in rows:
-                entry=describe(row)
+                entry=describe(row,usage)
                 if row['category']!='subscription':
                     for field_name in ('url','value','platform_url','error'):
                         entry.pop(field_name,None)
@@ -1373,8 +1393,8 @@ def sources():
                 entries.append(entry)
             return dict(sources=entries,groups=groups,group_version=version,
                         group_ids={name:keys[name] for name in groups if name in keys},
-                        read_only_groups=sorted(protected),account_read=True,manage=True)
-        return {'sources':[describe(r) for r in rows if not personal or r['category']=='subscription'],
+                        read_only_groups=sorted(protected),account_read=True,manage=True,supports_pending=True)
+        return {'supports_pending':True,'sources':[describe(r,usage) for r in rows if not personal or r['category']=='subscription'],
                 **({'manage':True} if personal else {}),'groups':groups,'group_version':version,
                 'group_ids':{name:keys[name] for name in groups if name in keys}}
 
@@ -1418,11 +1438,17 @@ def add():
             return {'error':'duplicate'},409
         if c.execute('SELECT count(*) FROM sources').fetchone()[0]>=100:
             return {'error':'source_limit','resource':'total_sources'},409
-    reserve_fetch(adding=True)
-    try:
-        rows=feeds.parse(feeds.download(url),url)
-    except Exception:
-        return {'error':'feed_unavailable'},422
+    pending=data.get('pending',False)
+    if type(pending)!=bool:
+        raise ValueError()
+    if not pending:
+        try:
+            rows=fetch_control.rows(url,lambda: reserve_fetch(adding=True))
+        except (quota.Exceeded,HTTPException):
+            raise
+        except Exception as exc:
+            return {'error':'feed_unavailable','supports_pending':True,
+                    'reason':fetch_control.classify(fetch_control.code_for(exc))},422
     with db(True) as c:
         if c.execute('SELECT 1 FROM sources WHERE '+match,(url,)).fetchone():
             return {'error':'duplicate'},409
@@ -1438,6 +1464,11 @@ def add():
             return {'error':'duplicate'},409
         c.execute('INSERT INTO source_options(id,label,method) VALUES(?,?,?)',(sid,label,kind))
         register_labels(c,label)
+        if pending:
+            # 与既有分钟调度共用 due，实际抓取时才计入下载预算。
+            c.execute("UPDATE sources SET error='pending',due=? WHERE id=?",(now(),sid))
+            quota.check(c)
+            return {'id':sid,'pending':True},201
         ingest(c,dict(id=sid,url=url,category='subscription'),rows)
         c.execute('UPDATE sources SET due=? WHERE id=?',(now()+1800,sid))
         quota.check(c)
@@ -1546,11 +1577,12 @@ def edit_source(sid):
         if c.execute('SELECT coalesce((SELECT version FROM source_options WHERE id=?),0)',(sid,)).fetchone()[0]!=version:
             return {'error':'stale'},412
     if url!=old:
-        reserve_fetch()
         try:
-            rows=feeds.parse(feeds.download(url),url)
+            rows=fetch_control.rows(url,reserve_fetch)
             if not rows:
                 raise ValueError()
+        except (quota.Exceeded,HTTPException):
+            raise
         except Exception:
             return {'error':'feed_unavailable'},422
     with db(True) as c:
@@ -1641,9 +1673,9 @@ def history():
                 mark_manual()
             page, seen, size = feeds.public_url(source['url']),set(),0
             signatures = set()
-        reserve_fetch()
         try:
-            raw = feeds.download(page, redirects=0)
+            raw = fetch_control.coordinated(fetch_control.platform(page),'history:'+page,
+                    lambda: feeds.download(page, redirects=0),reserve_fetch)
             size += len(raw)
             if size>4*feeds.LIMIT:
                 history_pages.pop(cursor,None)
@@ -1740,7 +1772,7 @@ def index(args=None):
         if args.get('source'):
             row=c.execute('SELECT * FROM sources WHERE id=?',(int(args['source']),)).fetchone()
             if row:
-                page['source_status']=describe(row)
+                page['source_status']=describe(row,quota.info(c))
                 page['source_status'].pop('url')
                 if g.get('account_read'):
                     for field_name in ('value','platform_url','error'):

@@ -97,7 +97,7 @@ def public_login():
 
 CONSOLE='/api/v1/console'
 _CONSOLE_POST=re.compile(r'/admin/(?:remember(?:/(?:login|logout|password|revoke))?|accounts(?:/[a-z][a-z0-9_]{2,23})?|invitations(?:/[a-f0-9]{12})?)')
-_CONSOLE_GET=re.compile(r'/admin/(?:accounts|releases(?:/[a-zA-Z0-9_.-]{1,128})?)')
+_CONSOLE_GET=re.compile(r'/admin/(?:accounts|source-health|releases(?:/[a-zA-Z0-9_.-]{1,128})?)')
 
 
 def feature(name):

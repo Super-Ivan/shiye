@@ -2,6 +2,7 @@
 import hashlib
 from html import escape
 import rss_layout
+import youtube_preview
 import http.client
 import ipaddress
 import re
@@ -116,6 +117,24 @@ class VerifiedConnection(http.client.HTTPSConnection):
 
 
 def download(url, redirects=3, *, timeout=None):
+    prefix, pattern = CHANNELS['youtube']
+    channel = url[len(prefix):] if url.startswith(prefix) else ''
+    if not re.fullmatch(pattern,channel):
+        return _download(url,redirects,timeout)
+    # 只为已确定的官方频道提供一次降级。拒绝、限流、证书或格式异常不换源。
+    try:
+        return _download(url,0,timeout or 8)
+    except (ValueError,TimeoutError,http.client.RemoteDisconnected) as error:
+        if isinstance(error,ValueError) and str(error) not in ('http_500','http_502','http_503','http_504'):
+            raise
+        try:
+            page=_download('https://www.youtube.com/channel/'+channel+'/videos',0,5)
+            return youtube_preview.public_videos(page,channel)
+        except (ValueError,OSError,http.client.HTTPException):
+            raise error from None
+
+
+def _download(url, redirects, timeout):
     if url == BRIDGE:
         with Path('/bridge/rss.xml').open('rb') as f:
             data = f.read(LIMIT + 1)
@@ -132,9 +151,14 @@ def download(url, redirects=3, *, timeout=None):
                                                'Accept': 'application/rss+xml, application/atom+xml, application/xml, */*'})
             res = conn.getresponse()
             if res.status in (301, 302, 303, 307, 308) and redirects and not url.startswith('route:'):
-                return download(public_url(urljoin(url, res.getheader('Location') or '')), redirects - 1,
-                                timeout=timeout)
+                return _download(public_url(urljoin(url, res.getheader('Location') or '')), redirects - 1, timeout)
             if res.status != 200:
+                if res.status==503 and url.startswith(('route:twitter/user/','route:bilibili/user/dynamic/')):
+                    detail=res.read(131072)
+                    if url.startswith('route:twitter/') and b'logged-out visitors' in detail:
+                        raise ValueError('guest_unavailable')
+                    if b'route is empty' in detail:
+                        raise ValueError('empty_feed')
                 raise ValueError('http_' + str(res.status))
             data = res.read(LIMIT + 1)
         finally:
@@ -336,6 +360,8 @@ def parse(data, source, *, allow_empty_page=False):
         result[key] = dict(native_id=native, title=title, body=plain, url=url, image=image,
                            kind='video' if video else 'article', published=published, updated=updated,
                            layout=layout, fingerprint=content_fingerprint(title,plain,url,image,layout))
+        if isinstance(data,youtube_preview.PreviewFeed):
+            result[key]['provisional']=True
         if fallback and base and url:
             result[key]['fallback_id'] = fallback
     if not result and (nodes or (source != BRIDGE and not allow_empty_page)):

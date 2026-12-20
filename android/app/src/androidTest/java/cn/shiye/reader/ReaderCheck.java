@@ -1491,7 +1491,8 @@ public final class ReaderCheck extends Instrumentation {
                 finish(Activity.RESULT_OK,result);return;
             }
             if(exitCase!=null){
-                String outcome="subscriptions".equals(exitCase)?SourceFormCheck.integration(this,routeCert,sample):
+                String outcome=("subscriptions".equals(exitCase)||"pending".equals(exitCase))?
+                        SourceFormCheck.integration(this,routeCert,sample,"pending".equals(exitCase)):
                         PersonalCheck.exit(this,routeCert,sample,exitCase);
                 result.putString("exit",outcome);
                 finish(outcome.startsWith("PASS")?Activity.RESULT_OK:Activity.RESULT_CANCELED,result);

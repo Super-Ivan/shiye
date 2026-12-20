@@ -6,7 +6,7 @@ import time
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
-from feeds import BRIDGE, DEFAULTS, digest
+from feeds import BRIDGE, CHANNELS, DEFAULTS, digest
 
 DATA = Path(os.getenv('HUB_DATA', './data'))
 space = ContextVar('shiye_account',default='admin')
@@ -201,18 +201,22 @@ def ingest(c, source, rows, *, revisions_checked=False, history=False):
             rows = [r for r in rows if not r.get('fallback_id') or r['url'] not in known]
     if source['url'] == BRIDGE or source['category']=='hot':
         c.execute('UPDATE items SET active=0 WHERE source=?', (sid,))
+    youtube = source['url'].startswith(CHANNELS['youtube'][0])
     for row in _feed_identities(c, sid, namespace, rows):
         key = digest(str(sid)+'\0'+row['native_id'])[:32]
+        provisional = youtube and row.get('provisional', False)
         written = c.execute("""
         INSERT INTO items(id,source,native_id,title,body,url,image,kind,published,collected,updated,fingerprint)
         VALUES(:id,:source,:native_id,:title,:body,:url,:image,:kind,:published,:collected,:updated,:fingerprint)
         ON CONFLICT(id) DO UPDATE SET
           active=1, title=excluded.title,body=excluded.body,url=excluded.url,image=excluded.image,
           kind=excluded.kind,updated=excluded.updated,fingerprint=excluded.fingerprint,
+          published=CASE WHEN :restore_time AND items.updated=0 THEN excluded.published ELSE items.published END,
           revision=revision+(fingerprint<>excluded.fingerprint)
-        WHERE :history=0 AND (excluded.updated>=items.updated OR excluded.updated=0 OR :bridge=1)
+        WHERE :history=0 AND :provisional=0 AND (excluded.updated>=items.updated OR excluded.updated=0 OR :bridge=1)
         """,dict(row,id=key,source=sid,collected=stamp,published=row['published'] or (0 if history else stamp),
-                 history=int(history),
+                 history=int(history), provisional=int(provisional), updated=0 if provisional else row['updated'],
+                 restore_time=int(youtube and bool(row['published'])),
                  bridge=int(source['url']==BRIDGE or source['category']=='hot' or revisions_checked)))
         if written.rowcount:
             added += 1

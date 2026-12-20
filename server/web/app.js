@@ -13,7 +13,7 @@ if(publicAdmin){
   $("#username").readOnly=true;
   $("#remember").defaultChecked=false;
   $("#login details").hidden=true;
-  $("#adminIntro").textContent="管理阅读账号、邀请和系统安全。";
+  $("#adminIntro").textContent="查看来源健康，管理阅读账号、邀请和系统安全。";
   $("#connection").hidden=true;
 }
 // 外网管理与手机请求在同域使用不同路径，管理请求禁止跨域、重定向及其他业务路径。
@@ -22,7 +22,7 @@ function hubRequest(path,options){
   if(publicAdmin){
     const allowed=options.method==="POST"?
       /^\/admin\/(?:remember(?:\/(?:login|logout|password|revoke))?|accounts(?:\/[a-z][a-z0-9_]{2,23})?|invitations(?:\/[a-f0-9]{12})?)$/:
-      /^\/admin\/(?:accounts|releases(?:\/[A-Za-z0-9][A-Za-z0-9_.-]{0,127})?)$/;
+      /^\/admin\/(?:accounts|source-health|releases(?:\/[A-Za-z0-9][A-Za-z0-9_.-]{0,127})?)$/;
     if(lanHttp||!allowed.test(path)||path.includes(".."))throw Error("此操作不在管理范围内。");
     headers.set("X-Shiye-Console","1");
     path=consoleRoot+path.slice(1);
@@ -68,6 +68,7 @@ function reset(){
   window.ShiyeGrants.reset();
   clearProfile();$("#profile").open=false;$("#profile").hidden=$("#profileHint").hidden=true;
   $("#accounts").open=false;$("#accounts").hidden=$("#notes").hidden=$("#agentHelp").hidden=true;
+  $("#sourceHealth").hidden=true;$("#sourceHealth").open=false;clearHealth();
   clearMemberForm();$("#memberList").replaceChildren();$("#memberMessage").textContent="";
   $("#adminHelp").open=false;
   historyCursors.clear();
@@ -107,6 +108,7 @@ function rememberSession(data,expected){
   $("#profile").hidden=owner;
   $("#grants").hidden=owner||data.split_admin!==true;
   $("#accounts").hidden=!owner||!accountsEnabled;
+  $("#sourceHealth").hidden=!owner;
   $("#deskTitle").textContent=adminOnly?"系统管理":"我的订阅";
   $("#adminIntro").hidden=!adminOnly;
   for(const id of ["pair","subscriptions","devices","readerHelp","readingContent","pairEffect"])
@@ -146,7 +148,8 @@ async function restore(){
   return restoring;
 }
 async function api(path,data,retry=true){
-  if(adminOnly&&!/^\/admin\/(remember|accounts|invitations|connection|releases)(\/|$)/.test(path))
+  const healthRead=path==="/admin/source-health"&&!data;
+  if(adminOnly&&!healthRead&&!/^\/admin\/(remember|accounts|invitations|connection|releases)(\/|$)/.test(path))
     throw Error("请切换到阅读账号。");
   const active=token,start=epoch,headers=path.startsWith("/admin/remember/")?
     browserHeaders(path.endsWith("/login")&&data?.remember):{"Content-Type":"application/json"};
@@ -168,6 +171,7 @@ async function api(path,data,retry=true){
   if(!r.ok&&path.startsWith("/admin/")){
     const reason=await r.json().catch(()=>({}));
     checkSession();
+    if(healthRead)throw Object.assign(Error("读取来源状态失败"),{status:r.status});
     if(path.startsWith("/admin/grants")){
       if(r.status===403)throw Object.assign(Error("个人投递暂不可用。"),{status:403});
       const hint={invalid_input:"请核对助手标识、任务标识与栏目名称，或重新展开个人投递。",
@@ -276,6 +280,62 @@ $("#revokeBrowsers").onclick=run(async()=>{
   await api("/admin/remember/revoke",{});
   sessionEvents?.postMessage("changed");reset();$("#error").textContent="所有浏览器已退出。";
 });
+let healthRequest=0;
+function clearHealth(){
+  healthRequest++;
+  $("#refreshHealth").disabled=false;
+  $("#healthRows").replaceChildren();
+  $("#healthNote").textContent="";
+}
+function renderHealth({rsshub,platforms,now}){
+  const rows=document.createDocumentFragment();
+  function add(parent,tag,value="",style=""){
+    const node=document.createElement(tag);
+    node.textContent=value;node.className=style;parent.append(node);return node;
+  }
+  function row(title,state,style){
+    const section=add(rows,"section");
+    add(add(section,"h3",title),"span",state,style);
+    return section;
+  }
+  const hub=row("RSSHub",rsshub.healthy?"可用":"不可用",rsshub.healthy?"":"warning");
+  const mb=n=>Number.isFinite(n)?n+" MB":"未知";
+  add(hub,"p","内存占用 "+mb(rsshub.memory_mb)+" · 上限 "+mb(rsshub.limit_mb));
+  if(!platforms.length)add(hub,"p","暂无平台抓取记录。");
+  for(const p of platforms){
+    const state=p.failures?"连续失败 "+p.failures+" 次":p.last_success?"最近抓取成功":"尚未抓取";
+    const section=row(p.label,state,p.failures?"warning":p.last_success?"":"pending");
+    const metrics=add(section,"dl");
+    function metric(label,value){
+      const pair=add(metrics,"div");
+      add(pair,"dt",label);add(pair,"dd",value);
+    }
+    metric("上次成功",sourceTime(p.last_success));
+    metric("平均耗时",p.avg_ms>0?Math.round(p.avg_ms)+" ms":"尚无记录");
+    metric("下次重试",p.next_retry?sourceTime(p.next_retry):"无安排");
+    if(p.error)add(section,"p",p.error,"warning");
+    if(p.auth)add(section,"p",p.auth);
+  }
+  $("#healthRows").replaceChildren(rows);
+  $("#healthNote").textContent="更新于 "+sourceTime(now)+" · 本次 Hub 启动以来的汇总";
+}
+async function loadHealth(){
+  clearHealth();
+  if(!owner||!$("#sourceHealth").open)return;
+  const request=healthRequest,note=$("#healthNote");
+  $("#refreshHealth").disabled=true;note.textContent="正在读取来源状态…";
+  try{
+    const data=await api("/admin/source-health");
+    if(request===healthRequest)renderHealth(data);
+  }catch(e){
+    if(request===healthRequest)note.textContent=e.status===404?"当前 Hub 未提供来源健康，请升级后再试。":"读取来源状态失败，请稍后刷新。";
+  }finally{
+    if(request===healthRequest)$("#refreshHealth").disabled=false;
+  }
+}
+$("#sourceHealth").ontoggle=loadHealth;
+$("#refreshHealth").onclick=loadHealth;
+
 let profileRequest=0;
 function clearProfile(){
   profileRequest++;
@@ -776,15 +836,18 @@ function platformLink(box,s){
   link.textContent="查看原平台 ↗";box.append(link);
 }
 function retryLabel(s){
-  return s.due>Date.now()/1000?"最早 "+sourceTime(s.due)+" 重试":"等待自动重试";
+  const due=s.next_retry??s.due;
+  if(s.quota_blocked)return due?"配额已满，最早 "+sourceTime(due)+" 可重试":"请先检查账号配额";
+  if(s.automatic===false)return "未启用定时抓取，请手动刷新";
+  return due>Date.now()/1000?"最早 "+sourceTime(due)+" 重试":"等待自动重试";
 }
 function showSourceIssue(s){
   const box=$("#sourceIssue");
   box.replaceChildren();
-  box.hidden=!s?.failures||s.manual_import;
+  box.hidden=(!s?.failures&&s?.status!=="pending")||s?.manual_import;
   if(box.hidden)return;
   const title=document.createElement("b"),note=document.createElement("p");
-  title.textContent=s.name+" · 连续 "+s.failures+" 次更新失败";
+  title.textContent=s.name+(s.status==="pending"?" · 待验证":" · 连续 "+s.failures+" 次更新失败");
   note.textContent=(s.last_success?"上次成功 "+sourceTime(s.last_success):"尚未更新成功")+"。"+retryLabel(s)+"。";
   box.append(title,note);
   platformLink(box,s);
@@ -1014,8 +1077,8 @@ function renderSources(rows){
     tools.className="sourceTools";
     const title=document.createElement("b"),desc=document.createElement("p");
     title.textContent=s.name+" · "+s.count+" 篇";
-    const state=!s.enabled?"已暂停":s.category==="agent"?"任务投递":s.manual_import?"手动导入":s.failures?"更新失败":"已订阅";
-    desc.textContent=state+" · "+(s.last_success?"上次成功 "+sourceTime(s.last_success):"尚未更新");
+    const state=!s.enabled?"已暂停":s.category==="agent"?"任务投递":s.manual_import?"手动导入":s.status==="pending"?"待验证":s.failures?"更新失败":"已订阅";
+    desc.textContent=state+" · "+(s.status==="pending"?retryLabel(s):s.last_success?"上次成功 "+sourceTime(s.last_success):"尚未更新");
     info.append(title,desc);
     if(s.failures&&s.enabled&&!s.manual_import){
       const issue=document.createElement("p");

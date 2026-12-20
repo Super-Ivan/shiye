@@ -7,6 +7,7 @@ from urllib.parse import urlsplit, unquote, quote
 
 from defusedxml import ElementTree
 import feeds
+import fetch_control
 
 
 class Unavailable(Exception):
@@ -110,31 +111,45 @@ def _feed_name(kind, data):
     return _name(title)
 
 
+def _handle(url):
+    data = feeds.download(url, redirects=0, timeout=6)
+    page = _Channel()
+    # YouTube 也会在 body 中放置 canonical 和 RSS 元数据。
+    page.feed(data.decode('utf-8', 'replace'))
+    if len(page.ids) != 1:
+        raise ValueError('not_feed')
+    return dict(kind='youtube', url=page.ids.pop(), name=_name(page.title))
+
+
 def lookup(kind, value, reserve):
-    reserve()
     if kind == 'youtube' and value.startswith('@'):
         try:
-            data = feeds.download('https://www.youtube.com/@' + quote(value[1:]), redirects=0, timeout=6)
-            page = _Channel()
-            # YouTube 也会在 body 中放置 canonical 和 RSS 元数据。
-            page.feed(data.decode('utf-8', 'replace'))
-            if len(page.ids) != 1:
-                raise ValueError()
-            return dict(kind=kind, url=page.ids.pop(), name=_name(page.title))
+            url = 'https://www.youtube.com/@' + quote(value[1:])
+            return fetch_control.coordinated(kind, 'handle:'+url,
+                lambda: _handle(url), reserve, preview=True)
         except (OSError, http.client.HTTPException, ValueError) as error:
             raise Unavailable() from error
     if kind.startswith('bili_') and value.startswith('https://'):
         try:
-            value, scope = _short_profile(value)
+            value, scope = fetch_control.coordinated(kind, 'short:'+value,
+                lambda: _short_profile(value), reserve, preview=True)
             if scope:
                 kind = 'bili_' + scope
         except (OSError, http.client.HTTPException, ValueError) as error:
             raise Unavailable() from error
-        reserve()
     url = feeds.subscription(kind, value)
+    title = ''
+    def preview():
+        nonlocal title
+        data = feeds.download(url, redirects=0, timeout=6)
+        title = _feed_name(kind, data)
+        # 频道名可用不代表有文章。空源保留建议名，但不缓存为成功。
+        feeds.parse(data,url)
+        return data, None, title
     try:
-        title = _feed_name(kind, feeds.download(url, redirects=0, timeout=6))
+        data, _, name = fetch_control.coordinated(kind,url,preview,reserve,preview=True)
+        title = name if name is not None else _feed_name(kind, data)
     except (OSError, http.client.HTTPException, ValueError, ElementTree.ParseError):
         # 远端暂时不可用时保留已确认的公开标识。实际添加仍需独立抓取校验。
-        title = ''
+        pass
     return dict(kind=kind, url=value, name=title)

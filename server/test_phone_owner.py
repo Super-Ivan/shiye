@@ -71,6 +71,10 @@ class PhoneOwner(unittest.TestCase):
             auth={'Authorization':'Admin '+session.json['session']}
             api={**auth,'X-Shiye-Console':'1'}
             self.assertEqual(req('admin/accounts',headers=api).status_code,200)
+            with patch('source_health._healthy',return_value=False):
+                self.assertEqual(req('admin/source-health',headers=api).status_code,200)
+                self.assertEqual(req('admin/source-health',headers=api,method='POST',json={}).status_code,403)
+                self.assertEqual(req('admin/source-health',headers=api,origin=BACKUP).status_code,401)
             self.assertEqual(req('admin/accounts',origin=BACKUP,headers=api).status_code,401)
             self.assertEqual(self.api.get('/admin/accounts',headers=auth,base_url=setup.LAN).status_code,401)
             for denied in ('admin/grants','admin/connection','api/v1/items','admin/profile','admin/devices'):
