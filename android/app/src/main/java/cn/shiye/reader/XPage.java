@@ -217,6 +217,11 @@ public final class XPage extends ReaderActivity {
                 @Override public void onHideCustomView(){exitFull();}
             });
             web.setWebViewClient(new WebViewClient(){
+                @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest req){
+                    // 手机手填的 LAN HTTP 例外不用于内嵌浏览器，包括表单和子资源。
+                    return "http".equalsIgnoreCase(req.getUrl().getScheme())?
+                            new WebResourceResponse("text/plain","UTF-8",new java.io.ByteArrayInputStream(new byte[0])):null;
+                }
                 @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest req){
                     String dest=req.getUrl().toString();
                     if(identity(req.getUrl())){
@@ -232,6 +237,7 @@ public final class XPage extends ReaderActivity {
                     return true;
                 }
                 @Override public void onPageStarted(WebView v,String url,android.graphics.Bitmap icon){
+                    if(url!=null&&url.regionMatches(true,0,"http:",0,5)){v.stopLoading();return;}
                     if(identity(Uri.parse(url))){v.stopLoading();browserLogin();return;}
                     status("");
                 }

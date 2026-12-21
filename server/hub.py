@@ -37,6 +37,7 @@ import accounts
 import login_transport
 import registration
 import agent_grants
+import agent_kit
 import inbox
 import inbox_protocol as wire
 import lifecycle
@@ -308,7 +309,7 @@ def auth():
     request.environ['shiye.space_token']=store.space.set(accounts.OWNER)
     if request.environ.get('shiye.mobile'):
         if request.environ.get('shiye.connect') and mobile_gateway.public_login() and request.endpoint in (
-                'entry','public_connect','public_delivery'):
+                'entry','public_connect','public_delivery','agent_package'):
             return
         if request.endpoint not in ('index','detail','article_image','session_info','sources','widget','state','check_cache'):
             return {'error':'denied'},403
@@ -333,6 +334,9 @@ def auth():
     elif os.getenv('HUB_SCHEDULE') == '1' and request.endpoint != 'health':
         if ipaddress.ip_address(request.remote_addr) not in lan:
             return {'error':'lan_only'},403
+    if request.environ.get('shiye.lan_app'):
+        if ipaddress.ip_address(request.remote_addr) not in lan or request.is_secure:
+            abort(403)
     if request.environ.get('shiye.web'):
         if (request.endpoint=='pair' or request.headers.get('Authorization','').startswith('Bearer ')
                 or (request.method not in ('GET','HEAD') and request.headers.get('Origin')!='http://'+request.host)):
@@ -342,10 +346,10 @@ def auth():
     if request.endpoint=='personal_inbox':
         if not request.headers.get('X-Shiye-Grant') or store.primary_user()==accounts.OWNER:
             abort(404)
-        if not request.is_secure or request.environ.get('shiye.web') or ipaddress.ip_address(request.remote_addr) not in lan:
+        if (not request.is_secure and not request.environ.get('shiye.lan_app')) or request.environ.get('shiye.web') or ipaddress.ip_address(request.remote_addr) not in lan:
             abort(403)
         return
-    if request.endpoint in ('health','pair','portal','login','resume','phone_login','entry'):
+    if request.endpoint in ('health','pair','portal','login','resume','phone_login','entry','agent_package'):
         return
     value = request.headers.get('Authorization','')
     admin_only=request.path.startswith('/admin/')
@@ -798,23 +802,40 @@ def personal_inbox():
     return agent_grants.submit(request.headers.get('X-Shiye-Grant',''),request.headers,request.get_data())
 
 
-def delivery_routes():
-    direct,backup=mobile_gateway.origins()
-    if not mobile_gateway.feature('DELIVERY') or not direct:
-        return {}
-    return dict(remote_origin=direct,remote_backup=backup)
+@app.get(agent_kit.PATH)
+def agent_package():
+    if request.query_string or request.headers.get('Authorization'):
+        abort(400)
+    raw,_=agent_kit.bundle()
+    return Response(raw,mimetype='application/zip',headers={'Content-Disposition':'attachment; filename="agent-kit.zip"'})
+
+
+def _delivery():
+    # 远程域名来自已校验的代理和内层通道。绝不把未经验证的 Host 拼进授权。
+    remote=request.environ.get('shiye.origin')
+    if remote or (mobile_gateway.public_only() and not request.environ.get('shiye.lan_app')
+                  and not request.environ.get('shiye.web')):
+        origin=remote or mobile_gateway.origins()[0]
+        if not origin or origin not in mobile_gateway.origins() or not mobile_gateway.feature('DELIVERY'):
+            return dict(delivery_mode='unavailable',endpoint='')
+        return dict(delivery_mode='remote',endpoint=origin+wire.PATH,remote_origin=origin)
+    origin=request.environ.get('shiye.lan_app')
+    if not origin and request.environ.get('shiye.web'):
+        origin='http://'+os.environ['HUB_WEB_HOST']
+    if not origin:
+        origin=os.getenv('HUB_LOGIN_LAN','')
+        if not origin:
+            host=os.getenv('HUB_WEB_HOST','').split(':')[0] or request.host.split(':')[0]
+            if host=='localhost':
+                host='127.0.0.1'
+            if ipaddress.IPv4Address(host) not in lan:
+                raise ValueError()
+            origin='https://'+host+':'+os.getenv('HUB_PORT','18443')
+    return dict(delivery_mode='lan',endpoint=origin+wire.PATH)
 
 
 def _inbox_endpoint():
-    origin=os.getenv('HUB_LOGIN_LAN') or (mobile_gateway.origins()[0] if mobile_gateway.public_only() else '')
-    if not origin:
-        host=os.getenv('HUB_WEB_HOST','').split(':')[0] or request.host.split(':')[0]
-        if host=='localhost':
-            host='127.0.0.1'
-        if ipaddress.IPv4Address(host) not in lan:
-            raise ValueError()
-        origin='https://'+host+':'+os.getenv('HUB_PORT','18443')
-    return origin+wire.PATH
+    return _delivery()['endpoint']
 
 
 @app.route('/admin/grants',methods=['GET','POST'])
@@ -825,21 +846,30 @@ def personal_grants(gid=None):
         abort(403)
     if request.method in ('GET','HEAD'):
         with db() as c:
-            return dict(grants=agent_grants.list_grants(c),endpoint=_inbox_endpoint(),**delivery_routes())
-    return grant_response(gid,payload(),name,with_connection=bool(delivery_routes()))
+            return dict(grants=agent_grants.list_grants(c),**_delivery())
+    return grant_response(gid,payload(),name)
 
 
-def grant_response(gid,data,name,*,with_connection):
+def grant_response(gid,data,name):
     config=None
-    if with_connection and (not gid or data.get('action')=='rotate'):
-        config=connection()
-        if not isinstance(config,dict):
-            return config
-        endpoint=_inbox_endpoint()
-        config.update(origin=endpoint.removesuffix(wire.PATH),**delivery_routes())
+    if not gid or data.get('action')=='rotate':
+        delivery=_delivery()
+        if not delivery['endpoint']:
+            return {'error':'delivery_unavailable'},403
+        origin=delivery['endpoint'].removesuffix(wire.PATH)
+        if origin.startswith('http://'):
+            config=dict(format='shiye-1',certificate='',sha256='')
+        else:
+            config=connection()
+            if not isinstance(config,dict):
+                return config
+        config['origin']=origin
+        if 'remote_origin' in delivery:
+            config['remote_origin']=origin
+        _,digest=agent_kit.bundle()
     result=edit_grant(gid,data,name)
     if config and isinstance(result,dict) and 'key' in result:
-        result.update(connection=config,endpoint=endpoint)
+        result.update(connection=config,kit_sha256=digest,**delivery)
     return result
 
 
@@ -923,7 +953,7 @@ def personal_action():
 @app.post('/api/v1/self/grants')
 @app.post('/api/v1/self/grants/<gid>')
 def phone_self(gid=None):
-    if (not request.is_secure or request.environ.get('shiye.web') or request.query_string
+    if ((not request.is_secure and not request.environ.get('shiye.lan_app')) or request.environ.get('shiye.web') or request.query_string
             or ipaddress.ip_address(request.remote_addr) not in lan):
         abort(403)
     return self_action(request.path[8:],request.method,payload() if request.method=='POST' else {})
@@ -942,7 +972,7 @@ def self_action(path,method,data):
         gid=path[12:] or None
         if method=='GET' and not gid and not data:
             with db() as c:
-                return dict(grants=agent_grants.list_grants(c),endpoint=_inbox_endpoint(),**delivery_routes())
+                return dict(grants=agent_grants.list_grants(c),**_delivery())
         if method!='POST':
             abort(403)
         if gid and set(data)=={'action'} and data['action'] in ('widget_on','widget_off','revoke'):
@@ -953,7 +983,7 @@ def self_action(path,method,data):
                 if not mobile_access.password_device(c,g.key):
                     abort(403)
                 return agent_grants.change(c,gid,data['action'])
-        return grant_response(gid,data,name,with_connection=True)
+        return grant_response(gid,data,name)
     if method!='POST' or path not in ('self/profile/close','self/profile/export'):
         abort(403)
     closing=path.endswith('/close')
@@ -1082,7 +1112,7 @@ def health():
 @app.post('/api/v1/login')
 @app.post('/api/v1/register')
 def phone_login():
-    if not request.is_secure or request.environ.get('shiye.web') or ipaddress.ip_address(request.remote_addr) not in lan:
+    if (not request.is_secure and not request.environ.get('shiye.lan_app')) or request.environ.get('shiye.web') or ipaddress.ip_address(request.remote_addr) not in lan:
         return {'error':'lan_only'},403
     data=payload()
     fields={'username','password'}
@@ -1093,6 +1123,18 @@ def phone_login():
     result=reader_login(data,False)
     status_code=result.pop('status',200)
     return result,status_code
+
+
+@lru_cache(maxsize=1)
+def lan_site():
+    try:
+        public=connection()
+        if isinstance(public,dict):
+            return public['sha256']
+    except (OSError,ValueError):
+        pass
+    # 没有 TLS 证书的独立 HTTP 站点只在当前服务进程中复用此标记。
+    return secrets.token_hex(32)
 
 
 @app.get('/api/v1/entry')
@@ -1106,9 +1148,13 @@ def entry():
                 return config
             info.update(public_only=True,certificate=config['certificate'])
         return info
-    if not request.is_secure or request.environ.get('shiye.web') or ipaddress.ip_address(request.remote_addr) not in lan:
+    if (not request.is_secure and not request.environ.get('shiye.lan_app')) or request.environ.get('shiye.web') or ipaddress.ip_address(request.remote_addr) not in lan:
         return {'error':'lan_only'},403
-    return {'protocol':'shiye-1','registration':registration.mode(),'mode':'lan','split_admin':store.primary_user()!=accounts.OWNER}
+    info={'protocol':'shiye-1','registration':registration.mode(),'mode':'lan','split_admin':store.primary_user()!=accounts.OWNER}
+    if request.environ.get('shiye.lan_app'):
+        # 仅防换网后误连另一台同地址 Hub。HTTP 无法防止主动冒充。
+        info['lan_site']=lan_site()
+    return info
 
 
 @app.post('/api/v1/deliver')

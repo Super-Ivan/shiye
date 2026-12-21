@@ -21,7 +21,14 @@ final class LoginPage {
     private EditText address,username,code,confirm,invite;
     private CheckBox remember;
     private TextView connect,choices,changeServer,advanced;
-    private boolean busy;
+    private boolean busy,binding,keepCertificate;
+    private int revision,importRevision=-1;
+    boolean acceptsImport(){return current()&&importRevision>=0&&revision==importRevision;}
+    static String draft(String raw){
+        String value=raw.trim();
+        return value.length()<=300&&value.matches("(?i)(?:https?://)?[a-z0-9.:%_-]*")?value:"";
+    }
+    private TextView transportNote;
 
     LoginPage(Main main,Mode mode){
         m=main;hub=m.hub;this.mode=mode;
@@ -56,7 +63,25 @@ final class LoginPage {
         address=m.serverAddress=m.edit("域名或 IP，可带端口");
         address.setSaveEnabled(false);
         address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+        address.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         panel.addView(address);
+        transportNote=m.text("",13,Main.RED,false);panel.addView(transportNote);
+        address.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence text,int start,int count,int after){}
+            public void onTextChanged(CharSequence text,int start,int before,int count){}
+            public void afterTextChanged(android.text.Editable text){
+                boolean http=text.toString().trim().regionMatches(true,0,"http://",0,7);
+                transportNote.setVisibility(http?View.VISIBLE:View.GONE);
+                transportNote.setText(http?"HTTP 不加密密码和内容，仅在可信局域网使用。":"");
+                revision++;
+                if(binding||busy)return;
+                clearSecrets();
+                if(!keepCertificate||http){
+                    m.importedCertificate="";keepCertificate=false;profileChanged();
+                }
+                m.pairMessage.setText("");
+            }
+        });
         username=m.edit("账号");code=secretField(mode==Mode.PAIR?"8 位配对码":"密码");
         if(mode!=Mode.PAIR){
             username.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -107,19 +132,34 @@ final class LoginPage {
         extra.addView(m.profileAction);
         if(mode==Mode.LOGIN)extra.addView(m.action("使用配对码（旧版）",()->changeTo(Mode.PAIR)));
     }
+    void bindAddress(String target){
+        binding=true;keepCertificate=false;
+        try{
+            address.setEnabled(!busy);address.setText(target);address.setSelection(address.length());
+            profileChanged();
+        }finally{binding=false;}
+    }
+    private void focusAddress(){
+        address.post(()->{
+            if(!current())return;
+            address.requestFocus();address.setSelection(address.length());
+            m.getSystemService(android.view.inputmethod.InputMethodManager.class)
+                .showSoftInput(address,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+        });
+    }
     void profileChanged(){
         changeServer.setVisibility(m.importedCertificate.isEmpty()?View.GONE:View.VISIBLE);
     }
     private void changeServer(){
         if(!current())return;
-        if(mode==Mode.PAIR){m.setProfile("","");address.requestFocus();return;}
+        if(mode==Mode.PAIR){m.setProfile("","");focusAddress();return;}
         // 已导入的服务器可以手填其公网地址。切换到不同站点时不用旧站点的信任配置。
         m.sessionDialog=new AlertDialog.Builder(m).setTitle("更换服务器")
             .setItems(new String[]{"填写其他服务器地址","填写当前服务器的另一个地址"},(d,i)->{
                 if(!current())return;
                 if(i==0)m.setProfile("","");
-                else{address.setEnabled(true);address.setText("");clearSecrets();m.pairMessage.setText("");}
-                address.requestFocus();
+                else{keepCertificate=true;address.setEnabled(true);address.setText("");clearSecrets();m.pairMessage.setText("");}
+                focusAddress();
             }).setNegativeButton("取消",null).show();
     }
     private EditText secretField(String hint){
@@ -150,14 +190,16 @@ final class LoginPage {
     private void importProfile(){
         if(!current())return;
         try{
+            importRevision=++revision;
             m.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                     .setType("*/*"),Main.OPEN_PROFILE);
         }catch(ActivityNotFoundException e){m.toast("未找到系统文件选择器");}
     }
     private void endpoints(){
         if(!current())return;
+        int before=revision;
         m.async(()->new JSONObject().put("addresses",new JSONArray(Arrays.asList(hub.addresses()))),r->{
-            if(!current())return;
+            if(!current()||revision!=before)return;
             JSONArray urls=r.getJSONArray("addresses");
             String[] labels=new String[urls.length()];
             for(int i=0;i<labels.length;i++)labels[i]=urls.getString(i);
@@ -219,7 +261,7 @@ final class LoginPage {
     private void run(Main.Job job){
         if(!current())return;
         busy=true;choices.setEnabled(false);connect.setEnabled(false);connect.setText("正在验证…");
-        boolean editable=address.isEnabled();
+        revision++;
         remember.setEnabled(false);username.setEnabled(false);code.setEnabled(false);
         if(confirm!=null){confirm.setEnabled(false);invite.setEnabled(false);}
         m.profileAction.setEnabled(false);address.setEnabled(false);m.pairMessage.setText("");
@@ -228,7 +270,7 @@ final class LoginPage {
             connect.setEnabled(true);connect.setText(title());m.profileAction.setEnabled(true);
             remember.setEnabled(true);username.setEnabled(true);code.setEnabled(true);
             if(confirm!=null){confirm.setEnabled(true);invite.setEnabled(true);}
-            address.setEnabled(editable);m.pairMessage.setText(Hub.message(e));
+            address.setEnabled(true);m.pairMessage.setText(Hub.message(e));
         });
     }
     private void list(){

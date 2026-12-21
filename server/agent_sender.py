@@ -105,7 +105,8 @@ def personal_transport(profile,config,*,remote=False):
                  and re.fullmatch('[0-9a-f]{32}',profile['grant']) and wire.KEY.fullmatch(profile['key']))
     origin=config['origin']
     target=urlsplit(origin)
-    port=target.port or 443
+    plain=target.scheme=='http'
+    port=target.port if plain else (target.port or 443)
     wire.require(profile['endpoint']==origin+wire.PATH)
     try:
         address=ipaddress.IPv4Address(target.hostname)
@@ -114,29 +115,38 @@ def personal_transport(profile,config,*,remote=False):
         import agent_remote
         agent_remote.origin(origin)
     else:
-        wire.require(origin=='https://'+str(address)+(':'+str(port) if target.port else '')
+        wire.require(port and origin==target.scheme+'://'+str(address)+(':'+str(port) if target.port else '')
                      and any(address in ipaddress.ip_network(network)
                      for network in ('127.0.0.1/32','10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')))
-    der=base64.b64decode(config['certificate'],validate=True)
-    wire.require(hmac.compare_digest(hashlib.sha256(der).hexdigest(),config['sha256']))
-    context=ssl.create_default_context() if remote else ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.minimum_version=ssl.TLSVersion.TLSv1_2
-    context.load_verify_locations(cadata=der)
-    if remote:
-        import agent_remote
-        return agent_remote.transport(profile,config,context,der,target.hostname)
+    if plain:
+        # 仅接受显式选择的私网明文配置。TLS 失败不得降级或切换投递目标。
+        wire.require(not remote and config['certificate']==config['sha256']==''
+                     and config.get('remote_origin','')==config.get('remote_backup','')=='')
+    else:
+        wire.require(target.scheme=='https')
+        der=base64.b64decode(config['certificate'],validate=True)
+        wire.require(hmac.compare_digest(hashlib.sha256(der).hexdigest(),config['sha256']))
+        context=ssl.create_default_context() if remote else ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.minimum_version=ssl.TLSVersion.TLSv1_2
+        context.load_verify_locations(cadata=der)
+        if remote:
+            import agent_remote
+            return agent_remote.transport(profile,config,context,der,target.hostname)
 
     def send(raw,headers):
         packet=wire.loads(raw)
         if packet.get('agent_id')!=agent or packet.get('task_id')!=task:
             return 403,b''
-        conn=http.client.HTTPSConnection(str(address),port,timeout=15,context=context)
+        conn=(http.client.HTTPConnection(str(address),port,timeout=15) if plain else
+              http.client.HTTPSConnection(str(address),port,timeout=15,context=context))
         try:
             conn.connect()
-            if not hmac.compare_digest(conn.sock.getpeercert(binary_form=True),der):
+            if not plain and not hmac.compare_digest(conn.sock.getpeercert(binary_form=True),der):
                 raise ssl.SSLError('unexpected endpoint certificate')
             conn.request('POST',wire.PATH,raw,{**headers,'X-Shiye-Grant':profile['grant']})
             response=conn.getresponse()
+            if 300<=response.status<400:
+                return 403,b''
             return response.status,response.read(8192)
         finally:
             conn.close()

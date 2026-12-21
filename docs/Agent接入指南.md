@@ -29,7 +29,9 @@ sample.json 是 v1 报告样例。每次导出可以依次传入多个同一 Age
 
 阅读账号进入「订阅源 → 添加订阅 → Agent 投递 → 下一步」。输入栏目名，确认本人密码后生成专用配置。点击「复制给 Agent」可以取得包含两份 JSON 的说明，只交给受信任的任务执行端。不要发到群聊、公共仓库或不受信任的第三方。配置只显示一次，超时、切换账号或进入后台后需换钥重新取得。系统剪贴板和跨设备同步记录不一定能自动清除。
 
-站点启用 HUB_PUBLIC_DELIVERY=1 后，原有有效个人凭据也可用于同一任务的异地投递。发送端需取得新版 hub.json。建议核对旧授权并撤销已停用的任务。个人发送工具需要同一版本 agent_sender.py、agent_remote.py 和 inbox_protocol.py。已配置的公网主站不可达时，可在尚未提交正文前改走备用地址。证书不匹配、明确拒绝或提交后失联不会自动切换重发。重复同一批次由服务端去重。
+使用本站工具包时，按「复制给 Agent」中的地址下载 `/api/v1/agent-kit.zip`，不发送授权信息、不跟随重定向，先核对该说明中的 SHA-256。包内包含此站点正在使用的发送程序、协议模块、示例和 README.md，无需克隆仓库。LAN 使用实际内网入口，HTTP 直投只用于可信局域网。远程请求选择已经验证的当前公网域名，使用 --remote，实际通过 /api/v1/deliver 传输；不要手工向公网 /inbox/v1/submit 发送正文。公网代理需允许精确的 GET /api/v1/agent-kit.zip。未启用公网投递时，公网不能签发或更换密钥，仍可撤销。切到另一个站点或地址重新签发时请用独立队列。
+
+站点启用 HUB_PUBLIC_DELIVERY=1 后，原有有效个人凭据也可用于同一任务的异地投递。发送端需取得新版 hub.json。建议核对旧授权并撤销已停用的任务。个人发送工具需要同一版本 agent_sender.py、agent_remote.py 和 inbox_protocol.py。旧版双域配置在主站不可达且尚未提交正文时仍可改走备用地址。新签发配置只指向本次请求的入口。证书不匹配、明确拒绝或提交后失联不会自动切换重发。重复同一批次由服务端去重。
 
 ```sh
 python -B agent_sender.py --remote --personal-profile private/grant.json --hub-config private/hub.json --queue private/daily.sqlite --input report.json

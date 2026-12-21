@@ -28,6 +28,17 @@ public class Main extends ReaderActivity {
         if(pager!=null)pager.revealNames(complete);
         if(sourceHeading!=null)sourceHeading.setText(complete?sourceName:"阅读");
     }
+    private void verifiedNames(boolean complete){
+        if(pager!=null&&complete&&feedComplete&&foreground&&hub.paired())
+            sections.verifyNames(new ReadingSections.NameScope(hub.generation(),feedBinding,feedNetwork,hub.preference(),feedRemote));
+        revealNames(complete);
+    }
+    private boolean keepColumnNames(String binding,long network){
+        if(pager==null||!foreground||!hub.paired())return false;
+        boolean remote=hub.remoteActive();
+        return (remote?hub.routesEnabled():hub.canReadLocalList())&&
+                sections.keepNames(hub.generation(),binding,network,hub.preference(),remote);
+    }
     int tab,section,version,source;
     String query="",sourceName="",cursor="",page="",selected="",cacheKey="";
     boolean searching,loading;
@@ -52,7 +63,12 @@ public class Main extends ReaderActivity {
     final SharedPreferences.OnSharedPreferenceChangeListener sessionListener=(prefs,key)->{
         if(isDestroyed()||isFinishing()||changingSession)return;
         if(key==null||"iv".equals(key)||"routeIv".equals(key)||"localListBlocked".equals(key)||
-                "preferredRoute".equals(key)||"signedOut".equals(key))tabPages.clear();
+                "preferredRoute".equals(key)||"signedOut".equals(key)){
+            tabPages.clear();
+            if("feed".equals(page)&&(!"localListBlocked".equals(key)||!hub.canReadLocalList())){
+                feedComplete=false;revealNames(false);
+            }
+        }
         if("signedOut".equals(key)&&!hub.paired()){
             activeSession=hub.generation();
             if("pair".equals(page))pair();else checkSession();
@@ -225,12 +241,9 @@ public class Main extends ReaderActivity {
             s.putBoolean("loginMode",loginPage.mode==LoginPage.Mode.LOGIN);
             s.putBoolean("registration",loginPage.mode==LoginPage.Mode.REGISTER);
             s.putBoolean("remember",loginRemember.isChecked());
-            try{
-                s.putString("pairOrigin",Hub.enteredOrigin(serverAddress.getText().toString()));
-                s.putString("pairCertificate",importedCertificate);
-            }catch(Hub.Problem invalid){
-                s.putString("pairOrigin","");
-            }
+            String draft=LoginPage.draft(serverAddress.getText().toString());
+            s.putString("pairOrigin",draft);
+            if(!draft.isEmpty())s.putString("pairCertificate",importedCertificate);
         }
     }
     private android.net.ConnectivityManager.NetworkCallback watcher;
@@ -241,6 +254,9 @@ public class Main extends ReaderActivity {
         long current=hub.network();
         if(current==watched)return;
         watched=current;tabPages.clear();
+        if("feed".equals(page)&&feedNetwork!=current&&!hub.offlineNames()){
+            feedComplete=false;revealNames(false);
+        }
         PublicLogin.clearReads();
         if(current==0||!hub.routesEnabled()||hub.preference()!=Hub.AUTO)return;
         if("feed".equals(page)&&feedNetwork!=current&&!searching){
@@ -304,6 +320,7 @@ public class Main extends ReaderActivity {
         if(pager!=null)pager.remember();
         if(readingPosition!=null)readingPosition.save();
         foreground=false;tabPages.clear();
+        if(sections!=null)sections.forgetScope();
         super.onPause();
     }
     @Override protected void onDestroy(){
@@ -382,9 +399,8 @@ public class Main extends ReaderActivity {
     void setProfile(String address,String certificate){
         importedCertificate=certificate;
         if(loginPage!=null)loginPage.clearSecrets();
-        serverAddress.setEnabled(certificate.isEmpty());
-        serverAddress.setText(address);
-        if(loginPage!=null)loginPage.profileChanged();
+        if(loginPage!=null)loginPage.bindAddress(address);
+        else serverAddress.setText(address);
         pairMessage.setText("");
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
@@ -409,14 +425,19 @@ public class Main extends ReaderActivity {
             return;
         }
         if(request!=OPEN_PROFILE||result!=RESULT_OK||data==null||data.getData()==null||!"pair".equals(page))return;
+        LoginPage editor=loginPage;
+        if(editor==null||!editor.acceptsImport())return;
         async(()->hub.profile(data.getData()),profile->{
+            if(editor!=loginPage||!editor.acceptsImport())return;
             String destination=profile.getString("origin"),cert=profile.getString("certificate");
             sessionDialog=new AlertDialog.Builder(this).setTitle("核对服务器证书")
                 .setMessage(destination+"\n\nSHA-256\n"+profile.getString("sha256")+
                     "\n\n请向管理员独立核对指纹。此证书用于验证该服务器身份。")
                 .setNegativeButton("取消",null)
-                .setPositiveButton("核对一致，导入",(d,i)->setProfile(destination,cert)).show();
-        },e->pairMessage.setText(Hub.message(e)));
+                .setPositiveButton("核对一致，导入",(d,i)->{
+                    if(editor==loginPage&&editor.acceptsImport())setProfile(destination,cert);
+                }).show();
+        },e->{if(editor==loginPage&&editor.acceptsImport())pairMessage.setText(Hub.message(e));});
     }
     void pair(){pair(LoginPage.Mode.LOGIN);}
     void pair(LoginPage.Mode mode){
@@ -495,7 +516,7 @@ public class Main extends ReaderActivity {
         cards.more=restore&&!cursor.isEmpty();
         nav();
         if(restore){
-            revealNames(feedComplete&&feedNetwork==hub.network()||hub.offlineNames());
+            verifiedNames(feedComplete&&feedNetwork==hub.network()||hub.offlineNames());
             list.setSelectionFromTop(savedIndex,savedTop);
             if(items.isEmpty())load(false);
             else if(offline)offlineHint();
@@ -513,7 +534,7 @@ public class Main extends ReaderActivity {
         TabPages.Entry entry=tabPages.lookup(hub,tab,route);
         if(entry==null)return false;
         cacheKey=route;feedNetwork=entry.network;feedBinding=entry.binding;
-        feedComplete=true;feedRemote=entry.remote;revealNames(true);
+        feedComplete=true;feedRemote=entry.remote;verifiedNames(true);
         applyPage(entry.data,false);
         if(pager!=null)restoreListSpot();
         pageHint();
@@ -564,7 +585,7 @@ public class Main extends ReaderActivity {
             hint("还没有订阅内容，点此查看或添加订阅源",()->{tab=2;reset();sources();});
             note.setTextColor(GREEN);
         }else{
-            hint(items.isEmpty()?(tab==1?"还没有收藏，点击文章旁的书签即可保存":"没有匹配的内容"):"",null);
+            hint(items.isEmpty()?(tab==1?"还没有收藏，点击文章旁的书签即可保存":ReadingSections.emptyHint(filter())):"",null);
         }
     }
     void refresh(){
@@ -598,7 +619,7 @@ public class Main extends ReaderActivity {
         loading=true;
         if(!more){
             feedNetwork=requestNetwork;feedRemote=false;feedComplete=false;
-            if(!hub.offlineNames())revealNames(false);
+            if(!hub.offlineNames()&&!keepColumnNames(requestBinding,requestNetwork))revealNames(false);
         }
         boolean resume=!more&&pager!=null&&pager.restoreSpot;
         if(pager!=null)pager.restoreSpot=false;
@@ -622,17 +643,20 @@ public class Main extends ReaderActivity {
             }
             if(more&&(!RoutePolicy.samePageScope(feedNetwork,hub.network(),feedRemote,remote)
                     ||feedComplete!=Hub.completeRead(result))){
+                revealNames(false);
                 restartList();return;
             }
             if(!more){
                 if(requestNetwork!=hub.network()){
+                    revealNames(false);
                     applyPage(new JSONObject(),false);
                     hint("网络已切换，点此重新读取",()->load(false));return;
                 }
                 feedRemote=remote;
                 feedBinding=requestBinding;
                 feedComplete=Hub.completeRead(result);
-                revealNames(feedComplete);
+                if(!feedComplete)tabPages.clear();
+                verifiedNames(feedComplete);
             }
             if(group!=null&&pager!=null){
                 sections.titles.put(group,result.getString("sectionName"));
@@ -654,7 +678,7 @@ public class Main extends ReaderActivity {
         },err->{
             loading=false;
             tabPages.clear();
-            if(err instanceof Hub.Problem problem&&problem.denied()){
+            if(!hub.offlineNames()||err instanceof Hub.Problem problem&&problem.denied()){
                 feedComplete=false;revealNames(false);
             }
             if(err instanceof Hub.Problem refused&&(refused.status==403||refused.status==401||

@@ -34,9 +34,11 @@ final class Hub {
     static String enteredOrigin(String input) throws Problem {
         String raw=input.trim();
         URI preset=URI.create(DEFAULT);
-        // 内网网页地址是填写服务器的快捷方式，认证仍使用同站点的受信连接。
-        if(raw.matches("(?i)http://"+java.util.regex.Pattern.quote(preset.getHost())+"(?::18445)?/?"))
-            return DEFAULT;
+        if(raw.regionMatches(true,0,"http://",0,7)){
+            String value=raw.endsWith("/")?raw.substring(0,raw.length()-1):raw;
+            if(value.indexOf(':',7)<0)value+=":18445";
+            return origin(value);
+        }
         if(preset.getPort()==18443 && raw.matches("(?i)(?:https?://)?"+
                 java.util.regex.Pattern.quote(preset.getHost())+":18445/?"))return DEFAULT;
         if(raw.matches("(?i)(?:https?://)?[0-9.]+:18444/?"))
@@ -50,7 +52,33 @@ final class Hub {
                 &&host.equals(URI.create(BuildConfig.SHIYE_DIRECT).getHost()))return BuildConfig.SHIYE_DIRECT;
         return uri.getPort()==443?"https://"+host:target;
     }
+    static boolean privateHttp(String target){
+        if(target==null||!target.startsWith("http://"))return false;
+        try{
+            URI uri=new URI(target).parseServerAuthority();
+            String host=uri.getHost();
+            int port=uri.getPort();
+            if(host==null||port<1||port>65535||port==18444||!target.equals("http://"+host+":"+port))return false;
+            String[] parts=host.split("[.]");
+            if(parts.length!=4)return false;
+            for(String part:parts)if(!part.matches("0|[1-9][0-9]{0,2}")||Integer.parseInt(part)>255)return false;
+            return host.startsWith("10.")||host.startsWith("192.168.")||host.equals("127.0.0.1")||
+                    parts[0].equals("172")&&Integer.parseInt(parts[1])>=16&&Integer.parseInt(parts[1])<=31;
+        }catch(URISyntaxException e){return false;}
+    }
+
+    static HttpURLConnection lanHttp(String origin,String path)throws IOException{
+        if(!privateHttp(origin)||!path.matches("[a-zA-Z0-9].*")||path.startsWith("mobile-config")||
+                path.equals("connect")||path.equals("deliver"))throw new IOException();
+        HttpURLConnection c=(HttpURLConnection)new URL(origin+"/api/v1/"+path).openConnection(Proxy.NO_PROXY);
+        c.setInstanceFollowRedirects(false);
+        c.setRequestProperty("X-Shiye-LAN","1");
+        return c;
+    }
     static String origin(String input) throws Problem {
+        String target=input.trim().toLowerCase(java.util.Locale.ROOT);
+        if(privateHttp(target))return target;
+        if(target.startsWith("http://"))throw new Problem(0,"HTTP 仅限局域网 IPv4 地址，请检查端口");
         try{
             URI u=new URI(input.trim()).parseServerAuthority();
             int port=u.getPort();
@@ -60,6 +88,17 @@ final class Hub {
                 return "https://"+u.getHost()+(port<0?"":":"+port);
         }catch(URISyntaxException ignored){}
         throw new Problem(0,"请填写 HTTPS 服务器地址，可带端口，不含路径、账号或参数");
+    }
+    private volatile String lastLan="";
+    private void checkLan(String target,String site) throws Exception {
+        if(!site.matches("[a-f0-9]{64}"))throw new IOException();
+        long net=network();
+        String key=target+"|"+site+"|"+net;
+        if(net!=0&&key.equals(lastLan))return;
+        JSONObject info=PublicLogin.fetch(target,"entry",null,null);
+        if(net!=network()||!site.equals(info.optString("lan_site"))||!"lan".equals(info.optString("mode")))
+            throw new Problem(0,"局域网或服务器已更换，请核对地址后重新登录");
+        if(net!=0)lastLan=key;
     }
     static final String ALIAS = "shiye.device.v1";
     final Context ctx;
@@ -99,6 +138,7 @@ final class Hub {
             JSONObject data=new JSONObject(new String(bytes,0,size,StandardCharsets.UTF_8));
             if(!"shiye-1".equals(data.getString("format")))throw new IOException();
             String target=origin(data.getString("origin"));
+            if(privateHttp(target))throw new IOException();
             X509Certificate cert=certificate(data.getString("certificate"));
             StringBuilder hash=new StringBuilder();
             for(byte b:MessageDigest.getInstance("SHA-256").digest(cert.getEncoded()))
@@ -164,7 +204,7 @@ final class Hub {
     }
     private String binding(){return prefs.getString("routeIv","");}
     boolean publicOnly(){return prefs.getBoolean("publicOnly",false);}
-    boolean routesDisabled(){return prefs.getBoolean("lanOnly",false);}
+    boolean routesDisabled(){return privateHttp(server())||prefs.getBoolean("lanOnly",false);}
     boolean routesEnabled(){return paired()&&!routesDisabled()&&!binding().isEmpty();}
     long network(){
         android.net.ConnectivityManager cm=ctx.getSystemService(android.net.ConnectivityManager.class);
@@ -399,11 +439,14 @@ final class Hub {
     private JSONObject prepare(String address,String action,JSONObject body,String imported,String previous) throws Exception {
         if(!previous.equals(generation()))throw new IOException();
         String target=origin(address);
+        if(privateHttp(target)&&!imported.isEmpty())throw new Problem(0,"HTTP 不使用证书，请手动填写局域网地址");
         JSONObject response=PublicLogin.exchange(ctx,target,imported,action,body);
+        if(privateHttp(target)&&(response.has("lan")||response.has("routes")))throw new IOException();
         String user=response.optString("account","");
         if(!action.equals("pair")&&(user.isEmpty()||!user.equalsIgnoreCase(body.getString("username"))))
             throw new Problem(0,"服务器返回的账号不一致");
         String base=origin(response.optString("lan",target));
+        if(privateHttp(base)&&!base.equals(target))throw new IOException();
         String cert=response.has("lan")?response.getString("certificate"):imported;
         if(!base.equals(target)&&cert.isEmpty())throw new Problem(0,"缺少内网证书，已取消登录");
         String token=response.getString("token");
@@ -416,9 +459,10 @@ final class Hub {
             else throw new Problem(0,"登录域名与服务器线路不一致");
         }
         return stage(new JSONObject().put("origin",base).put("certificate",cert)
+                .put("lanSite",privateHttp(base)?response.getString("lan_site"):"")
                 .put("token",token).put("deviceId",deviceId(token)).put("account",user)
                 .put("routes",response.optJSONObject("routes")).put("loginRoute",line).put("verifiedRoute",line)
-                .put("lanOnly",!response.has("lan")&&
+                .put("lanOnly",privateHttp(target)||!response.has("lan")&&
                         base.equals(server())&&routesDisabled()),previous);
     }
 
@@ -427,6 +471,7 @@ final class Hub {
         if(!paired()||account().isEmpty()||!remember())return null;
         JSONObject profile=new JSONObject().put("origin",server()).put("certificate",prefs.getString("certificate",""))
                 .put("account",account()).put("token",token()).put("deviceId",prefs.getString("deviceId",""))
+                .put("lanSite",prefs.getString("lanSite",""))
                 .put("lanOnly",routesDisabled()).put("preferredRoute",preference());
         if(routesEnabled())profile.put("routes",routeConfig(server(),generation(),binding()))
                 .put("loginRoute",prefs.getInt("loginRoute",RoutePolicy.LAN));
@@ -466,6 +511,7 @@ final class Hub {
         JSONObject pending=new JSONObject().put("previous",previous).put("origin",target)
                 .put("certificate",profile.getString("certificate")).put("account",profile.getString("account"))
                 .put("deviceId",profile.optString("deviceId","")).put("remember",true)
+                .put("lanSite",profile.optString("lanSite",""))
                 .put("lanOnly",profile.optBoolean("lanOnly")).put("iv",iv)
                 .put("device",Base64.encodeToString(c.doFinal(token.getBytes(StandardCharsets.UTF_8)),Base64.NO_WRAP));
         if(profile.has("savedId"))pending.put("savedId",profile.getString("savedId"))
@@ -503,6 +549,7 @@ final class Hub {
             SharedPreferences.Editor editor=prefs.edit().clear().putBoolean("lanOnly",pending.getBoolean("lanOnly"))
                     .putBoolean("remember",pending.getBoolean("remember")).putString("origin",pending.getString("origin"))
                     .putString("account",pending.getString("account")).putString("certificate",pending.getString("certificate"))
+                    .putString("lanSite",pending.optString("lanSite",""))
                     .putString("iv",pending.getString("iv")).putString("device",pending.getString("device"));
             if(!pending.getString("deviceId").isEmpty())editor.putString("deviceId",pending.getString("deviceId"));
             if(pending.has("routeIv"))editor.putBoolean("publicOnly",pending.optBoolean("publicOnly")).putInt("loginRoute",pending.getInt("loginRoute"))
@@ -543,7 +590,7 @@ final class Hub {
     }
 
     // 仅识别协议约定的错误码。不把代理返回的正文、地址或授权信息显示给用户。
-    static Problem specificProblem(int status,HttpsURLConnection connection){
+    static Problem specificProblem(int status,HttpURLConnection connection){
         if(status<400||status>=500)return null;
         try(InputStream in=connection.getErrorStream()){
             if(in==null)return null;
@@ -740,7 +787,7 @@ final class Hub {
         byte[] payload=data==null?null:data.toString().getBytes(StandardCharsets.UTF_8);
         return RoutePolicy.run(first,last,attempt->{
             boolean remote=attempt.route!=RoutePolicy.LAN;
-            HttpsURLConnection conn=null;
+            HttpURLConnection conn=null;
             try{
                 boolean signed=false,manage=false,accountRequest=false;
                 String endpoint=target,credential="";
@@ -779,10 +826,19 @@ final class Hub {
                     recent.remember(attempt.route,iv,handle,android.os.SystemClock.elapsedRealtime());
                     return new Reply(bytes,attempt.route,true);
                 }
-                conn=(HttpsURLConnection)(remote?url.openConnection(Proxy.NO_PROXY):url.openConnection());
-                if(!publicSite&&attempt.route==RoutePolicy.DIRECT)
-                    conn.setSSLSocketFactory(new RouteSocketFactory(conn.getSSLSocketFactory()));
-                if(!remote&&(DEFAULT.equals(target)||!imported.isEmpty()))conn.setSSLSocketFactory(factory(imported));
+                if(!remote&&privateHttp(target)){
+                    if(!imported.isEmpty()||switching)throw new IOException();
+                    checkLan(target,checking?candidate.optString("lanSite"):prefs.getString("lanSite",""));
+                    if(!checking)checkSession(target,imported,session,null);
+                    else if(!session.equals(generation())||!saved.current(candidate))throw new IOException();
+                    conn=lanHttp(target,path);
+                }else{
+                    HttpsURLConnection secure=(HttpsURLConnection)(remote?url.openConnection(Proxy.NO_PROXY):url.openConnection());
+                    conn=secure;
+                    if(!publicSite&&attempt.route==RoutePolicy.DIRECT)
+                        secure.setSSLSocketFactory(new RouteSocketFactory(secure.getSSLSocketFactory()));
+                    if(!remote&&(DEFAULT.equals(target)||!imported.isEmpty()))secure.setSSLSocketFactory(factory(imported));
+                }
                 if(path.equals("mobile-config")){
                     conn.setRequestProperty("X-Shiye-Mobile","1");
                     conn.setRequestProperty("X-Shiye-Roam","1");
@@ -816,7 +872,7 @@ final class Hub {
                 ||iv!=null&&(!iv.equals(binding())||!routesEnabled()))throw new IOException();
     }
 
-    private byte[] exchange(HttpsURLConnection conn,String path,String method,byte[] payload,String session,
+    private byte[] exchange(HttpURLConnection conn,String path,String method,byte[] payload,String session,
                             RoutePolicy.Attempt attempt,boolean switching,String target,String imported,String iv,boolean checking) throws Exception {
         boolean config=path.equals("mobile-config"),remote=attempt.route!=RoutePolicy.LAN;
         conn.setUseCaches(false);

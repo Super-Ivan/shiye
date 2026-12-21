@@ -36,6 +36,8 @@ class PersonalHTTP(unittest.TestCase):
     def setUp(self):
         suite.Governance.setUp(self)
         self.enterContext(patch.dict(os.environ,HUB_LOGIN_LAN='https://127.0.0.1:18443'))
+        self.enterContext(patch.object(hub,'connection',side_effect=lambda:dict(
+            format='shiye-1',certificate='QUJD',sha256=hashlib.sha256(b'ABC').hexdigest())))
         self.password=suite.MEMBER['password']
         self.grant_path='/admin/grants'
         self.form=dict(agent='demo',task='daily',name='个人日报',password=self.password)

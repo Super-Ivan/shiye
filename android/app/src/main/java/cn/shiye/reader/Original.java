@@ -130,10 +130,16 @@ public class Original extends ReaderActivity {
                     unavailable((ViewGroup)v.getParent(),"网页已停止响应，点刷新重试。");
                 return true;
             }
+            @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest req){
+                // 手机手填的 LAN HTTP 例外不用于内嵌浏览器，包括表单和子资源。
+                return "http".equalsIgnoreCase(req.getUrl().getScheme())?
+                        new WebResourceResponse("text/plain","UTF-8",new java.io.ByteArrayInputStream(new byte[0])):null;
+            }
             @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest req){
                 return !valid(req.getUrl().toString());
             }
             @Override public void onPageStarted(WebView v,String address,Bitmap icon){
+                if(address!=null&&address.regionMatches(true,0,"http:",0,5)){v.stopLoading();return;}
                 error.setVisibility(View.GONE);showUrl(address);
             }
             @Override public void doUpdateVisitedHistory(WebView v,String address,boolean reload){showUrl(address);}

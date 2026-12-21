@@ -113,6 +113,10 @@ final class ConnectionPage {
 
     private void update(){
         account.setText(hub.account().isEmpty()?"正在核对账号…":hub.account());
+        if(Hub.privateHttp(hub.server())){
+            mode.setVisibility(View.GONE);sync.setVisibility(View.GONE);
+            description.setText("当前使用 HTTP 明文，仅限可信局域网。更换服务器可切回 HTTPS。");return;
+        }
         if(hub.publicOnly()){
             mode.setVisibility(View.GONE);sync.setVisibility(View.GONE);
             description.setText("此站点使用公网地址自动连接。");return;
@@ -168,10 +172,12 @@ final class ConnectionPage {
             status.setText("已连接 · "+(hub.preference()==Hub.AUTO?"自动":"固定")+" · "+(hub.publicOnly()?"公网":LABELS[line]));
             status.setTextColor(Main.GREEN);
             String state=r.optString("route_state",hub.routesEnabled()&&!hub.prefs.getBoolean("followAll",false)?"custom":"");
-            explain(routeNotice(state,hub.routesDisabled(),hub.preference(),hub.routesEnabled()));
+            boolean plain=Hub.privateHttp(hub.server());
+            if(plain)status.setText("已连接 · 内网 HTTP");
+            explain(plain?"":routeNotice(state,hub.routesDisabled(),hub.preference(),hub.routesEnabled()));
             long expiry=r.optLong("route_expires");
             if(expiry>0&&("follow".equals(state)||"custom".equals(state)))description.append("\n线路凭据有效至 "+Main.stamp(expiry));
-            sync.setVisibility(hub.publicOnly()||!hub.routesDisabled()&&("disabled".equals(state)||"unconfigured".equals(state))?View.GONE:View.VISIBLE);
+            sync.setVisibility(plain||hub.publicOnly()||!hub.routesDisabled()&&("disabled".equals(state)||"unconfigured".equals(state))?View.GONE:View.VISIBLE);
             address.setText(r.getString("address"));
             device.setText("设备编号  "+r.getString("id"));
             usage.setText(describeQuota(r.optJSONObject("quota")));

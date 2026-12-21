@@ -60,6 +60,7 @@ public final class ReaderCheck extends Instrumentation {
         int pulls;
         int listRequests;
         Done listReply;
+        Failed listFailure;
         @Override void refresh(){
             if(getIntent().getBooleanExtra("swipe",false))pulls++;
             else super.refresh();
@@ -72,7 +73,7 @@ public final class ReaderCheck extends Instrumentation {
             // 顶栏用例只核对连接页导航，不在未配对的样例中运行网络检查。
             if(getIntent().getBooleanExtra("readingTap",false)&&"connections".equals(page))return;
             if(getIntent().getBooleanExtra("readingTap",false)&&"feed".equals(page)){
-                listRequests++;listReply=done;return;
+                listRequests++;listReply=done;listFailure=fail;return;
             }
             if(sessionDialog!=null&&sessionDialog.isShowing()&&"feed".equals(page)){
                 fail.accept(new java.io.IOException());return;
@@ -529,6 +530,7 @@ public final class ReaderCheck extends Instrumentation {
                 if(!h.routesEnabled()||h.prefs.getInt("routeCount",0)<1)throw new AssertionError("authorize");
                 if(!h.prefs.getBoolean("followAll",false))throw new AssertionError("follow");
                 checkConnectionPage(h);
+                checkGroupSwitch(h);
                 JSONObject pending=h.preparePair(Hub.enteredOrigin("127.0.0.1:19243"),"87654321",routeCert,previous);
                 if(!previous.equals(h.generation())||!h.prefs.contains("article.marker"))throw new AssertionError("early switch");
                 h.finishPair(pending);
@@ -712,6 +714,7 @@ public final class ReaderCheck extends Instrumentation {
         model.revealNames(false);
         if(!"我的分组".equals(model.label(privateId))||!h.cached(ReadingSections.PREF).toString().equals(layout.toString()))
             throw new AssertionError("denied group layout");
+        SectionNamesCheck.verify(model,privateId);
         h.prefs.edit().remove(ReadingSections.PREF).remove(ReadingSections.PREF+".at").apply();
         String scope=h.generation();
         for(int status:new int[]{401,403,410}){
@@ -804,7 +807,7 @@ public final class ReaderCheck extends Instrumentation {
                 feed.hub=h;feed.connections();
                 if(find(feed.screen,"alice")==null)throw new AssertionError("account display");
                 find(feed.screen,"切换账号").performClick();
-                if(!feed.importedCertificate.equals(routeCert)||feed.serverAddress.isEnabled())
+                if(!feed.importedCertificate.equals(routeCert)||!feed.serverAddress.isEnabled())
                     throw new AssertionError("login binding");
                 find(feed.screen,"注册账号").performClick();
                 field(feed.screen,"账号").setText("canceled_fixture");
@@ -964,6 +967,44 @@ public final class ReaderCheck extends Instrumentation {
         if(!entry.performClick()||!"connections".equals(feed.page)||find(feed.screen,"连接与设备")==null)
             throw new AssertionError("direct connection entry");
     }
+    private void checkGroupSwitch(Hub h) throws Exception {
+        String first="g-11111111111111111111111111111111",next="g-22222222222222222222222222222222";
+        String key=ReadingSections.PREF;
+        String old=h.prefs.getString(key,null),groups=h.prefs.getString("groupNames",null);
+        JSONObject config=new JSONObject().put("order",new org.json.JSONArray().put(first).put(next).put("video"))
+                .put("names",new JSONObject().put(first,"综合推荐").put(next,"Agent 日报"));
+        SampleFeed m=(SampleFeed)startActivitySync(new Intent(getTargetContext(),Main.class)
+                .putExtra("readingTap",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        Hub original=m.hub;
+        try{
+            h.prefs.edit().remove("groupNames").putString(key,config.toString()).apply();
+            runOnMainSync(()->{
+                m.hub=h;m.sections=null;m.section=0;m.tab=0;m.showFeed(false);
+            });
+            waitForIdleSync();
+            JSONObject reply=new JSONObject().put("sectionName","综合推荐").put("items",new org.json.JSONArray());
+            runOnMainSync(()->{
+                try{m.listReply.accept(reply);}catch(Exception e){throw new AssertionError(e);}
+                m.pager.select(1);
+            });
+            SystemClock.sleep(550);waitForIdleSync();
+            if(!m.loading||m.section!=1||!"综合推荐".contentEquals(m.pager.labels.get(0).getText())||
+                    !"Agent 日报".contentEquals(m.pager.labels.get(1).getText()))throw new AssertionError("group flash");
+            android.graphics.Bitmap shot=getUiAutomation().takeScreenshot();
+            try(java.io.FileOutputStream out=getTargetContext().openFileOutput("group-loading.png",0)){
+                shot.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out);
+            }finally{shot.recycle();}
+            runOnMainSync(()->m.listFailure.accept(new Hub.Problem(403,"denied",true)));
+            waitForIdleSync();
+            if(!"我的分组".contentEquals(m.pager.labels.get(1).getText()))throw new AssertionError("group leak");
+            probeResult+="; stable group tabs and refusal";
+        }finally{
+            runOnMainSync(()->{m.hub=original;m.finish();});
+            waitForIdleSync();
+            h.prefs.edit().putString(key,old).putString("groupNames",groups).apply();
+        }
+    }
+
     private void checkConnectionPage(Hub h) throws Exception {
         SampleFeed feed=(SampleFeed)startActivitySync(new Intent(getTargetContext(),Main.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -1515,7 +1556,7 @@ public final class ReaderCheck extends Instrumentation {
                 finish(Activity.RESULT_OK,result);return;
             }
             if(exitCase!=null){
-                String outcome=("subscriptions".equals(exitCase)||"pending".equals(exitCase))?
+                String outcome="lan".equals(exitCase)?LanHttpCheck.run(this,sample):("subscriptions".equals(exitCase)||"pending".equals(exitCase))?
                         SourceFormCheck.integration(this,routeCert,sample,"pending".equals(exitCase)):
                         PersonalCheck.exit(this,routeCert,sample,exitCase);
                 result.putString("exit",outcome);
@@ -1523,6 +1564,7 @@ public final class ReaderCheck extends Instrumentation {
                 return;
             }
             checkLoginRules();
+            AgentInstructionsCheck.verify();
             if(register){
                 pairedRoutes();result.putString("result","PASS registration, auto login and credential storage"+probeResult);
                 finish(Activity.RESULT_OK,result);return;

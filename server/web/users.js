@@ -179,6 +179,7 @@ window.ShiyeGrants=(()=>{
   const panel=el("grants"),form=el("grantForm"),result=el("grantResult"),config=el("grantConfig");
   const list=el("grantList"),note=el("grantNote"),create=el("grantNew"),fields=el("grantFields");
   let generation=0,timer,selected,endpoint="",connection,api;
+  let available=false,instructions="",profileText="";
   const actions={
     create:["创建授权","仅将投递配置交给可信助手。改密、停用或注销账号会撤销授权。"],
     rotate:["更换密钥","旧密钥立即失效。请将新配置交给助手，并核对桌面展示开关。"],
@@ -190,8 +191,8 @@ window.ShiyeGrants=(()=>{
     note.setAttribute("role",error?"alert":"status");note.textContent=text;
   }
   function hide(){
-    clearTimeout(timer);result.hidden=true;config.textContent="";
-    connection=null;el("grantHub").hidden=true;
+    clearTimeout(timer);result.hidden=true;config.textContent="";profileText="";
+    connection=null;instructions="";el("grantAgentCopy").hidden=el("grantHub").hidden=true;
   }
   function cancel(){
     form.hidden=true;form.reset();selected=null;
@@ -199,7 +200,7 @@ window.ShiyeGrants=(()=>{
   }
   function clear(){
     generation++;hide();cancel();message();
-    endpoint="";create.disabled=true;list.replaceChildren();el("grantRoutes").textContent="";
+    endpoint="";available=false;create.disabled=true;list.replaceChildren();el("grantRoutes").textContent="";
   }
   function reset(){clear();panel.open=false;panel.hidden=true}
   function edit(action,row,section){
@@ -224,6 +225,7 @@ window.ShiyeGrants=(()=>{
     if(row.active){
       tools.className="sourceTools";
       for(const action of [row.widget?"widget_off":"widget_on","rotate","revoke"]){
+        if(!available&&action==="rotate")continue;
         const button=document.createElement("button");
         button.textContent=actions[action][0];
         if(action==="revoke")button.className="danger";
@@ -234,7 +236,7 @@ window.ShiyeGrants=(()=>{
     return section;
   }
   function busy(value){
-    create.disabled=value;
+    create.disabled=value||!available;
     for(const button of panel.querySelectorAll("#grantList button,#grantForm button"))button.disabled=value;
   }
   // 复制配置后转到别的页面，避免再回本页时凭据仍然可见。
@@ -250,9 +252,11 @@ window.ShiyeGrants=(()=>{
       const data=await api("/admin/grants");
       if(id!==generation||!panel.open)return;
       endpoint=data.endpoint;
-      el("grantRoutes").textContent=data.remote_origin?
-        "本站可从内网或公网投递。请将 grant.json 和 hub.json 私下交给同一助手。":
-        "本站已启用内网投递。请将配置私下交给能访问内网的助手。";
+      available=data.delivery_mode!=="unavailable";
+      el("grantRoutes").textContent=!available?"当前线路无法投递，暂不能创建授权或更换密钥。已有授权仍可撤销。":
+        data.delivery_mode==="remote"||(!data.delivery_mode&&data.remote_origin)?
+        "本站支持加密公网投递。请将配置私下交给可信助手。":
+        "本站使用内网投递。请将配置私下交给能访问本站内网的助手。";
       list.replaceChildren(...data.grants.map(render));
       message(data.grants.length?"":"还没有投递授权。");
       busy(false);
@@ -262,9 +266,57 @@ window.ShiyeGrants=(()=>{
       message(e.message,true);
     }
   };
+  function prepareGrant(row){
+    const {id:grant,agent,task,key,kit_sha256:digest,delivery_mode:mode,connection:c}=row;
+    const profile=JSON.stringify({kind:"shiye-personal-v1",endpoint,grant,agent,task,key});
+    if(!endpoint||!key)throw Error("未取得完整配置，请重新展开列表并更换密钥。");
+    if(mode===undefined){
+      // 旧站点没有本站工具包，仍支持手动保存原有配置。
+      if(c?.format==="shiye-1"&&c.origin+"/inbox/v1/submit"===endpoint&&c.certificate&&c.sha256)
+        connection={format:c.format,origin:c.origin,certificate:c.certificate,sha256:c.sha256,
+                    remote_origin:c.remote_origin,remote_backup:c.remote_backup};
+    }else{
+      const invalid=Error("投递配置与线路不匹配，请核对站点后更换密钥。");
+      const remote=mode==="remote",hex=/^[a-f0-9]{64}$/;
+      if(!c||c.format!=="shiye-1"||row.endpoint!==c.origin+"/inbox/v1/submit"||
+          ![grant,key,digest].every(v=>typeof v==="string")||
+          !hex.test(digest)||!hex.test(key)||!/^[a-f0-9]{32}$/.test(grant)||
+          ![agent,task].every(v=>typeof v==="string"&&/^[a-z][a-z0-9_-]{0,47}$/.test(v)))throw invalid;
+      let site;
+      try{site=new URL(c.origin)}catch{throw invalid}
+      const plain=site.protocol==="http:";
+      if((site.origin!==c.origin&&!(mode==="lan"&&c.origin===site.origin+(plain?":80":":443")))||
+          site.port==="0"||(!plain&&site.protocol!=="https:"))throw invalid;
+      if(remote){
+        if(plain||c.remote_origin!==c.origin||site.hostname.length>253||
+           !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(site.hostname))throw invalid;
+      }else if(mode!=="lan"||c.remote_origin||!/^(?:10\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.|127\.0\.0\.1$)/.test(site.hostname)||
+               !/^\d+\.\d+\.\d+\.\d+$/.test(site.hostname))throw invalid;
+      if(plain&&(c.certificate||c.sha256))throw invalid;
+      if(!plain&&(typeof c.certificate!=="string"||!/^[A-Za-z0-9+/]+={0,2}$/.test(c.certificate)||
+          typeof c.sha256!=="string"||!hex.test(c.sha256)))throw invalid;
+      connection={format:c.format,origin:c.origin,certificate:plain?"":c.certificate,sha256:plain?"":c.sha256};
+      if(remote)connection.remote_origin=c.origin;
+      const folder="../shiye-private/"+grant+"/";
+      const trust=plain?"只在可信内网使用明文 HTTP。":remote?"":"用 hub.json 中的 certificate（Base64 DER）核验证书。";
+      instructions="请用 Python 3.11+ 接入拾页个人投递。保存以下配置到 "+folder+
+        "，仅本人可读写（Linux 文件权限 600），不要公开或转发密钥。\ngrant.json\n"+profile+
+        "\nhub.json\n"+JSON.stringify(connection)+"\n下载本站工具包 "+c.origin+
+        "/api/v1/agent-kit.zip ，不携带密钥或登录信息，不跟随重定向。"+trust+
+        "解压前核对 ZIP 的 SHA-256 为 "+digest+"，不符即停止。解压后在工具目录阅读 README.md。\n"+
+        "按 sample.json 在配置目录生成 report.json，agent_id="+agent+"，task_id="+task+
+        "。每批使用唯一 batch_id，重试不改原批次。先用虚构内容试投并反馈回执。\n"+
+        (remote?"公网使用 --remote，实际请求 "+c.origin+"/api/v1/deliver，勿直接向公网提交明文。\n":"")+
+        "python -B agent_sender.py "+(remote?"--remote ":"")+"--personal-profile "+folder+"grant.json --hub-config "+
+        folder+"hub.json --queue "+folder+"daily.sqlite --input "+folder+"report.json";
+    }
+    config.textContent=profile;profileText=profile;
+    el("grantHub").hidden=!connection;
+    el("grantAgentCopy").hidden=!instructions;
+  }
   form.onsubmit=async event=>{
     event.preventDefault();
-    if(!selected||panel.hidden||!panel.open||create.disabled)return;
+    if(!selected||panel.hidden||!panel.open||el("grantSubmit").disabled)return;
     const id=generation,{action,id:key,section}=selected,adding=action==="create";
     const password=el("grantPassword").value;
     el("grantPassword").value="";
@@ -284,17 +336,10 @@ window.ShiyeGrants=(()=>{
       list.prepend(node);message("已保存。");
       if(adding||action==="rotate"){
         endpoint=row.endpoint||endpoint;
-        if(!endpoint||!row.key)throw Error("未取得完整配置，请重新展开列表并更换密钥。");
-        config.textContent=JSON.stringify({kind:"shiye-personal-v1",endpoint,grant,agent,task,key:row.key});
-        const c=row.connection;
-        if(c?.format==="shiye-1"&&c.origin+"/inbox/v1/submit"===endpoint&&c.certificate&&c.sha256){
-          connection={format:c.format,origin:c.origin,certificate:c.certificate,sha256:c.sha256,
-                      remote_origin:c.remote_origin,remote_backup:c.remote_backup};
-          el("grantHub").hidden=false;
-        }
+        prepareGrant(row);
         if(document.hidden){hide();message("已保存。如需新配置，请更换密钥。");return}
         result.hidden=false;timer=setTimeout(hide,60000);
-        el("grantCopy").focus();
+        el(instructions?"grantAgentCopy":"grantCopy").focus();
       }
     }catch(e){if(id===generation)message(e.message,true)}
     finally{if(id===generation)busy(false)}
@@ -309,19 +354,29 @@ window.ShiyeGrants=(()=>{
     a.href=url;a.download="hub.json";a.click();
     setTimeout(()=>URL.revokeObjectURL(url),60000);
   };
-  el("grantCopy").onclick=async()=>{
-    const value=config.textContent;
-    if(!value)return;
+  async function copy(value){
+    const saved=config.textContent,id=generation;
+    let manual=false;
+    if(result.hidden||!value)return;
     try{
       if(navigator.clipboard)await navigator.clipboard.writeText(value);
       else{
+        config.textContent=value;
         config.focus();window.getSelection().selectAllChildren(config);
         if(!document.execCommand("copy"))throw Error();
       }
-      if(value===config.textContent)message("已复制投递配置。");
+      if(id===generation&&!result.hidden&&(config.textContent===saved||config.textContent===value))
+        message(value===instructions?"已复制接入说明和投递配置。":"已复制投递配置。");
     }catch{
-      if(value===config.textContent)message("请手动选中上方配置并复制。",true);
+      if(id===generation&&!result.hidden&&value===instructions){
+        manual=true;config.textContent=value;config.focus();window.getSelection().selectAllChildren(config);
+        message("已选中完整说明，请手动复制。",true);
+      }else if(id===generation&&!result.hidden)message("复制失败，请手动保存配置。",true);
+    }finally{
+      if(!manual&&!result.hidden&&config.textContent===value)config.textContent=saved;
     }
-  };
+  }
+  el("grantCopy").onclick=()=>copy(profileText);
+  el("grantAgentCopy").onclick=()=>copy(instructions);
   return {reset,bind:client=>{api=client}};
 })();

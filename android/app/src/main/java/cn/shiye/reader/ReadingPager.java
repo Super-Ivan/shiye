@@ -135,7 +135,9 @@ final class ReadingPager {
         m.sections.revealNames(yes);
         for(int i=0;i<labels.size();i++){
             String name=m.sections.name(i);
-            labels.get(i).setText(name);labels.get(i).setContentDescription(name);
+            if(!name.contentEquals(labels.get(i).getText())){
+                labels.get(i).setText(name);labels.get(i).setContentDescription(name);
+            }
         }
     }
     void rename(int index){
@@ -156,7 +158,7 @@ final class ReadingPager {
         neighbor=new Pane(next,new ArrayList<>());
         neighbor.restore();
         if(neighbor.rows.isEmpty()){
-            neighbor.note.setText(!neighbor.cached?"正在读取…":"没有匹配的内容");
+            neighbor.note.setText(!neighbor.cached?"正在读取…":ReadingSections.emptyHint(key));
             neighbor.note.setVisibility(View.VISIBLE);
         }
     }
@@ -208,9 +210,9 @@ final class ReadingPager {
             m.section=target;m.version++;m.loading=false;
             m.sourceStatus=null;m.offline=false;m.cursor=neighbor.next;m.savedIndex=m.savedTop=0;
             neighbor.attach();
-            m.list.announceForAccessibility(m.sections.name(target));
             restoreSpot=!neighbor.cached;
             if(!neighbor.cached)m.load(false);
+            m.list.announceForAccessibility(m.sections.name(target));
         }
         float distance=Math.abs(end-offset);
         float fraction=distance/Math.max(1,host.getWidth());

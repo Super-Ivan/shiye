@@ -10,6 +10,21 @@ final class ReadingSections {
     final Map<String,String> titles=new LinkedHashMap<>(),aliases=new HashMap<>();
 
     private boolean showNames;
+    // 仅保留当前栏目栏已经显示过的名称，不授予任何列表、正文或离线缓存权限。
+    static final class NameScope {
+        final String session,binding;
+        final long network;
+        final int preference;
+        final boolean remote;
+        NameScope(String session,String binding,long network,int preference,boolean remote){
+            this.session=session;this.binding=binding;this.network=network;this.preference=preference;this.remote=remote;
+        }
+        boolean matches(String current,String route,long handle,int mode,boolean external){
+            return network!=0&&network==handle&&!session.isEmpty()&&session.equals(current)&&
+                binding.equals(route)&&preference==mode&&remote==external;
+        }
+    }
+    private NameScope verified;
     ReadingSections(Hub hub){
         showNames=hub.offlineNames();
         for(int i=0;i<Main.FILTERS.length;i++)titles.put(Main.FILTERS[i],Main.NAMES[i]);
@@ -41,7 +56,19 @@ final class ReadingSections {
         }
         ordered.forEach((label,id)->titles.put(id,label));
     }
-    void revealNames(boolean yes){showNames=yes;}
+    void revealNames(boolean yes){showNames=yes;if(!yes)verified=null;}
+    void verifyNames(NameScope scope){verified=scope;revealNames(scope!=null);}
+    void forgetScope(){verified=null;}
+    boolean keepNames(String session,String binding,long network,int preference,boolean remote){
+        return verified!=null&&verified.matches(session,binding,network,preference,remote);
+    }
+    static String emptyHint(String filter){
+        return switch(filter){
+            case "hot" -> "暂无可见榜单。热榜显示内置的微博热搜。请用主阅读账号在「订阅源 → 平台热榜」检查开关。";
+            case "knowledge" -> "暂无知识内容。请用主阅读账号打开 Hub 网页，选择「从 FeedBridge 导入笔记」，或启用已配置的本地知识源。";
+            default -> "没有匹配的内容";
+        };
+    }
     String label(String key){
         if(!showNames)return group(key)?"我的分组":titles.get(key);
         return aliases.getOrDefault(key,titles.get(key));

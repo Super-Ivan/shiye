@@ -88,6 +88,11 @@ def transport(profile,config,context,der,hostname):
     backup=config.get('remote_backup','')
     wire.require(isinstance(backup,str) and backup!=primary)
     sites=[(site,origin(site)) for site in ([primary,backup] if backup else [primary])]
+    if primary==config['origin'] and not backup:
+        # 单一公网入口不披露内网地址。内层凭固定的 DER 核实 Hub 身份，
+        # OpenSSL 继续核验证书链及有效期，外层独立按系统 CA 和域名核验。
+        wire.require(context.verify_mode==ssl.CERT_REQUIRED and der)
+        context.check_hostname=False
     outer=ssl.create_default_context()
     outer.minimum_version=ssl.TLSVersion.TLSv1_2
 

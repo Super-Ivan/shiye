@@ -71,8 +71,14 @@ final class PublicLogin {
         if("lan".equals(entry.optString("mode"))){
             if(!local&&factory==null)
                 throw new Hub.Problem(403,"此地址是内网入口，请先导入该 Hub 的连接配置");
+            if(Hub.privateHttp(target)){
+                String site=entry.optString("lan_site");
+                if(!site.matches("[a-f0-9]{64}"))throw new Hub.Problem(0,"此服务暂不支持手机 HTTP 直连");
+                return fetch(target,action,body,null).put("lan_site",site);
+            }
             return fetch(target,action,body,factory);
         }
+        if(Hub.privateHttp(target))throw new Hub.Problem(403,"HTTP 仅用于内网直连");
         if(!"remote".equals(entry.optString("mode")))throw new Hub.Problem(403,"该入口没有开启远程登录");
         if("pair".equals(action))throw new Hub.Problem(403,"公网请使用账号密码，配对码只在内网使用");
         boolean cloud=entry.optBoolean("public_only")&&!local&&factory==null
@@ -136,15 +142,18 @@ final class PublicLogin {
         return fetch(origin,path,data,factory,origin.equals(BuildConfig.SHIYE_DIRECT));
     }
     private static JSONObject fetch(String origin,String path,JSONObject data,SSLSocketFactory factory,boolean direct) throws Exception {
-        HttpsURLConnection c=(HttpsURLConnection)new URL(origin+"/api/v1/"+path).openConnection(Proxy.NO_PROXY);
+        boolean plain=Hub.privateHttp(origin);
+        if(plain&&(direct||factory!=null||!path.matches("entry|login|register|pair")))throw new IOException();
+        HttpURLConnection c=plain?Hub.lanHttp(origin,path):
+                (HttpsURLConnection)new URL(origin+"/api/v1/"+path).openConnection(Proxy.NO_PROXY);
         try{
             c.setInstanceFollowRedirects(false);c.setUseCaches(false);
             c.setConnectTimeout(path.equals("entry")?(origin.equals(Hub.DEFAULT)?1600:3600):5500);
             c.setReadTimeout(path.equals("entry")?4000:path.equals("connect")?35000:10000);
             c.setRequestProperty("Cache-Control","no-store");
-            if(factory!=null)c.setSSLSocketFactory(factory);
+            if(factory!=null)((HttpsURLConnection)c).setSSLSocketFactory(factory);
             else if(direct)
-                c.setSSLSocketFactory(new RouteSocketFactory(c.getSSLSocketFactory()));
+                ((HttpsURLConnection)c).setSSLSocketFactory(new RouteSocketFactory(((HttpsURLConnection)c).getSSLSocketFactory()));
             if(data!=null){
                 byte[] bytes=data.toString().getBytes(StandardCharsets.UTF_8);
                 c.setRequestMethod("POST");c.setDoOutput(true);

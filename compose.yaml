@@ -36,7 +36,7 @@ services:
     logging: &limits
       options: { max-size: "5m", max-file: "2" }
   hub:
-    image: shiye/reader-hub:live-0.32.0
+    image: shiye/reader-hub:live-0.33.0
     build:
       context: ./server
       network: host
@@ -52,6 +52,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     environment:
       HUB_SCHEDULE: "1"
+      HUB_PORT: "${HUB_PORT:-18443}"
       HUB_BROWSER_DIR: /browser
       HUB_ACCOUNTS_DIR: /accounts
       HUB_REGISTRATION: "${HUB_REGISTRATION:-closed}"

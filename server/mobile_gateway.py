@@ -184,6 +184,7 @@ def wrap(app):
         env.pop('shiye.mobile',None)
         env.pop('shiye.origin',None)
         env.pop('shiye.web',None)
+        env.pop('shiye.lan_app',None)
         env.pop('shiye.connect',None)
         env.pop('shiye.console',None)
         sock = env.get('gunicorn.socket')
@@ -203,7 +204,19 @@ def wrap(app):
                 return _error(403)(env,start)
             if client not in network or any(str(client)==p for _,p in allowed.values()):
                 return _error(403)(env,start)
-            env['shiye.web']=app_origin
+            # 仅此固定监听、站点和真实 LAN 对端可进入。应用不使用网页会话。
+            path=env.get('PATH_INFO','')
+            client_api=env.get('HTTP_X_SHIYE_LAN')=='1' and path.startswith('/api/v1/')
+            sender=path=='/inbox/v1/submit' and env.get('HTTP_X_SHIYE_GRANT')
+            if client_api or sender:
+                if (any(k in env for k in ('HTTP_COOKIE','HTTP_ORIGIN','HTTP_SEC_FETCH_SITE','HTTP_REFERER'))
+                        or env.get('HTTP_AUTHORIZATION','').startswith('Admin ')
+                        or path in ('/api/v1/connect','/api/v1/deliver','/api/v1/mobile-config')
+                        or path.startswith('/api/v1/console')):
+                    return _error(403)(env,start)
+                env['shiye.lan_app']='http://'+web
+            else:
+                env['shiye.web']=app_origin
             return app(env,start)
         origin,peer = allowed.get(env.get('HTTP_HOST'),(None,None))
         if port!=8444:
@@ -231,7 +244,8 @@ def wrap(app):
             ('GET','/api/v1/entry'),('POST','/api/v1/connect')}
         delivery=feature('DELIVERY') and method=='POST' and path=='/api/v1/deliver'
         console=feature('CONSOLE') and (path==CONSOLE or path.startswith(CONSOLE+'/'))
-        opening=opening or delivery
+        kit=feature('DELIVERY') and method=='GET' and path=='/api/v1/agent-kit.zip'
+        opening=opening or delivery or kit
         if not console and not opening and (method not in _ROUTES or not _ROUTES[method].fullmatch(path)):
             return reject(env,start,'route')
         if env.get('SCRIPT_NAME') or env.get('RAW_URI')!=target:

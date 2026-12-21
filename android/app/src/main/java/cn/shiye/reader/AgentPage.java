@@ -17,6 +17,7 @@ final class AgentPage extends AccountPage {
     private LinearLayout list;
     private TextView create;
     private final TextView route;
+    private boolean available=true;
 
     static void show(Main m){new AgentPage(m).load();}
     private AgentPage(Main m){
@@ -26,7 +27,8 @@ final class AgentPage extends AccountPage {
         m.gap(intro,7);
         route=m.text("创建授权，复制给可信的 Agent。首次收到文章后，栏目会出现在订阅源里。",14,MUTED,false);
         intro.addView(route);
-        details(intro,"助手只能向指定栏目写入，不能读取你的资料。有公开 RSS 地址时可直接添加订阅。");
+        details(intro,"助手只能向指定栏目投递，不能读取你的订阅和文章。");
+        m.gap(body,16);
         body.addView(notice);
         list=m.box(false);body.addView(list);
     }
@@ -34,9 +36,11 @@ final class AgentPage extends AccountPage {
         busy=true;list.removeAllViews();message("正在读取授权…",false);
         m.async(()->request("grants",null),result->{
             JSONArray rows=result.getJSONArray("grants");
-            route.setText((publicAddress(result.optString("remote_origin"))
-                    ?"支持异地加密投递，助手无需连接内网。":"此站点需要助手能访问 Hub 内网。")+
-                    "创建授权并复制给可信的 Agent，收到首篇文章后即可在订阅源中查看。");
+            available=!"unavailable".equals(result.optString("delivery_mode"));
+            route.setText(available?(!isRemote(result)?
+                    "请让能访问本站内网的助手投递。":"可通过公网加密投递。")+
+                    "创建授权后复制给可信的助手，收到首篇文章后即可在订阅源中查看。":
+                    "当前线路无法投递，暂不能创建授权或更换密钥。已有授权仍可撤销。");
             entries.clear();
             for(int i=0;i<rows.length();i++)entries.add(publicRow(rows.getJSONObject(i)));
             busy=false;render();message("",false);
@@ -54,6 +58,7 @@ final class AgentPage extends AccountPage {
     private void render(){
         list.removeAllViews();
         create=m.primary("创建授权",()->edit(null,"create"));list.addView(create);
+        create.setEnabled(available);
         m.gap(list,16);
         list.addView(m.text("我的授权  ·  "+hub.account(),15,MUTED,true));
         int revoked=0;
@@ -71,7 +76,8 @@ final class AgentPage extends AccountPage {
                     ()->edit(row,visible?"widget_off":"widget_on")));
             m.line(panel);
             LinearLayout controls=m.box(true);panel.addView(controls);
-            m.fill(controls,m.action("更换密钥",()->edit(row,"rotate")));
+            TextView rotate=m.action("更换密钥",()->edit(row,"rotate"));
+            rotate.setEnabled(available);m.fill(controls,rotate);
             TextView revoke=m.action("撤销授权",()->edit(row,"revoke"));
             revoke.setTextColor(RED);m.fill(controls,revoke);
         }
@@ -145,7 +151,7 @@ final class AgentPage extends AccountPage {
                 if(adding||"rotate".equals(action))offer(result);
                 else Shelf.refresh(m);
             },e->{
-                busy=false;create.setEnabled(true);
+                busy=false;create.setEnabled(available);
                 message(Hub.message(e),true);m.toast(Hub.message(e));
             });
         });
@@ -156,6 +162,10 @@ final class AgentPage extends AccountPage {
         JSONObject connection=row.optJSONObject("connection");
         return row.optString(field,connection==null?"":connection.optString(field));
     }
+    private static boolean isRemote(JSONObject row){
+        return row.has("delivery_mode")?"remote".equals(row.optString("delivery_mode")):
+                !remote(row,"remote_origin").isEmpty();
+    }
     private static boolean publicAddress(String address){
         try{
             java.net.URI u=new java.net.URI(address).parseServerAuthority();
@@ -165,19 +175,40 @@ final class AgentPage extends AccountPage {
                     port!=0&&port!=443&&port<=65535&&address.equals("https://"+host+(port<0?"":":"+port));
         }catch(java.net.URISyntaxException e){return false;}
     }
+    private static boolean privateAddress(String address){
+        try{
+            java.net.URI u=new java.net.URI(address).parseServerAuthority();
+            String host=u.getHost();
+            int port=u.getPort();
+            if(host==null||port==0||port>65535||!("https".equals(u.getScheme())||
+                    ("http".equals(u.getScheme())&&port>0)))return false;
+            String[] parts=host.split("\\.");
+            if(parts.length!=4||!address.equals(u.getScheme()+"://"+host+(port<0?"":":"+port)))return false;
+            for(String part:parts)if(!part.matches("0|[1-9][0-9]{0,2}")||Integer.parseInt(part)>255)return false;
+            return host.startsWith("10.")||host.startsWith("192.168.")||host.equals("127.0.0.1")||
+                    parts[0].equals("172")&&Integer.parseInt(parts[1])>=16&&Integer.parseInt(parts[1])<=31;
+        }catch(java.net.URISyntaxException e){return false;}
+    }
 
     // 只允许协议规定的字段进入 Agent 指令。栏目名和正文均不参与指令拼接。
     static String instructions(JSONObject row) throws JSONException {
         JSONObject input=row.getJSONObject("connection");
         String id=row.getString("id"),agent=row.getString("agent"),task=row.getString("task");
         String origin=input.getString("origin"),endpoint=row.getString("endpoint");
-        String direct=remote(row,"remote_origin"),backup=remote(row,"remote_backup");
-        boolean external=!direct.isEmpty();
-        String key=row.getString("key"),cert=input.getString("certificate"),hash=input.getString("sha256");
+        boolean legacy=!row.has("delivery_mode");
+        String mode=row.optString("delivery_mode"),digest=row.optString("kit_sha256");
+        String direct=legacy?remote(row,"remote_origin"):input.optString("remote_origin");
+        String backup=legacy?remote(row,"remote_backup"):"";
+        boolean external=!direct.isEmpty(),plain=origin.startsWith("http://");
+        String key=row.getString("key"),cert=input.optString("certificate"),hash=input.optString("sha256");
+        if(!legacy&&(!digest.matches("[a-f0-9]{64}")||
+                !(external?"remote".equals(mode)&&origin.equals(direct):"lan".equals(mode))))
+            throw new JSONException("invalid delivery route");
+        boolean trusted=plain?!external&&!legacy&&cert.isEmpty()&&hash.isEmpty():
+                cert.matches("[A-Za-z0-9+/]+={0,2}")&&hash.matches("[a-f0-9]{64}");
         if(!valid(agent)||!valid(task)||!id.matches("[a-f0-9]{32}")||!key.matches("[a-f0-9]{64}")||
-                !"shiye-1".equals(input.getString("format"))||!cert.matches("[A-Za-z0-9+/]+=*")||
-                !hash.matches("[a-f0-9]{64}")||
-                !origin.matches("https://[0-9.]+(:[0-9]{1,5})?")&&!(external&&publicAddress(origin))||
+                !"shiye-1".equals(input.getString("format"))||!trusted||
+                !privateAddress(origin)&&!(external&&publicAddress(origin))||
                 external&&!publicAddress(direct)||!backup.isEmpty()&&(!external||!publicAddress(backup)||backup.equals(direct))||
                 !endpoint.equals(origin+"/inbox/v1/submit"))throw new JSONException("invalid grant");
         JSONObject grant=new JSONObject().put("kind","shiye-personal-v1").put("endpoint",endpoint)
@@ -187,15 +218,16 @@ final class AgentPage extends AccountPage {
         if(external)config.put("remote_origin",direct);
         if(!backup.isEmpty())config.put("remote_backup",backup);
         String folder="../shiye-private/"+id+"/";
-        return "请接入拾页个人投递。"+(external?"优先使用 --remote 加密投递，无需访问内网。":"请使用可访问 Hub 内网的主机。")+
-                "先核对站点和证书指纹，用虚构内容试投并反馈回执。不要公开或转发密钥。\n"+
-                "使用 Python 3.11+ 和匹配的拾页仓库 https://github.com/Super-Ivan/shiye 。"+
-                "从仓库根目录操作，参考 docs/Agent接入指南.md，将以下文件保存在仓库外的 "+folder+
-                "（仅本人可读写，Linux 文件权限 600）。\n"+
+        String kit=legacy?"请向站点管理员索取匹配的投递工具和示例，按随包说明操作。":
+                "下载本站工具包 "+origin+"/api/v1/agent-kit.zip ，不携带密钥或登录信息，不跟随重定向。"+
+                (plain?"仅在可信内网使用明文 HTTP。":external?"":"用 hub.json 的 certificate（Base64 DER）核验证书。")+
+                "解压前核对 ZIP 的 SHA-256 为 "+digest+"，不符即停止。解压后在工具目录阅读 README.md。";
+        return "请接入拾页个人投递，使用 Python 3.11+。"+(external?"使用 --remote 加密投递，实际请求 "+origin+"/api/v1/deliver，勿直接向公网提交明文。":"请使用可访问本站内网的主机。")+
+                "只把以下配置保存在 "+folder+"（仅本人可读写，Linux 文件权限 600），不要公开或转发密钥。\n"+
                 "grant.json\n"+grant+"\nhub.json\n"+config+"\n"+
-                "按 docs/Agent投递示例.json 在同目录生成 report.json，agent_id="+agent+"，task_id="+task+
-                "，每批使用唯一 batch_id，重试不改原批次。\n"+
-                "python -B server/agent_sender.py "+(external?"--remote ":"")+"--personal-profile "+folder+"grant.json --hub-config "+folder+"hub.json "+
+                kit+"\n按"+(legacy?"随包示例":" sample.json")+" 在配置目录生成 report.json，agent_id="+agent+"，task_id="+task+
+                "，每批使用唯一 batch_id，重试不改原批次。先用虚构内容试投并反馈回执。\n"+
+                "python -B agent_sender.py "+(external?"--remote ":"")+"--personal-profile "+folder+"grant.json --hub-config "+folder+"hub.json "+
                 "--queue "+folder+"daily.sqlite --input "+folder+"report.json";
     }
     private void offer(JSONObject result){
@@ -204,8 +236,10 @@ final class AgentPage extends AccountPage {
         String[] pending=new String[1];
         try{pending[0]=instructions(result);}
         catch(JSONException invalid){message(fallback,true);return;}
+        String site=result.optJSONObject("connection").optString("origin");
         AlertDialog d=new AlertDialog.Builder(m).setTitle("投递配置已生成")
-                .setMessage((remote(result,"remote_origin").isEmpty()?"当前需从内网投递。":"已包含异地加密投递说明。")+
+                .setMessage("投递站点："+site+"\n\n"+(isRemote(result)?"已包含公网加密投递说明。":result.optString("endpoint").startsWith("http://")?
+                        "本次使用明文 HTTP，仅限可信内网。":"当前需从内网投递。")+
                         "配置含专用密钥，60 秒内可复制一次。只交给可信助手，请留意剪贴板同步。")
                 .setNegativeButton("关闭",null)
                 .setPositiveButton("复制给 Agent",null).create();

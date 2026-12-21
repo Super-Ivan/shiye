@@ -102,8 +102,34 @@ class PhoneOwner(unittest.TestCase):
                 first=hub.reader_login(dict(username=setup.USER,password=self.password),True)
                 self.assertEqual(first['lan'],DIRECT)
                 self.assertTrue(first['routes']['public_only'])
-                self.assertEqual(hub._inbox_endpoint(),DIRECT+'/inbox/v1/submit')
+                self.assertEqual(hub._delivery()['delivery_mode'],'unavailable')
+                with patch.dict(os.environ,HUB_PUBLIC_DELIVERY='1'):
+                    self.assertEqual(hub._inbox_endpoint(),DIRECT+'/inbox/v1/submit')
             self.assertEqual(self.inner('profile',credential=first['routes']['direct_token'])['username'],setup.USER)
+
+    def test_backup_delivery_and_download_scope(self):
+        import agent_kit
+        with patch.dict(os.environ,HUB_PUBLIC_DELIVERY='1'),patch.object(
+                hub,'connection',side_effect=lambda:dict(format='shiye-1',certificate='QUJD',sha256=hashlib.sha256(b'ABC').hexdigest())):
+            result=self.inner('grants',dict(agent='visitor',task='test',name='Test',password=self.password),
+                              credential=self.routes['backup_token'],origin=BACKUP)
+            self.assertEqual(result['connection']['origin'],BACKUP)
+            self.assertEqual(result['endpoint'],BACKUP+'/inbox/v1/submit')
+            self.assertEqual(result['connection']['remote_origin'],BACKUP)
+            self.assertNotIn(DIRECT,repr(result))
+            self.assertNotIn(setup.LAN,repr(result))
+            for origin in (DIRECT,BACKUP):
+                def get(path,**kw):
+                    return self.api.get(path,base_url=origin.replace('https:','http:'),
+                                environ_overrides={'gunicorn.socket':Listener(8444)},**kw)
+                response=get(agent_kit.PATH)
+                self.assertEqual(response.status_code,200)
+                self.assertEqual(hashlib.sha256(response.data).hexdigest(),result['kit_sha256'])
+                self.assertNotIn(result['key'].encode(),response.data)
+                self.assertEqual(get(agent_kit.PATH+'?x=1').status_code,403)
+                self.assertEqual(get(agent_kit.PATH,headers=self.auth).status_code,403)
+                with patch.dict(os.environ,HUB_PUBLIC_DELIVERY='0'):
+                    self.assertEqual(get(agent_kit.PATH).status_code,403)
 
     def test_device_scope_and_site_policy(self):
         self.assertEqual(self.inner('profile')['username'],setup.USER)
@@ -172,6 +198,7 @@ class PhoneOwner(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('openssl'),'temporary TLS certificate')
     def test_grant_and_connection(self):
+        self.enterContext(patch.dict(os.environ,HUB_PUBLIC_DELIVERY='1'))
         crt,key=self.root/'test.crt',self.root/'test.key'
         subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost',
                         '-keyout',key,'-out',crt],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -181,6 +208,12 @@ class PhoneOwner(unittest.TestCase):
         self.inner('grants',dict(form,recipient='other'),400)
         self.assertEqual(self.signed('self/grants').status_code,403)
         created=self.inner('grants',form)
+        self.assertEqual(created['delivery_mode'],'remote')
+        self.assertEqual(created['connection']['origin'],DIRECT)
+        self.assertEqual(created['connection']['remote_origin'],DIRECT)
+        self.assertNotIn('remote_backup',created['connection'])
+        self.assertNotIn(setup.LAN,repr(created))
+        self.assertEqual(created['kit_sha256'],hub.agent_kit.bundle()[1])
         self.assertEqual(created['endpoint'],created['connection']['origin']+'/inbox/v1/submit')
         self.assertEqual(hashlib.sha256(base64.b64decode(created['connection']['certificate'])).hexdigest(),
                          created['connection']['sha256'])
@@ -189,6 +222,10 @@ class PhoneOwner(unittest.TestCase):
         new=self.inner(path,dict(action='rotate',password=self.password))
         self.assertNotEqual(created['key'],new['key'])
         self.inner(path,dict(action='rotate'),400)
+        with patch.dict(os.environ,HUB_PUBLIC_DELIVERY='0'):
+            self.assertEqual(self.inner('grants')['delivery_mode'],'unavailable')
+            self.inner(path,dict(action='rotate',password=self.password),403)
+            self.assertTrue(self.inner('grants')['grants'][0]['active'])
         self.assertTrue(self.inner(path,dict(action='widget_on'))['widget'])
         self.assertFalse(self.inner(path,dict(action='revoke'))['active'])
 
