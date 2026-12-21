@@ -26,7 +26,11 @@ class Contract(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         store.DATA=Path(folder.name)
-        store.init()
+        # 延续 0.33 既有库合同，包括旧笔记和 B 站动态的固定 ID。
+        existing=[('本地手册',feeds.BRIDGE,'knowledge'),*feeds.DEFAULTS]
+        existing.insert(5,('B 站 · 动态','route:bilibili/user/dynamic/2267573','subscription'))
+        with patch.object(store,'DEFAULTS',existing):
+            store.init()
         self.api=hub.app.test_client()
         with store.db(True) as c:
             c.execute('INSERT INTO pairing VALUES(?,?,5)',(feeds.digest('12345678'),store.now()+60))
@@ -302,13 +306,13 @@ class Contract(unittest.TestCase):
             (store.DATA/window).write_bytes(b'window')
             self.assertEqual(self.api.get(path+window,headers=self.headers).status_code,401)
             with self.api.get(path+window,headers=auth) as response:
-                self.assertEqual(response.data,b'window')
+                self.assertEqual(response.status_code,404)
             for file in ('admin','hub.sqlite','Shiye-1.0.0.apk.bak','secret.fpk',
                          window+'.part','FeedBridge-1.1.4-other-x86.fpk'):
                 (store.DATA/file).touch()
                 self.assertEqual(self.api.get(path+file,headers=auth).status_code,404)
             listed=self.api.get(path[:-1],headers=auth).json['files']
-            self.assertEqual({f['name'] for f in listed},{name,window})
+            self.assertEqual({f['name'] for f in listed},{name})
 
     def test_mobile_source_management(self):
         self.ingest(xml())
@@ -563,7 +567,7 @@ class Contract(unittest.TestCase):
             source=c.execute('SELECT * FROM sources WHERE id=2').fetchone()
         with patch('feeds.download',side_effect=TimeoutError):
             hub.refresh(source)
-        self.assertEqual(self.call('sources').json['sources'][1]['error'],'TimeoutError')
+        self.assertEqual(next(x['error'] for x in self.call('sources').json['sources'] if x['id']==2),'TimeoutError')
         self.assertEqual(len(self.call('items').json['items']),1)
 
     def test_inputs(self):

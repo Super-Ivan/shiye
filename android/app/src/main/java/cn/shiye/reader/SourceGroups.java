@@ -47,9 +47,9 @@ final class SourceGroups {
         if("agent".equals(x.optString("category")))return "Agent 投递";
         int i=Arrays.asList(SourceEditor.KINDS).indexOf(x.optString("kind"));
         if(i>=0)return SourceEditor.TYPES[i];
-        if(x.optBoolean("manual_import"))return "手动导入";
+        if(x.optBoolean("manual_import"))return "历史笔记";
         if("hot".equals(x.optString("category")))return "平台热榜";
-        return "knowledge".equals(x.optString("category"))?"本地知识":"其他来源";
+        return "knowledge".equals(x.optString("category"))?"历史笔记":"其他来源";
     }
     TextView option(String label,boolean selected,Runnable click){
         TextView b=m.action(label,click);

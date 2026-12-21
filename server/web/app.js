@@ -67,7 +67,7 @@ function reset(){
   window.ShiyeUsers.reset();deadline=0;
   window.ShiyeGrants.reset();
   clearProfile();$("#profile").open=false;$("#profile").hidden=$("#profileHint").hidden=true;
-  $("#accounts").open=false;$("#accounts").hidden=$("#notes").hidden=$("#agentHelp").hidden=true;
+  $("#accounts").open=false;$("#accounts").hidden=$("#agentHelp").hidden=true;
   $("#sourceHealth").hidden=true;$("#sourceHealth").open=false;clearHealth();
   clearMemberForm();$("#memberList").replaceChildren();$("#memberMessage").textContent="";
   $("#adminHelp").open=false;
@@ -83,7 +83,6 @@ function reset(){
   $("#devices").open=false;$("#devicesList").replaceChildren();
   $("#downloads").open=false;$("#files").replaceChildren();
   $("#connection").open=false;$("#fingerprint").textContent="";
-  $("#notes").open=false;clearNotes(true);
   token="";version++;modal.close();$("#articles").replaceChildren();$("#source").replaceChildren();
   clearDialog();cursor=listStatus="";$("#more").hidden=true;
   sources=[];$("#query").value="";$("#status").textContent="";$("#desk").hidden=$("#exit").hidden=true;$("#login").hidden=false;
@@ -114,7 +113,7 @@ function rememberSession(data,expected){
   for(const id of ["pair","subscriptions","devices","readerHelp","readingContent","pairEffect"])
     $("#"+id).hidden=adminOnly;
   $("#backupHelp").hidden=!owner;
-  $("#agentHelp").hidden=$("#notes").hidden=!privateReader;
+  $("#agentHelp").hidden=!privateReader;
   $("#newPassword").placeholder=owner?"6 至 256 个字符":"8 至 128 个字符";
   token=data.session;
   if(lanHttp)appOrigin=data.app_origin;
@@ -179,19 +178,21 @@ async function api(path,data,retry=true){
       if(hint)throw Error(hint);
     }
     if(reason.error==="quota_exceeded"){
-      const detail={sources:"启用订阅已满，可先暂停其他来源。",total_sources:"总来源已满。归档仍占名额，可恢复已有来源。",
+      const detail={sources:"启用订阅已满，可先暂停其他来源。",total_sources:"总来源已满。保留历史的来源仍占名额，可重新添加原订阅。",
         items:"文章数量已满，请导出后联系管理员。",mib:"数据库空间已满，请导出后联系管理员。",
         fetches:"最近一小时抓取次数已满，请稍后再试。"};
       throw Object.assign(Error((detail[reason.resource]||"已达到个人资源配额。")+"详见「个人数据与配额」。"),{status:r.status});
     }
-    const message={wrong_current:"当前口令不正确",new_password:"请检查新口令长度，不能与原口令相同或包含首尾空格",
+    const message={invalid_networks:"请核对私网网段及掩码，避免重复或重叠。",
+      stale_networks:"网段已被其他管理员更新，请重新加载后再修改。",
+      wrong_current:"当前口令不正确",new_password:"请检查新口令长度，不能与原口令相同或包含首尾空格",
       account_closed:"此账号已注销或恢复期限已过，请重新打开「管理用户」确认。",
       distinct_password:"阅读密码不能与管理密码相同。请使用独立密码。",
       account_changed:"账号状态已变化，本次未修改密码。请重新打开「管理用户」核对后再操作。",
       invite_limit:"待使用的邀请已满，请先撤销旧邀请。",invite_missing:"邀请已使用或失效，请重新打开管理用户。",
       duplicate_account:"此账号已存在，请更换账号名。",account_limit:"已达到可创建的账号上限。",
       duplicate:"此来源已存在，请在列表中查看或恢复。",
-      source_limit:"来源总名额已满。暂停或归档仍会占用名额。",limit:"来源总名额已满。暂停或归档仍会占用名额。",
+      source_limit:"来源总名额已满。暂停、归档或保留历史的已删除来源仍占名额。",limit:"来源总名额已满。暂停、归档或保留历史的已删除来源仍占名额。",
       invalid_input:path.startsWith("/admin/accounts")?"请检查账号和密码格式，或重新打开「管理用户」确认账号状态。":"请检查来源类型、名称和地址或账号格式。",feed_unavailable:"暂时无法读取该来源，请检查地址或稍后重试。",
       unsupported_history:"只支持启用中的 HTTPS 订阅。",
       stale:"订阅源已更改，请刷新状态后再编辑。",
@@ -924,7 +925,6 @@ async function load(more=false){
           if(!confirm("从拾页撤下《"+article.title+"》？所有设备将无法再从服务器读取此文。不会删除原文件、离线副本或备份。"))return;
           modal.close();
           await api("/admin/notes/"+article.id+"/withdraw",{confirm:true,revision:article.revision});
-          clearNotes(true);
           await reloadSources($("#source").value);
         });
       }
@@ -944,91 +944,6 @@ for(const button of $("#readingFilters").children)button.onclick=run(()=>{
   selectMode(button.dataset.mode);return load();
 });
 $("#more").onclick=run(()=>load(true));
-
-let noteProof="",noteVersion=0,batch=null;
-function impact(){
-  if(!batch)return "";
-  const replace=$("#replaceNotes").checked;
-  const left=replace?0:batch.omitted;
-  const text=batch.summary+"。"+(replace?"撤下 ":"另保留 ")+batch.omitted+
-    " 篇，导入后此来源共 "+(batch.size+left)+" 篇可读。";
-  $("#impact").textContent=text;
-  $("#confirmNotes").textContent=replace?"确认导入并撤下 "+batch.omitted+" 篇":"确认导入";
-  return text;
-}
-$("#replaceNotes").onchange=impact;
-function clearNotes(dropFile=false){
-  noteProof="";noteVersion++;
-  batch=null;$("#impact").textContent="";
-  $("#omitted").hidden=true;$("#omitted").open=false;
-  $("#omitted summary").textContent=$("#omitted p").textContent="";
-  if(dropFile)$("#noteFile").value="";
-  $("#previewNotes").disabled=!$("#noteFile").files.length;
-  $("#replaceBox").hidden=$("#confirmNotes").hidden=true;
-  $("#replaceNotes").checked=false;
-  $("#noteList").replaceChildren();$("#noteMessage").textContent="";
-}
-$("#noteFile").onchange=()=>clearNotes();
-$("#notes").ontoggle=()=>{if(!$("#notes").open)clearNotes(true)};
-async function uploadNotes(apply){
-  if(!privateReader)return;
-  const file=$("#noteFile").files[0],msg=$("#noteMessage");
-  if(!file)return;
-  if(file.size>2000000){msg.textContent="文件过大，请分批导出，每批不超过 2,000,000 字节。";return}
-  const replace=$("#replaceNotes").checked;
-  if(apply&&(!noteProof||!batch||!confirm(impact()+"\n"+(replace?"撤下后离线副本和备份可能继续保留。\n":"")+"确认让全部配对设备阅读导入的内容？")))return;
-  const headers={"Content-Type":"application/xml",Authorization:"Admin "+token};
-  if(apply){headers["X-Preview"]=noteProof;headers["X-Import-Mode"]=replace?"replace":"merge"}
-  clearNotes();
-  const current=noteVersion;
-  $("#previewNotes").disabled=true;
-  msg.textContent=apply?"正在导入…":"正在核对版本和正文…";
-  try{
-    const res=await hubRequest("/admin/notes/"+(apply?"apply":"preview"),{
-      method:"POST",headers,body:file,redirect:"error"});
-    const result=await res.json();
-    if(current!==noteVersion)return;
-    if(res.status===401){reset();return}
-    if(!res.ok){
-      msg.textContent=({quota_exceeded:"订阅更新达到账号上限，请查看个人配额。",disabled:"此来源已暂停，请在「管理订阅源」中恢复。",limit:"来源数量已达上限。",
-        stale_revision:"文件含旧版或同版本不同内容，请重新导出。",preview_changed:"预览已过期或内容已变化，请重新预览。"
-      })[result.error]||"无法读取文件。请使用 FeedBridge 的手动 RSS 快照，最多 50 篇。";
-      return;
-    }
-    if(apply){
-      clearNotes(true);
-      msg.textContent="已写入 "+result.changed+" 篇，撤下 "+result.hidden+" 篇。";
-      selectMode("all");
-      $("#query").value="";
-      await reloadSources(result.id);
-      return;
-    }
-    noteProof=result.proof;
-    const counts=new Map();
-    for(const item of result.changes)counts.set(item.action,(counts.get(item.action)||0)+1);
-    batch={size:result.changes.length,omitted:result.omitted.length,
-      summary:[...counts].map(([action,n])=>action+" "+n+" 篇").join("，")};
-    msg.textContent=result.name+" · 本批 "+result.changes.length+" 篇。展开标题核对正文，10 分钟内确认。";
-    for(const item of result.changes){
-      const box=document.createElement("details"),title=document.createElement("summary"),body=document.createElement("p");
-      title.textContent=item.action+" · 第 "+item.revision+" 版 · "+item.title;
-      body.textContent=item.body;box.append(title,body);$("#noteList").append(box);
-    }
-    if(result.omitted.length){
-      $("#omitted summary").textContent="查看本批未选中的 "+batch.omitted+" 篇旧笔记";
-      $("#omitted p").textContent=result.omitted.join("\n");
-      $("#omitted").hidden=$("#replaceBox").hidden=false;
-    }
-    impact();
-    $("#confirmNotes").hidden=false;
-  }catch(e){
-    if(current===noteVersion)msg.textContent="未能确认结果，请重新加载来源并核对后再试。";
-  }finally{
-    if(current===noteVersion)$("#previewNotes").disabled=false;
-  }
-}
-$("#previewNotes").onclick=()=>uploadNotes(false);
-$("#confirmNotes").onclick=()=>uploadNotes(true);
 
 let sourceRequest=0,working=false,supportsXFilters=false;
 function sourceTime(at){
@@ -1120,7 +1035,7 @@ function renderSources(rows){
     tools.className="sourceTools";
     const title=document.createElement("b"),desc=document.createElement("p");
     title.textContent=s.name+" · "+s.count+" 篇";
-    const state=!s.enabled?"已暂停":s.category==="agent"?"任务投递":s.manual_import?"手动导入":s.status==="pending"?"待验证":s.failures?"更新失败":"已订阅";
+    const state=!s.enabled?"已暂停":s.category==="agent"?"任务投递":s.manual_import?"历史笔记":s.status==="pending"?"待验证":s.failures?"更新失败":"已订阅";
     desc.textContent=state+" · "+(s.status==="pending"?retryLabel(s):s.last_success?"上次成功 "+sourceTime(s.last_success):"尚未更新");
     info.append(title,desc);
     if(s.kind==="x"&&s.x_partial===true){

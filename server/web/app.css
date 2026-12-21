@@ -106,16 +106,13 @@ dialog{width:min(92%,720px);overflow-wrap:anywhere}dialog::backdrop{background:#
 #sourceIssue a,#sourceRows a{display:inline-block;color:#006855;font-weight:600;padding:6px 0;text-underline-offset:3px}
 #sourceRows button{font-size:14px;padding:9px 12px}
 #subscriptions button:disabled{opacity:.6;cursor:wait}
-#noteFile{width:100%;margin-bottom:10px}
-#notes p{overflow-wrap:anywhere}
-#notes button{margin:6px 0 12px}
-#noteList{max-height:48vh;overflow:auto}
-#noteList summary{overflow-wrap:anywhere}
-#noteList p{white-space:pre-wrap}
-#replaceBox:not([hidden]){display:block;color:#9a361c;padding:8px 0}
-#omitted p{white-space:pre-wrap;max-height:30vh;overflow:auto}
-#impact:not(:empty){padding:12px;background:#ebf6ef;border-radius:9px;color:#164f41}
-#notes:has(#replaceNotes:checked) #impact{color:#8b3015;background:#fff0df}
+#httpNetworks form{display:flex;flex-wrap:wrap;align-items:end;gap:10px;padding:14px 0;border-top:1px solid #dce6e0}
+#httpNetworks form label{display:grid;gap:6px;flex:1 1 220px;min-width:0}
+#httpNetworks input{width:100%;box-sizing:border-box}
+#httpNetworks .sourceTools{display:flex;gap:8px;flex-wrap:wrap}
+#httpNetworks button.danger{color:#9b3226}
+#httpNetworks #httpBase{font:600 1em monospace}
+#httpNetworks #httpFeedback:empty{display:none}
 dialog.pairing h2{color:#006855;letter-spacing:.1em;font:700 clamp(24px,7vw,36px)/1.3 monospace}
 #pairTime{color:#006855;font-variant-numeric:tabular-nums}
 #cancelCode{color:#9a361c}

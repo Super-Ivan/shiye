@@ -89,7 +89,7 @@ public final class SectionEditor extends ReaderActivity {
         LinearLayout head=box(true);body.addView(head);
         fill(head,text("显示的栏目",17,INK,true));
         head.addView(action("恢复默认",()->{
-            model.visible.clear();model.visible.addAll(Arrays.asList(Main.FILTERS));
+            model.visible.clear();model.visible.addAll(ReadingSections.layout(null,model.titles.keySet()));
             model.aliases.clear();render();scroll.scrollTo(0,0);
         }));
         body.addView(text("拖动左侧手柄排序，点名称可改名。首项是启动时打开的栏目。",13,MUTED,false));
@@ -113,7 +113,7 @@ public final class SectionEditor extends ReaderActivity {
                 option.setBackground(round(MINT,12));body.addView(option);gap(body,6);
             }
         }
-        gap(body,12);body.addView(text("只修改这台设备的栏目。隐藏或改名不会影响订阅和分组。",13,MUTED,false));gap(body,18);
+        gap(body,12);body.addView(text("「订阅」显示订阅文章和 Agent 投递。「全部」还包括热榜和历史笔记。只修改这台设备的栏目，不影响订阅和分组。",13,MUTED,false));gap(body,18);
     }
     private void rename(String key){
         EditText input=new EditText(this);input.setSingleLine();input.setSelectAllOnFocus(true);

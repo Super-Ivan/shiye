@@ -715,6 +715,16 @@ public final class ReaderCheck extends Instrumentation {
         if(!"我的分组".equals(model.label(privateId))||!h.cached(ReadingSections.PREF).toString().equals(layout.toString()))
             throw new AssertionError("denied group layout");
         SectionNamesCheck.verify(model,privateId);
+        String[] modes={"picks","latest",privateId};
+        JSONObject snapshot=new JSONObject().put("items",new org.json.JSONArray().put(new JSONObject().put("title","private")));
+        for(String mode:modes)h.save("shelf."+mode,snapshot);
+        long epoch=Shelf.privacyEpoch;
+        Shelf.hidePrivate(h,"other-session");
+        if(epoch!=Shelf.privacyEpoch||!h.prefs.contains("shelf.picks"))throw new AssertionError("stale widget revoke");
+        Shelf.hidePrivate(h,h.generation());
+        if(epoch==Shelf.privacyEpoch)throw new AssertionError("stale widget service");
+        for(String mode:modes)if(h.prefs.contains("shelf."+mode)||h.prefs.contains("shelf."+mode+".at"))
+            throw new AssertionError("private widget cache");
         h.prefs.edit().remove(ReadingSections.PREF).remove(ReadingSections.PREF+".at").apply();
         String scope=h.generation();
         for(int status:new int[]{401,403,410}){
@@ -997,7 +1007,21 @@ public final class ReaderCheck extends Instrumentation {
             runOnMainSync(()->m.listFailure.accept(new Hub.Problem(403,"denied",true)));
             waitForIdleSync();
             if(!"我的分组".contentEquals(m.pager.labels.get(1).getText()))throw new AssertionError("group leak");
-            probeResult+="; stable group tabs and refusal";
+            runOnMainSync(()->{
+                m.searching=true;m.query="saved";m.showFeed(false);
+                m.items.add(new JSONObject());m.cursor="next";
+                m.searchField.setText("unsent");m.searchField.setSelection(3);
+                int version=m.version,requests=m.listRequests;
+                m.recheckSearch(0);
+                if(!m.items.isEmpty()||!m.cursor.isEmpty()||m.loading||m.version==version||
+                   !m.searchField.getText().toString().equals("unsent")||m.searchField.getSelectionStart()!=3)
+                    throw new AssertionError("search network loss");
+                m.recheckSearch(42);
+                if(m.listRequests!=requests||!m.query.isEmpty())throw new AssertionError("draft sent");
+                m.query="unsent";m.recheckSearch(43);
+                if(m.listRequests!=requests+1||!m.loading)throw new AssertionError("search recheck");
+            });
+            probeResult+="; stable group tabs, refusal and search scope";
         }finally{
             runOnMainSync(()->{m.hub=original;m.finish();});
             waitForIdleSync();
@@ -1405,7 +1429,7 @@ public final class ReaderCheck extends Instrumentation {
             .putExtra("swipe",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         try{
             int[] directions={0,1,1,-1,-1,-1,-1,-1,-1,1};
-            int[] expected={1,0,0,1,2,3,4,5,5,4};
+            int[] expected={1,0,0,1,2,3,3,3,3,2};
             for(int n=0;n<directions.length;n++){
                 waitForIdleSync();
                 int direction=directions[n];

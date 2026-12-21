@@ -19,7 +19,7 @@ final class SourceEditor {
         if("agent".equals(x.optString("category")))return "任务投递";
         int index=Arrays.asList(KINDS).indexOf(x.optString("kind"));
         if(!x.has("kind"))return "旧版 Hub · 升级后可编辑";
-        if(index<0)return x.optBoolean("manual_import")?"手动导入":x.optString("category").equals("hot")?"平台热榜":"本地来源";
+        if(index<0)return x.optBoolean("manual_import")?"历史笔记":x.optString("category").equals("hot")?"平台热榜":"本地来源";
         return TYPES[index]+(index>0&&index!=1?" · "+x.optString("value"):"");
     }
     static AutoCompleteTextView categories(Main m,String initial){
@@ -63,6 +63,37 @@ final class SourceEditor {
                         r->m.sources(),e->m.toast(Hub.message(e)));
                 }).show();
     }
+    static boolean canDelete(JSONObject x){
+        return x.optBoolean("can_delete")&&x.has("version")&&!x.optBoolean("read_only");
+    }
+    static TextView deleteButton(Main m,JSONObject x,AlertDialog editor){
+        String name=x.optString("name");
+        TextView button=m.action(editor==null?"删除":"删除订阅",()->{
+            AlertDialog confirm=new AlertDialog.Builder(m).setTitle("删除「"+name+"」？")
+                .setMessage("停止更新，从此账号的订阅源和归档列表移除。保留文章和收藏。如需恢复，请重新添加订阅。")
+                .setNegativeButton("取消",null).setPositiveButton("删除",null).show();
+            Button remove=confirm.getButton(-1);
+            remove.setTextColor(Main.RED);
+            remove.setOnClickListener(v->{
+                remove.setEnabled(false);
+                confirm.setCancelable(false);
+                confirm.getButton(-2).setEnabled(false);
+                m.async(()->m.hub.call("sources/"+x.getInt("id")+"/edit","POST",
+                        new JSONObject().put("delete",true).put("version",x.getInt("version"))),
+                    r->{
+                        confirm.dismiss();
+                        if(editor!=null)editor.dismiss();
+                        m.sourceRemoved();m.sources();m.toast("已删除订阅");
+                    },e->{
+                        confirm.dismiss();
+                        m.toast(Hub.message(e));
+                    });
+            });
+        });
+        button.setTextColor(Main.RED);
+        button.setContentDescription("删除订阅 "+name);
+        return button;
+    }
     static AlertDialog edit(Main m,JSONObject x){
         LinearLayout form=m.box(false);m.pad(form,22,6);
         ScrollView scroll=new ScrollView(m);scroll.addView(form);
@@ -99,6 +130,7 @@ final class SourceEditor {
         TextView help=m.text("修改会同步到同一账号的其他设备。",14,Main.MUTED,false);form.addView(help);
         AlertDialog d=new AlertDialog.Builder(m).setTitle("编辑订阅").setView(scroll)
             .setNeutralButton("归档",(a,n)->archive(m,x,true)).setNegativeButton("取消",null).setPositiveButton("保存",null).show();
+        if(canDelete(x))form.addView(deleteButton(m,x,d));
         d.getButton(-1).setOnClickListener(save->{
             String title=name.getText().toString().trim(),category=label.getText().toString().trim();
             if(title.isEmpty()||title.codePointCount(0,title.length())>60){name.setError("请输入 1～60 字");return;}

@@ -37,17 +37,20 @@ public final class BriefService extends RemoteViewsService {
         return new RemoteViewsFactory(){
             final Hub hub=new Hub(BriefService.this);
             volatile JSONArray data;
+            volatile long epoch;
             public void onCreate(){onDataSetChanged();}
             public void onDataSetChanged(){
+                long before=Shelf.privacyEpoch;
                 data=hub.paired()&&Shelf.current(hub,intent)?hub.cached("shelf."+mode).optJSONArray("items"):null;
+                epoch=before;
             }
             public void onDestroy(){data=null;}
             public int getCount(){
-                JSONArray rows=data;
+                JSONArray rows=epoch==Shelf.privacyEpoch?data:null;
                 return rows==null||!hub.paired()||!Shelf.current(hub,intent)?0:Math.min(rows.length(),Shelf.LIMIT);
             }
             public RemoteViews getViewAt(int i){
-                JSONArray rows=data;
+                JSONArray rows=epoch==Shelf.privacyEpoch?data:null;
                 JSONObject row=rows==null?null:rows.optJSONObject(i);
                 return row==null||!hub.paired()||!Shelf.current(hub,intent)?null:Shelf.brief(BriefService.this,row,session);
             }

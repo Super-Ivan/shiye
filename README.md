@@ -10,7 +10,7 @@ X 公开账号通过 FxEmbed 免费公共接口读取，必要时尝试 RSSHub �
 
 [架构与接口](docs/架构与接口.md) · [部署与配对](docs/部署与配对.md) · [协作与测试](docs/协作与测试.md) · [Hermes 投递](docs/Hermes投递.md)
 
-**Android 8+**　·　**0.33.0**　·　**Python / Flask / SQLite**
+**Android 8+**　·　**0.34.0**　·　**Python / Flask / SQLite**
 
 | 场景 | 动手入口 |
 | --- | --- |
@@ -25,7 +25,7 @@ X 公开账号通过 FxEmbed 免费公共接口读取，必要时尝试 RSSHub �
 | 补读往期 | 从订阅列表顶部或文章详情打开科技爱好者周刊、Tw93、潮流周刊及张鑫旭的公开目录，搜索后在线阅读图文 |
 | 把旧文补进订阅 | 在支持历史分页的 Hub 管理页手动补取，适用于提供分页链接的 RSS、Atom 与符合条件的 WordPress 来源 |
 | 不打开应用看更新 | 桌面组件可以选择分组，点标题直达文章。后台刷新受限时可在应用前台补齐 |
-| 接入私人笔记 | [FeedBridge](https://github.com/Super-Ivan/feedbridge) 先筛选内容，再交给 Hub 或 [Radio](https://github.com/Super-Ivan/obsidian-radio) |
+| 私人日报和笔记 | 通过[Agent 投递](docs/Agent接入指南.md)写入自己的账号。公开内容用链接订阅。 |
 
 ## 连接与设备
 

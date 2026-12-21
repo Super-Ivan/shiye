@@ -1,5 +1,7 @@
 """FeedBridge 手工快照合同。只使用虚构文本和临时 SQLite。"""
 import html
+from flask import g, request
+import manual as notes
 import unittest
 from unittest.mock import patch
 
@@ -22,6 +24,23 @@ def sample(*docs,source=SOURCE):
     return (''.join(result)+'</channel></rss>').encode()
 
 
+# 仅用于构造旧库和核验历史导入合同，正式入口已经停用。
+def legacy_import(action):
+    if action not in ('preview','apply') or request.mimetype!='application/xml':
+        raise ValueError()
+    request.max_content_length=notes.LIMIT
+    raw=request.get_data(cache=False)
+    target,rows=notes.decode(raw)
+    proof=None
+    mode=request.headers.get('X-Import-Mode','')
+    if action=='apply':
+        proof=request.headers.get('X-Preview','')
+        if not proof or mode not in ('merge','replace'):
+            raise ValueError()
+    with store.db(action=='apply') as c:
+        return notes.process(c,g.admin,raw,target,rows,proof,mode=='replace')
+
+
 class Manual(unittest.TestCase):
     def setUp(self):
         test_hub.Contract.setUp(self)
@@ -33,7 +52,8 @@ class Manual(unittest.TestCase):
         headers=(auth or self.auth).copy()
         if proof is not None:
             headers.update({'X-Preview':proof,'X-Import-Mode':mode})
-        return self.api.post('/admin/notes/'+('preview' if proof is None else 'apply'),
+        with patch.dict(hub.app.view_functions,import_notes=legacy_import):
+            return self.api.post('/admin/notes/'+('preview' if proof is None else 'apply'),
                              headers=headers,data=raw,content_type='application/xml')
 
     def apply(self,raw,mode='merge'):
@@ -41,6 +61,22 @@ class Manual(unittest.TestCase):
 
     def items(self):
         return self.api.get('/api/v1/items?filter=knowledge',headers=self.headers).json['items']
+
+    def test_retired_import_preserves_history(self):
+        raw=sample((1,1,'旧笔记'))
+        self.apply(raw)
+        for action in ('preview','apply'):
+            r=self.api.post('/admin/notes/'+action,headers=self.auth,data=raw,content_type='application/xml')
+            self.assertEqual(r.status_code,410)
+        self.assertEqual(len(self.items()),1)
+        self.assertNotIn('knowledge',[kind for _,_,kind in feeds.DEFAULTS])
+        self.assertFalse(any('bilibili/user/dynamic/' in url for _,url,_ in feeds.DEFAULTS))
+        with store.db(True) as c:
+            c.execute("UPDATE sources SET enabled=(category='knowledge')")
+        with patch('feeds.download') as fetch:
+            hub.run(True)
+            fetch.assert_not_called()
+        self.assertEqual(len(self.items()),1)
 
     def test_merge_replace(self):
         text='中文 <br/> &amp; 引号 " \n\n'+'<&>'*10000+'最后一段'

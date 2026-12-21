@@ -36,6 +36,7 @@ import store
 import accounts
 import login_transport
 import registration
+import http_networks
 import agent_grants
 import agent_kit
 import inbox
@@ -97,9 +98,6 @@ releases=Path('/releases')
 public_cert=Path('/tls/hub.crt')
 packages={
     r'Shiye-[0-9]+\.[0-9]+\.[0-9]+\.apk':'拾页 · Android 8+',
-    r'FeedBridge-[0-9]+\.[0-9]+\.[0-9]+-window-x86\.fpk':'FeedBridge · 飞牛窗口版 x86 未签名调试包',
-    r'FeedBridge-[0-9]+\.[0-9]+\.[0-9]+-x86\.fpk':'FeedBridge · 飞牛 x86 未签名调试包',
-    r'FeedBridge-Docker-[0-9]+\.[0-9]+\.[0-9]+-amd64\.zip':'FeedBridge · Docker amd64 离线包',
 }
 
 
@@ -224,7 +222,7 @@ def run(force,sid=None):
         with db() as c:
             if not store.original_space() and quota.info(c)['blocked']:
                 return
-            sources = c.execute("""SELECT * FROM sources WHERE enabled AND category!='agent' AND url NOT LIKE ? AND (? IS NULL OR id=?)
+            sources = c.execute("""SELECT * FROM sources WHERE enabled AND category NOT IN ('agent','knowledge') AND url NOT LIKE ? AND (? IS NULL OR id=?)
                 AND (due<=? OR (? AND failures=0))""",(notes.PREFIX+'%',sid,sid,now(),force)).fetchall()
             prefs=x_sources.preferences(c)
             sources=[dict(s,_x_flags=prefs.get(s['id'],x_sources.DEFAULT)) for s in sources]
@@ -304,6 +302,12 @@ def payload():
     return data
 
 
+def local_reader():
+    return (ipaddress.ip_address(request.remote_addr) in lan or
+            (not request.is_secure and request.environ.get('shiye.extra_http')
+             and (request.environ.get('shiye.lan_app') or request.environ.get('shiye.web'))))
+
+
 @app.before_request
 def auth():
     request.environ['shiye.space_token']=store.space.set(accounts.OWNER)
@@ -332,10 +336,10 @@ def auth():
                                      'manage_accounts','source_health','change_account','invitation','downloads','download'):
             abort(403)
     elif os.getenv('HUB_SCHEDULE') == '1' and request.endpoint != 'health':
-        if ipaddress.ip_address(request.remote_addr) not in lan:
+        if not local_reader():
             return {'error':'lan_only'},403
     if request.environ.get('shiye.lan_app'):
-        if ipaddress.ip_address(request.remote_addr) not in lan or request.is_secure:
+        if not local_reader() or request.is_secure:
             abort(403)
     if request.environ.get('shiye.web'):
         if (request.endpoint=='pair' or request.headers.get('Authorization','').startswith('Bearer ')
@@ -363,7 +367,7 @@ def auth():
                     abort(403)
                 if store.space.get()==accounts.OWNER and store.primary_user()!=accounts.OWNER and request.endpoint not in (
                         'manage_accounts','source_health','change_account','invitation','downloads','download','connection','logout',
-                        'change_password','revoke_browsers'):
+                        'change_password','revoke_browsers','change_networks'):
                     return {'error':'management_only'},403
                 if store.space.get()!=accounts.OWNER and request.endpoint in ('manage_accounts','source_health','change_account','invitation'):
                     return {'error':'denied'},403
@@ -641,19 +645,8 @@ def check_code(action):
 
 @app.post('/admin/notes/<action>')
 def import_notes(action):
-    if action not in ('preview','apply') or request.mimetype!='application/xml':
-        raise ValueError()
-    request.max_content_length=notes.LIMIT
-    raw=request.get_data(cache=False)
-    target,rows=notes.decode(raw)
-    proof=None
-    mode=request.headers.get('X-Import-Mode','')
-    if action=='apply':
-        proof=request.headers.get('X-Preview','')
-        if not proof or mode not in ('merge','replace'):
-            raise ValueError()
-    with db(action=='apply') as c:
-        return notes.process(c,g.admin,raw,target,rows,proof,mode=='replace')
+    # 旧版网页可能仍有尚未提交的导入预览。拒绝写入，保留原笔记的撤下入口。
+    return {'error':'import_retired'},410
 
 
 @app.post('/admin/notes/<key>/withdraw')
@@ -715,6 +708,28 @@ def clear_sessions(name):
             del admins[key]
 
 
+def can_manage_networks():
+    return (os.getenv('HUB_WEB_HOST') and not request.environ.get('shiye.console')
+            and (request.is_secure or request.environ.get('shiye.web'))
+            and ipaddress.ip_address(request.remote_addr) in lan and store.space.get()==accounts.OWNER)
+
+
+@app.post('/admin/accounts/http-networks')
+def change_networks():
+    if not can_manage_networks() or not same_site():
+        abort(403)
+    with lock:
+        if not valid_admin(g.admin):
+            abort(403)
+        try:
+            result=http_networks.save(lan,payload())
+        except ValueError:
+            return {'error':'invalid_networks'},400
+        if result is None:
+            return {'error':'stale_networks'},409
+        return result
+
+
 @app.route('/admin/accounts',methods=['GET','POST'])
 def manage_accounts():
     if store.account_root() is None:
@@ -743,9 +758,12 @@ def manage_accounts():
                     rows[-1].update(usage=registration.usage(c),quota=quota.info(c),
                                     closure=dict(requested=state['requested'],expires=state['deadline'],
                                                  purged=bool(state['purged'])) if state else None)
+        result=dict(accounts=rows)
         if store.primary_user()!=accounts.OWNER:
-            return dict(accounts=rows,registration=registration.mode(),invitations=registration.invitations())
-        return {'accounts':rows}
+            result.update(registration=registration.mode(),invitations=registration.invitations())
+        if can_manage_networks():
+            result['http_networks']=http_networks.describe(lan)
+        return result
 
 
 @app.post('/admin/invitations')
@@ -811,6 +829,8 @@ def agent_package():
 
 
 def _delivery():
+    if request.environ.get('shiye.extra_http'):
+        return dict(delivery_mode='unavailable',endpoint='')
     # 远程域名来自已校验的代理和内层通道。绝不把未经验证的 Host 拼进授权。
     remote=request.environ.get('shiye.origin')
     if remote or (mobile_gateway.public_only() and not request.environ.get('shiye.lan_app')
@@ -954,7 +974,7 @@ def personal_action():
 @app.post('/api/v1/self/grants/<gid>')
 def phone_self(gid=None):
     if ((not request.is_secure and not request.environ.get('shiye.lan_app')) or request.environ.get('shiye.web') or request.query_string
-            or ipaddress.ip_address(request.remote_addr) not in lan):
+            or not local_reader()):
         abort(403)
     return self_action(request.path[8:],request.method,payload() if request.method=='POST' else {})
 
@@ -1112,7 +1132,7 @@ def health():
 @app.post('/api/v1/login')
 @app.post('/api/v1/register')
 def phone_login():
-    if (not request.is_secure and not request.environ.get('shiye.lan_app')) or request.environ.get('shiye.web') or ipaddress.ip_address(request.remote_addr) not in lan:
+    if (not request.is_secure and not request.environ.get('shiye.lan_app')) or request.environ.get('shiye.web') or not local_reader():
         return {'error':'lan_only'},403
     data=payload()
     fields={'username','password'}
@@ -1148,7 +1168,7 @@ def entry():
                 return config
             info.update(public_only=True,certificate=config['certificate'])
         return info
-    if (not request.is_secure and not request.environ.get('shiye.lan_app')) or request.environ.get('shiye.web') or ipaddress.ip_address(request.remote_addr) not in lan:
+    if (not request.is_secure and not request.environ.get('shiye.lan_app')) or request.environ.get('shiye.web') or not local_reader():
         return {'error':'lan_only'},403
     info={'protocol':'shiye-1','registration':registration.mode(),'mode':'lan','split_admin':store.primary_user()!=accounts.OWNER}
     if request.environ.get('shiye.lan_app'):
@@ -1366,7 +1386,8 @@ def describe(row, usage=None, filters=None, partial=()):
                 result['next_retry']=(max(row['due'],usage['reset_at'])
                     if usage['used']['fetches']>=usage['limits']['fetches'] and usage['reset_at'] else 0)
     result['platform_url']=feeds.platform_url(row['url'])
-    result['manual_import']=row['url'].startswith(notes.PREFIX)
+    result['manual_import']=row['category']=='knowledge'
+    result['can_delete']=row['category']=='subscription'
     if 'method' in result:
         url=result['url']
         method=result.pop('method')
@@ -1399,7 +1420,8 @@ def group_snapshot(c):
     groups=[r[0] for r in c.execute("""SELECT label FROM source_groups
                UNION SELECT label FROM source_options WHERE label<>'' ORDER BY label""")]
     members=[tuple(r) for r in c.execute("""SELECT s.id,coalesce(o.label,''),coalesce(o.version,0),
-        coalesce(o.archived,0) FROM sources s LEFT JOIN source_options o ON s.id=o.id ORDER BY s.id""")]
+        coalesce(o.archived,0) FROM sources s LEFT JOIN source_options o ON s.id=o.id
+        WHERE coalesce(o.archived,0)<>2 ORDER BY s.id""")]
     if has_request_context() and 'personal' in g:
         editable={row[0] for row in c.execute("SELECT id FROM sources WHERE category='subscription'")}
         members=[m for m in members if m[0] in editable]
@@ -1440,7 +1462,8 @@ def sources():
             coalesce(o.label,'') label,coalesce(o.version,0) version,coalesce(o.archived,0) archived,
             coalesce(o.method,'') method,count(i.seq) count FROM sources s
             LEFT JOIN source_options o ON o.id=s.id LEFT JOIN items i ON s.id=i.source AND i.active
-            GROUP BY s.id ORDER BY s.id""")
+            WHERE coalesce(o.archived,0)<>2
+            GROUP BY s.id HAVING s.url<>? OR count(i.seq)>0 ORDER BY s.id""",(feeds.BRIDGE,))
         groups,_,version=group_snapshot(c)
         keys=dict(c.execute('SELECT label,gid FROM source_group_ids'))
         personal='personal' in g
@@ -1504,9 +1527,13 @@ def add():
     url=feeds.subscription(kind,data['url'].strip())
     with db() as c:
         match='url=? COLLATE NOCASE' if kind in ('telegram','x') else 'url=?'
-        if c.execute('SELECT 1 FROM sources WHERE '+match,(url,)).fetchone():
+        existing=c.execute("""SELECT s.id,s.url,coalesce(o.archived,0),coalesce(o.version,0)
+            FROM sources s LEFT JOIN source_options o ON s.id=o.id WHERE """+match,(url,)).fetchone()
+        if existing and existing[2]!=2:
             return {'error':'duplicate'},409
-        if c.execute('SELECT count(*) FROM sources').fetchone()[0]>=100:
+        if existing:
+            url=existing['url']
+        elif c.execute('SELECT count(*) FROM sources').fetchone()[0]>=100:
             return {'error':'source_limit','resource':'total_sources'},409
     flags=x_sources.options(data,kind)
     pending=data.get('pending',False)
@@ -1521,19 +1548,26 @@ def add():
             return {'error':'feed_unavailable','supports_pending':True,
                     'reason':fetch_control.classify(fetch_control.code_for(exc))},422
     with db(True) as c:
-        if c.execute('SELECT 1 FROM sources WHERE '+match,(url,)).fetchone():
+        if not existing and c.execute('SELECT 1 FROM sources WHERE '+match,(url,)).fetchone():
             return {'error':'duplicate'},409
         groups,_,_=group_snapshot(c)
         check_personal_groups(c,label)
         if label and label not in groups and len(set(groups)|private_groups(c))>=100:
             return {'error':'group_limit'},409
-        if c.execute('SELECT count(*) FROM sources').fetchone()[0]>=100:
-            return {'error':'source_limit','resource':'total_sources'},409
-        try:
-            sid=c.execute("INSERT INTO sources(name,url,category) VALUES(?,?,'subscription')",(name,url)).lastrowid
-        except sqlite3.IntegrityError:
-            return {'error':'duplicate'},409
-        c.execute('INSERT INTO source_options(id,label,method) VALUES(?,?,?)',(sid,label,kind))
+        if existing:
+            sid=existing['id']
+            if not c.execute("""UPDATE source_options SET archived=0,label=?,method=?,version=version+1
+                    WHERE id=? AND archived=2 AND version=?""",(label,kind,sid,existing[3])).rowcount:
+                return {'error':'stale'},412
+            c.execute("UPDATE sources SET name=?,enabled=1,failures=0,error='' WHERE id=?",(name,sid))
+        else:
+            if c.execute('SELECT count(*) FROM sources').fetchone()[0]>=100:
+                return {'error':'source_limit','resource':'total_sources'},409
+            try:
+                sid=c.execute("INSERT INTO sources(name,url,category) VALUES(?,?,'subscription')",(name,url)).lastrowid
+            except sqlite3.IntegrityError:
+                return {'error':'duplicate'},409
+            c.execute('INSERT INTO source_options(id,label,method) VALUES(?,?,?)',(sid,label,kind))
         if kind=='x':x_sources.save(c,sid,flags)
         register_labels(c,label)
         if pending:
@@ -1626,13 +1660,34 @@ def edit_group():
 @app.post('/api/v1/sources/<int:sid>/edit')
 def edit_source(sid):
     data=payload()
+    if 'delete' in data:
+        if set(data)!={'delete','version'} or data['delete'] is not True or type(data['version'])!=int:
+            raise ValueError()
+        with db(True) as c:
+            row=c.execute("""SELECT coalesce(o.version,0) FROM sources s LEFT JOIN source_options o ON s.id=o.id
+                WHERE s.id=? AND s.category='subscription' AND coalesce(o.archived,0)<>2""",(sid,)).fetchone()
+            if not row:
+                return {'error':'missing'},404
+            if row[0]!=data['version']:
+                return {'error':'stale'},412
+            # 2 为已删除。旧版将其视作归档，保留文章、收藏和地址身份供重新订阅。
+            c.execute('UPDATE sources SET enabled=0 WHERE id=?',(sid,))
+            c.execute("""INSERT INTO source_options(id,archived,version) VALUES(?,2,1)
+                ON CONFLICT(id) DO UPDATE SET archived=2,label='',version=version+1""",(sid,))
+            # 再次订阅不应恢复旧设备对单个来源的显式授权。
+            for grant in c.execute('SELECT device,sources FROM mobile_grants').fetchall():
+                allowed=json.loads(grant['sources'])
+                if str(sid) in allowed:
+                    del allowed[str(sid)]
+                    c.execute('UPDATE mobile_grants SET sources=? WHERE device=?',(json.dumps(allowed),grant['device']))
+        return {'id':sid,'deleted':True}
     name=field(data.get('name'),60)
     label=field(data.get('label'),30,True)
     version=data.get('version')
     if type(version)!=int:
         raise ValueError()
     with db() as c:
-        row=c.execute('SELECT * FROM sources WHERE id=?',(sid,)).fetchone()
+        row=c.execute('SELECT * FROM sources WHERE id=? AND id NOT IN (SELECT id FROM source_options WHERE archived=2)',(sid,)).fetchone()
         if not row or ('personal' in g and row['category']!='subscription'):
             return {'error':'missing'},404
         old=row['url']
@@ -1700,7 +1755,8 @@ def toggle(sid):
     with db(True) as c:
         if 'personal' in g and not c.execute("SELECT 1 FROM sources WHERE id=? AND category='subscription'",(sid,)).fetchone():
             return {'error':'missing'},404
-        if not c.execute('UPDATE sources SET enabled=?,due=CASE WHEN failures>0 THEN due ELSE 0 END WHERE id=?',(enabled,sid)).rowcount:
+        if not c.execute('''UPDATE sources SET enabled=?,due=CASE WHEN failures>0 THEN due ELSE 0 END
+                WHERE id=? AND id NOT IN (SELECT id FROM source_options WHERE archived=2)''',(enabled,sid)).rowcount:
             return {'error':'missing'},404
         if enabled or archive:
             c.execute('''INSERT INTO source_options(id,archived) VALUES(?,?)
@@ -1816,7 +1872,7 @@ def update():
                 return {'error':'missing'},404
             if row['category']=='agent':
                 return {'running':False,'agent_inbox':True}
-            if row['url'].startswith(notes.PREFIX):
+            if row['category']=='knowledge':
                 return {'running':False,'manual_import':True}
             if row['failures'] and row['due']>now():
                 return {'error':'backoff','due':row['due']},429

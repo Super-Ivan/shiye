@@ -84,6 +84,25 @@ final class SourceFormCheck {
             runner.runOnMainSync(()->find(m.screen,"我的分组").performClick());
             capture(runner,"groups");
             if(find(m.screen,"＋ 新建分组")==null)throw new AssertionError("group action");
+            if(android.os.Build.VERSION.SDK_INT>=29){
+                JSONObject remove=byName(h,"周末书单");
+                runner.runOnMainSync(()->{
+                    android.app.AlertDialog edit=SourceEditor.edit(m,remove);
+                    find(edit.getWindow().getDecorView(),"删除订阅").performClick();
+                });
+                settle(runner);
+                capture(runner,"delete");
+                runner.runOnMainSync(()->{
+                    for(View v:android.view.inspector.WindowInspector.getGlobalWindowViews()){
+                        View confirm=find(v,"删除");
+                        if(confirm!=null&&confirm.isShown()){confirm.performClick();return;}
+                    }
+                    throw new AssertionError("missing confirmation");
+                });
+                settle(runner);settle(runner);
+                if(h.get("sources").getJSONArray("sources").toString().contains("周末书单"))
+                    throw new AssertionError("deleted subscription still listed");
+            }
             tabs(runner,m,h);
             return "PASS subscriptions and tabs";
         }finally{runner.runOnMainSync(m::finish);}

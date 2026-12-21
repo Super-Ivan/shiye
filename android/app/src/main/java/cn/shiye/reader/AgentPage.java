@@ -99,7 +99,7 @@ final class AgentPage extends AccountPage {
         if(!adding)form.addView(m.text(row.optString("name"),16,INK,true));
         details(form,switch(action){
             case "widget_on" -> "桌面组件可能显示私人标题和简讯，旁人也能看到。";
-            case "widget_off" -> "不影响投递。旧简讯可能保留到设备下次同步。";
+            case "widget_off" -> "不影响投递。本机会清空组件缓存并重新加载，其他设备需等待同步。";
             case "revoke" -> "立即停止新投递并关闭桌面展示，已有文章保留。";
             case "rotate" -> "旧密钥立即失效，需要把新配置重新交给助手。";
             default -> "填写栏目名称即可，助手和任务标识已自动生成。新栏目默认不在桌面展示。";
@@ -142,14 +142,17 @@ final class AgentPage extends AccountPage {
                 JSONObject body=new JSONObject().put("password",password);
                 if(adding)body.put("name",heading).put("agent",sender).put("task",job);
                 else body.put("action",action);
-                return request(path,body);
+                JSONObject reply=request(path,body);
+                // 即使已经离开授权页，成功收回的展示权限也要立即在本机生效。
+                if("widget_off".equals(action)||"revoke".equals(action))Shelf.hidePrivate(hub,session);
+                return reply;
             },result->{
                 busy=false;
                 JSONObject saved=publicRow(result);
                 entries.remove(row);entries.add(0,saved);render();
                 message(adding?"已创建授权":title+"成功",false);
                 if(adding||"rotate".equals(action))offer(result);
-                else Shelf.refresh(m);
+                else if("widget_on".equals(action))Shelf.refresh(m);
             },e->{
                 busy=false;create.setEnabled(available);
                 message(Hub.message(e),true);m.toast(Hub.message(e));

@@ -16,8 +16,8 @@ import java.util.*;
 import org.json.*;
 
 public class Main extends ReaderActivity {
-    static final String[] FILTERS={"following","unread","video","hot","knowledge","all"};
-    static final String[] NAMES={"订阅","未读","视频","热榜","知识","全部"};
+    static final String[] FILTERS={"following","unread","video","hot","all"};
+    static final String[] NAMES={"订阅","未读","视频","热榜","全部"};
     ArrayList<JSONObject> items=new ArrayList<>();
     ReadingSections sections;
     ReadingPager pager;
@@ -83,7 +83,7 @@ public class Main extends ReaderActivity {
             pairMessage.setText("设备授权已失效，请重新登录");
         }
     }
-    EditText serverAddress;
+    EditText serverAddress,searchField;
     TextView profileAction,pairMessage;
     String importedCertificate="";
     static final int OPEN_PROFILE=92,IMPORT_RSS=93,EDIT_SECTIONS=94;
@@ -117,7 +117,7 @@ public class Main extends ReaderActivity {
         }
         if(pager!=null){pager.finish();pager.remember();pager=null;}
         if(readingPosition!=null){readingPosition.save();readingPosition=null;}
-        opened=null;
+        opened=null;searchField=null;
         page=name;version++;loading=false;
         screen=box(false);screen.setBackgroundColor(PAPER);setContentView(screen);
     }
@@ -258,6 +258,10 @@ public class Main extends ReaderActivity {
             feedComplete=false;revealNames(false);
         }
         PublicLogin.clearReads();
+        if(searchField!=null&&feedNetwork!=current){
+            recheckSearch(current);
+            return;
+        }
         if(current==0||!hub.routesEnabled()||hub.preference()!=Hub.AUTO)return;
         if("feed".equals(page)&&feedNetwork!=current&&!searching){
             // 不打断阅读正文或正在编辑的表单，切网后只重取当前列表。
@@ -265,6 +269,17 @@ public class Main extends ReaderActivity {
         }else if("connections".equals(page))connections();
         else if("sources".equals(page)&&sessionDialog==null)sources();
     };
+    // 保持原输入框、光标和输入法。草稿不得作为新搜索提交，旧网络的回调也不能再填回旧结果。
+    void recheckSearch(long network){
+        if(searchField==null)return;
+        version++;loading=false;loadingMore=false;
+        feedNetwork=network;feedBinding=hub.routeBinding();feedComplete=false;
+        applyPage(new JSONObject(),false);
+        if(!query.equals(searchField.getText().toString().trim()))query="";
+        if(network==0)hint("网络已断开，连接后可继续搜索",null);
+        else if(query.isEmpty())hint("网络已切换，点搜索查看当前可见内容",null);
+        else load(false);
+    }
     @Override protected void onStart(){
         super.onStart();
         if(hub==null||watcher!=null)return;
@@ -336,7 +351,9 @@ public class Main extends ReaderActivity {
         if("pair".equals(page)||"personal".equals(page)||"agent".equals(page))return;
         if("connections".equals(page))connections();
         else if("checks".equals(page))checks();
-        else if(!loading){
+        else if(searchField!=null&&(feedNetwork!=hub.network()||!feedBinding.equals(hub.routeBinding()))){
+            recheckSearch(hub.network());
+        }else if(!loading){
             if("feed".equals(page)&&(!feedBinding.equals(hub.routeBinding())||
                     hub.routesEnabled()&&feedNetwork!=hub.network())){
                 showFeed(false);
@@ -477,7 +494,7 @@ public class Main extends ReaderActivity {
         if(searching){
             LinearLayout bar=box(true);pad(bar,6,4);screen.addView(bar);
             button(bar,R.drawable.ic_back,"关闭搜索",this::onBackPressed);
-            EditText e=edit("搜索标题和正文");e.setText(query);e.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+            EditText e=edit("搜索标题和正文");searchField=e;e.setText(query);e.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
             fill(bar,e);
             Runnable submit=()->{query=e.getText().toString().trim();hideKeys(e);showFeed(false);};
             bar.addView(action("搜索",submit));
@@ -619,6 +636,7 @@ public class Main extends ReaderActivity {
         loading=true;
         if(!more){
             feedNetwork=requestNetwork;feedRemote=false;feedComplete=false;
+            if(searching)feedBinding=requestBinding;
             if(!hub.offlineNames()&&!keepColumnNames(requestBinding,requestNetwork))revealNames(false);
         }
         boolean resume=!more&&pager!=null&&pager.restoreSpot;
@@ -1129,6 +1147,7 @@ public class Main extends ReaderActivity {
         TextView label=text(title,14,GREEN,true);pad(label,6,6);item.addView(label);
         item.setOnClickListener(v->click.run());return item;
     }
+    void sourceRemoved(){tabPages.clear();Shelf.refresh(this);}
     void sources(){sources(0);}
     void sources(int scrollTop){
         begin("sources");
@@ -1244,6 +1263,7 @@ public class Main extends ReaderActivity {
             });
             edit.setContentDescription((archived?"恢复 ":"编辑 ")+name);row.addView(edit);
         }
+        if(archived&&SourceEditor.canDelete(x))row.addView(SourceEditor.deleteButton(this,x,null));
         if(archived){body.addView(row);line(body);return;}
         Switch toggle=new Switch(this);toggle.setChecked(x.optBoolean("enabled"));toggle.setContentDescription("订阅 "+name);
         add(row,toggle,dp(52),dp(48),0);

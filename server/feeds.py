@@ -12,7 +12,6 @@ import time
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
-from pathlib import Path
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from defusedxml import ElementTree
@@ -28,13 +27,12 @@ ROUTES = {
     'twitter/user/_RSSHub': 'X · RSSHub',
 }
 DEFAULTS = [
-    ('本地手册', BRIDGE, 'knowledge'),
     ('IT 之家', 'https://www.ithome.com/rss/', 'subscription'),
     ('BBC World', 'https://feeds.bbci.co.uk/news/world/rss.xml', 'subscription'),
     ('Linus Tech Tips', 'https://www.youtube.com/feeds/videos.xml?channel_id=UCXuqSBlHAE6Xw-yeJA0Tunw', 'subscription'),
     ('Solidot', 'https://www.solidot.org/index.rss', 'subscription'),
 ] + [(name, 'route:' + path, 'hot' if path == 'weibo/search/hot' else 'subscription')
-     for path, name in ROUTES.items()]
+     for path, name in ROUTES.items() if not path.startswith("bilibili/user/dynamic/")]
 
 
 def digest(s):
@@ -136,33 +134,31 @@ def download(url, redirects=3, *, timeout=None):
 
 def _download(url, redirects, timeout):
     if url == BRIDGE:
-        with Path('/bridge/rss.xml').open('rb') as f:
-            data = f.read(LIMIT + 1)
+        raise ValueError('retired_source')
+    if permitted_route(url):
+        conn = http.client.HTTPConnection('routes', 1200, timeout=timeout or 25)
+        path = '/' + url[6:]
     else:
-        if permitted_route(url):
-            conn = http.client.HTTPConnection('routes', 1200, timeout=timeout or 25)
-            path = '/' + url[6:]
-        else:
-            p = urlsplit(public_url(url))
-            conn = VerifiedConnection(p.hostname, timeout=timeout or 12, context=ssl.create_default_context())
-            path = p.path + ('?' + p.query if p.query else '')
-        try:
-            conn.request('GET', path, headers={'User-Agent': 'PersonalHub/1.0 (RSS reader)',
-                                               'Accept': 'application/rss+xml, application/atom+xml, application/xml, */*'})
-            res = conn.getresponse()
-            if res.status in (301, 302, 303, 307, 308) and redirects and not url.startswith('route:'):
-                return _download(public_url(urljoin(url, res.getheader('Location') or '')), redirects - 1, timeout)
-            if res.status != 200:
-                if res.status==503 and url.startswith(('route:twitter/user/','route:bilibili/user/dynamic/')):
-                    detail=res.read(131072)
-                    if url.startswith('route:twitter/') and b'logged-out visitors' in detail:
-                        raise ValueError('guest_unavailable')
-                    if b'route is empty' in detail:
-                        raise ValueError('empty_feed')
-                raise ValueError('http_' + str(res.status))
-            data = res.read(LIMIT + 1)
-        finally:
-            conn.close()
+        p = urlsplit(public_url(url))
+        conn = VerifiedConnection(p.hostname, timeout=timeout or 12, context=ssl.create_default_context())
+        path = p.path + ('?' + p.query if p.query else '')
+    try:
+        conn.request('GET', path, headers={'User-Agent': 'PersonalHub/1.0 (RSS reader)',
+                                           'Accept': 'application/rss+xml, application/atom+xml, application/xml, */*'})
+        res = conn.getresponse()
+        if res.status in (301, 302, 303, 307, 308) and redirects and not url.startswith('route:'):
+            return _download(public_url(urljoin(url, res.getheader('Location') or '')), redirects - 1, timeout)
+        if res.status != 200:
+            if res.status==503 and url.startswith(('route:twitter/user/','route:bilibili/user/dynamic/')):
+                detail=res.read(131072)
+                if url.startswith('route:twitter/') and b'logged-out visitors' in detail:
+                    raise ValueError('guest_unavailable')
+                if b'route is empty' in detail:
+                    raise ValueError('empty_feed')
+            raise ValueError('http_' + str(res.status))
+        data = res.read(LIMIT + 1)
+    finally:
+        conn.close()
     if len(data) > LIMIT:
         raise ValueError('too_large')
     return data

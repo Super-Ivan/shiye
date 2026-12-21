@@ -41,11 +41,22 @@ final class ReadingSections {
         JSONArray order=config.optJSONArray("order");
         JSONObject custom=config.optJSONObject("aliases");
         for(String key:titles.keySet())if(custom!=null&&!custom.optString(key).isEmpty())aliases.put(key,custom.optString(key));
-        if(order!=null)for(int i=0;i<order.length();i++){
-            String key=order.optString(i);
-            if(titles.containsKey(key)&&!visible.contains(key))visible.add(key);
+        visible.addAll(layout(order,titles.keySet()));
+    }
+    static List<String> layout(JSONArray order,Set<String> available){
+        List<String> result=new ArrayList<>();
+        if(order!=null){
+            // 保留用户排好的「全部」位置。仅在旧布局没有「全部」时用它承接笔记入口。
+            boolean hasAll=false;
+            for(int i=0;i<order.length();i++)if("all".equals(order.optString(i)))hasAll=true;
+            for(int i=0;i<order.length();i++){
+                String key=order.optString(i);
+                if("knowledge".equals(key)&&!hasAll)key="all";
+                if(available.contains(key)&&!result.contains(key))result.add(key);
+            }
         }
-        if(visible.isEmpty())visible.addAll(Arrays.asList(Main.FILTERS));
+        if(result.isEmpty())for(String key:Main.FILTERS)if(!"all".equals(key))result.add(key);
+        return result;
     }
     void setGroups(JSONObject ids){
         titles.keySet().removeIf(ReadingSections::group);
@@ -65,7 +76,6 @@ final class ReadingSections {
     static String emptyHint(String filter){
         return switch(filter){
             case "hot" -> "暂无可见榜单。热榜显示内置的微博热搜。请用主阅读账号在「订阅源 → 平台热榜」检查开关。";
-            case "knowledge" -> "暂无知识内容。请用主阅读账号打开 Hub 网页，选择「从 FeedBridge 导入笔记」，或启用已配置的本地知识源。";
             default -> "没有匹配的内容";
         };
     }

@@ -305,6 +305,21 @@ public class Shelf extends AppWidgetProvider {
         }
         return result;
     }
+    static volatile long privacyEpoch;
+    // 旧版简讯没有可靠的授权编号。关闭展示后所有模式都要失效，不能只刷新当前绑定的组件。
+    static void hidePrivate(Hub h,String session){
+        synchronized(Hub.class){
+            if(session.isEmpty()||!session.equals(h.generation()))return;
+            epoch++;
+            SharedPreferences.Editor editor=h.prefs.edit();
+            for(String key:h.prefs.getAll().keySet())if(key.startsWith("shelf."))editor.remove(key);
+            editor.apply();
+            privacyEpoch++;
+        }
+        int[] ids=AppWidgetManager.getInstance(h.ctx).getAppWidgetIds(new ComponentName(h.ctx,Shelf.class));
+        for(int id:ids)draw(h,id,h.prefs.getString("mode."+id,"picks"),false,true);
+        refresh(h.ctx);
+    }
     // 明确拒绝时删除本模式的快照，断网、超时或旧账号的迟到响应不影响离线内容。
     static void discardIfDenied(Hub h,String mode,String session,Exception failure){
         if(!(failure instanceof Hub.Problem p)||!p.remote||!p.denied())return;

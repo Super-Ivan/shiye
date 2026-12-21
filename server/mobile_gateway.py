@@ -10,6 +10,7 @@ import time
 from urllib.parse import parse_qsl
 
 from werkzeug.wrappers import Response
+import http_networks
 
 
 PER_MINUTE = 360  # 单进程共用上限，不相信代理提供的来源地址。
@@ -185,6 +186,7 @@ def wrap(app):
         env.pop('shiye.origin',None)
         env.pop('shiye.web',None)
         env.pop('shiye.lan_app',None)
+        env.pop('shiye.extra_http',None)
         env.pop('shiye.connect',None)
         env.pop('shiye.console',None)
         sock = env.get('gunicorn.socket')
@@ -202,8 +204,14 @@ def wrap(app):
                 client=ipaddress.IPv4Address(sock.getpeername()[0])
             except (AttributeError,OSError,TypeError,IndexError,ValueError):
                 return _error(403)(env,start)
-            if client not in network or any(str(client)==p for _,p in allowed.values()):
+            if any(str(client)==p for _,p in allowed.values()):
                 return _error(403)(env,start)
+            env['REMOTE_ADDR']=str(client)
+            if client not in network:
+                if (env.get('PATH_INFO')=='/inbox/v1/submit'
+                        or not any(client in net for net in http_networks.load(network))):
+                    return _error(403)(env,start)
+                env['shiye.extra_http']=True
             # 仅此固定监听、站点和真实 LAN 对端可进入。应用不使用网页会话。
             path=env.get('PATH_INFO','')
             client_api=env.get('HTTP_X_SHIYE_LAN')=='1' and path.startswith('/api/v1/')

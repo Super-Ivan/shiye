@@ -58,6 +58,17 @@
 </details>
 <details hidden id="accounts"><summary>管理用户</summary>
 <div id="userOverview" hidden></div>
+<details id="httpNetworks" hidden>
+<summary>HTTP 直连白名单</summary>
+<p>基础网段 <strong id="httpBase"></strong> 由部署配置保留，确保管理员仍能登录。</p>
+<p>添加后立即允许该网段访问内网网页和 App。HTTP 明文传输账号和内容，请只添加可信私网。附加网段不能修改白名单或接入 Agent 投递。</p>
+<div id="httpList"></div>
+<form id="httpNew" method="post" autocomplete="off">
+<label>添加 IPv4 网段（CIDR）<input id="httpValue" required maxlength="18" placeholder="例如 192.168.10.0/24" spellcheck="false"></label>
+<button class="primary">添加网段</button>
+</form>
+<p id="httpFeedback" role="status"></p>
+</details>
 <p id="accountHint">每个阅读账号有独立的订阅、设备和阅读记录。</p>
 <form id="memberForm" method="post" autocomplete="off">
 <label>阅读账号<input id="memberName" required pattern="[a-z][a-z0-9_]{2,23}" maxlength="24" autocapitalize="none" spellcheck="false" aria-describedby="nameHint"></label>
@@ -143,18 +154,8 @@
 <p>预配置版请核对预填地址，通用版请填写服务地址和端口。默认 HTTPS，启用内网网页的站点也可在 App 手填 http://内网IP:18445，仅限可信内网。使用专用配置的自建站点，可在 App 登录页的「高级设置」导入下方配置，再通过独立渠道核对证书指纹。文件不含配对码。</p>
 <button id="exportServer">下载服务器配置</button><p id="fingerprint"></p></details>
 <details id="downloads"><summary>下载安装包</summary>
-<p>手机安装请选择拾页 APK。先核对版本号和 SHA-256，确认与可信发布记录一致。已有正式版请用相同签名的新版覆盖安装。FeedBridge 供服务器使用，Docker 版和 FPK 任选其一。未签名 FPK 仅限本地调试。</p>
+<p>手机安装请选择拾页 APK。先核对版本号和 SHA-256，确认与可信发布记录一致。已有正式版请用相同签名的新版覆盖安装。</p>
 <div id="files"></div></details>
-<details hidden id="notes"><summary>从 FeedBridge 导入笔记</summary>
-<p>仅选择自己手动导出的 RSS 文件。预览会把文件发送到本机 Hub，确认后此账号的所有配对设备都能在「知识」中阅读。不会出现在桌面组件，也不会发送给电台。</p>
-<input id="noteFile" type="file" accept=".xml,.rss,application/xml,application/rss+xml,text/xml" aria-label="FeedBridge 手动导出的 RSS">
-<button id="previewNotes" disabled>预览文件</button>
-<p id="noteMessage" role="status"></p><div id="noteList"></div>
-<details hidden id="omitted"><summary></summary><p></p></details>
-<label hidden id="replaceBox"><input id="replaceNotes" type="checkbox">用本批替换整个来源，撤下未包含的旧笔记。分批导入请勿勾选。</label>
-<p id="impact" role="status"></p>
-<button hidden id="confirmNotes" class="primary">确认导入</button>
-</details>
 <details id="adminHelp"><summary>使用帮助</summary>
 <div id="readerHelp">
 <p><strong>配对和撤权</strong></p>

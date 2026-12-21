@@ -83,7 +83,48 @@ window.ShiyeUsers=(()=>{
     clearTimeout(hideTimer);shown=null;
     result.hidden=true;code.textContent=message.textContent=byId("inviteReference").textContent="";
   }
+  const networks=byId("httpNetworks"),rows=byId("httpList"),add=byId("httpNew");
+  function clearNetworks(){
+    networks.hidden=true;networks.open=false;rows.replaceChildren();
+    byId("httpBase").textContent=byId("httpFeedback").textContent="";
+    add.onsubmit=null;add.reset();
+  }
+  function networkEditor(config,api){
+    if(!config){clearNetworks();return}
+    const {base,networks:previous}=config,note=byId("httpFeedback");
+    const start=generation;
+    byId("httpBase").textContent=base;
+    networks.hidden=false;rows.replaceChildren();add.reset();
+    async function save(next){
+      const fields=networks.querySelectorAll("button,input");
+      for(const field of fields)field.disabled=true;
+      note.textContent="正在保存…";
+      try{
+        const saved=await api("/admin/accounts/http-networks",{base,previous,networks:next});
+        if(start!==generation)return;
+        networkEditor(saved,api);note.textContent="已保存，新请求立即生效。";
+      }catch(error){
+        if(start===generation)note.textContent=error.message;
+      }finally{for(const field of fields)field.disabled=false}
+    }
+    previous.forEach((value,i)=>{
+      const form=document.createElement("form"),label=document.createElement("label");
+      const input=document.createElement("input"),tools=document.createElement("div");
+      const edit=document.createElement("button"),remove=document.createElement("button");
+      form.method="post";label.append("附加网段 "+(i+1),input);input.required=true;
+      input.maxLength=18;input.value=value;input.spellcheck=false;
+      tools.className="sourceTools";edit.textContent="保存修改";
+      remove.type="button";remove.className="danger";remove.textContent="移除";
+      form.onsubmit=e=>{e.preventDefault();save(previous.map((v,n)=>n===i?input.value.trim():v))};
+      remove.onclick=()=>{
+        if(confirm("移除 "+value+"？该网段将无法再通过 HTTP 直连。"))save(previous.filter((_,n)=>n!==i));
+      };
+      tools.append(edit,remove);form.append(label,tools);rows.append(form);
+    });
+    add.onsubmit=e=>{e.preventDefault();save([...previous,byId("httpValue").value.trim()])};
+  }
   function reset(){
+    clearNetworks();
     generation++;
     clearTimeout(expiryTimer);hide();
     overview.hidden=panel.hidden=true;
@@ -107,9 +148,9 @@ window.ShiyeUsers=(()=>{
     }
   };
 
-  function render({accounts,registration,invitations=[]},{api,refresh,showError}){
+  function render({accounts,registration,invitations=[],http_networks},{api,refresh,showError}){
     const mode={closed:"已关闭自助注册",invite:"仅限邀请码注册",open:"开放注册"}[registration];
-    if(!mode){reset();return}
+    if(!mode){reset();networkEditor(http_networks,api);return}
     const count=accounts.filter(a=>a.enabled).length;
     overview.textContent=mode+" · "+accounts.length+" 个阅读账号，已启用 "+count+" 个";
     if(accounts.length&&accounts.every(a=>a.usage)){
@@ -120,6 +161,7 @@ window.ShiyeUsers=(()=>{
     }
     overview.hidden=false;
     const start=++generation;
+    networkEditor(http_networks,api);
     const allow=registration==="invite";
     byId("inviteCreate").hidden=!allow;
     create.disabled=false;

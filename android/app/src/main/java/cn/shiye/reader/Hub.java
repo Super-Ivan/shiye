@@ -616,7 +616,7 @@ final class Hub {
             case "export_expired" -> "导出已过期，请重新导出";
             case "export_large" -> "数据量超过手机导出限制，请在 Hub 网页导出";
             case "device_limit" -> "设备授权已满，请先在网页撤销旧设备";
-            case "source_limit","limit" -> "来源总数已满，归档仍占名额。可查看或恢复已有订阅";
+            case "source_limit","limit" -> "来源总数已满。归档和保留历史的已删除来源仍占名额";
             case "quota_exceeded" -> switch(result.optString("resource")){
                 case "fetches" -> "近一小时抓取已达上限，请稍后重试";
                 case "items" -> "入库文章已达上限，请联系管理员调整配额";
