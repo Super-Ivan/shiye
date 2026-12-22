@@ -5,7 +5,7 @@ from html.parser import HTMLParser
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 
-BARE_LINK = re.compile(r'''(?<![a-zA-Z0-9_:/@=])https?://[^\s<>"'，。！？、；（）【】《》“”‘’]+''', re.I)
+BARE_LINK = re.compile(r'''(?<![a-zA-Z0-9_:/@="'])https?://[^\s<>"'，。！？、；（）【】《》“”‘’]+''', re.I)
 
 
 def video_placeholder(text):
@@ -129,8 +129,17 @@ class Layout(HTMLParser):
             if self.gap or not self.parts or 'src' in self.parts[-1]:
                 text=text.lstrip()
         if not any(mark in ('link','pre','code') for _,mark,_ in self.marks):
-            start = 0
+            start = scanned = 0
+            in_tag = False
             for match in BARE_LINK.finditer(text):
+                # 转义成普通文字的标签属性不能被提升为可点击的链接。
+                left=text.rfind('<',scanned,match.start())
+                right=text.rfind('>',scanned,match.start())
+                scanned=match.end()
+                if left!=right:
+                    in_tag=left>right
+                if in_tag:
+                    continue
                 label = match.group().rstrip('.,;!?')
                 if label.endswith(')') and label.count(')') > label.count('('):
                     label = label[:-1]

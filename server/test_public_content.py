@@ -84,5 +84,7 @@ class Pool(unittest.TestCase):
                 for user in ('alice','bob'):
                     with store.use(user):
                         fetch_control.rows(url,lambda:charges.append(user),background=True)
-        self.assertEqual(fetch.call_count,3)
+            with store.use('alice'):
+                fetch_control.rows(self.url,lambda:None,background=True)
+        self.assertEqual(fetch.call_count,4)
         self.assertEqual(charges,['alice','bob']*2)

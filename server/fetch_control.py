@@ -134,7 +134,12 @@ def coordinated(kind, url, load, reserve, *, preview=False, background=False):
     with _lock:
         while _cache and next(iter(_cache.values()))[0] <= monotonic():
             _cache.popitem(last=False)
+        if shared and key in _cache and store.space.get() in _cache[key][2]:
+            # 同一用户再次刷新需要重新核对上游，不能复用自己的旧时间线。
+            del _cache[key]
         if key in _cache:
+            if shared:
+                _cache[key][2].add(store.space.get())
             _stats[kind]['reused'] += 1
             return _cache[key][1]
         future = _active.get(key)
@@ -149,7 +154,7 @@ def coordinated(kind, url, load, reserve, *, preview=False, background=False):
         with _lock:
             if shared or (preview and kind != 'rss'):
                 # 预览最多保留八份，每份最多 feeds.LIMIT 字节，最长 60 秒。
-                _cache[key] = (monotonic()+60, result)
+                _cache[key] = (monotonic()+60, result, {store.space.get()})
                 if len(_cache)>8:
                     _cache.popitem(last=False)
         owner.set_result(result)
