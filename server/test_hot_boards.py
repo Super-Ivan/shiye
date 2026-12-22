@@ -1,9 +1,11 @@
+import os
 import tempfile
 import unittest
 from collections import OrderedDict
 from pathlib import Path
 from unittest.mock import patch
 
+import accounts
 import feeds
 import hot_boards
 import store
@@ -12,12 +14,77 @@ import test_quota
 import quota
 
 
+class NewBoards(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / 'members').mkdir()
+        self.enterContext(patch.dict(os.environ, HUB_ACCOUNTS_DIR=str(root / 'members'), HUB_PRIMARY_USER=''))
+        self.enterContext(patch.object(store, 'DATA', root / 'main'))
+        self.enterContext(store.use('admin'))
+        store.init()
+
+    def assert_defaults(self, c):
+        enabled = [b['key'] for b in hot_boards.handle(c, {})['boards'] if b['enabled']]
+        self.assertEqual(enabled, ['weibo', 'zhihu', 'baidu', 'bilibili'])
+
+    def test_primary_keeps_ids_and_never_reselects(self):
+        with store.db(True) as c:
+            self.assert_defaults(c)
+            urls = [r[0] for r in c.execute('SELECT url FROM sources ORDER BY id')]
+            self.assertEqual(urls[:len(feeds.DEFAULTS)], [url for _, url, _ in feeds.DEFAULTS])
+            hot_boards.handle(c, dict(key='baidu', enabled=False))
+            before = hot_boards.handle(c, {})
+        store.init()
+        with store.db(True) as c:
+            self.assertEqual(hot_boards.handle(c, {}), before)
+            c.execute('DELETE FROM sources')
+        store.init()
+        with store.db() as c:
+            self.assertIsNone(c.execute('SELECT 1 FROM sources').fetchone())
+
+    def test_member_schedule_quota_and_repeat_login(self):
+        credentials = dict(username='reader', password='board-fixture')
+        self.assertIsNone(accounts.create('reader', credentials['password']))
+        with store.use('reader'), patch.object(test_hub.hub, 'refresh') as refresh:
+            test_hub.hub.run(False)
+            self.assertCountEqual([hot_boards.ROUTES[call.args[0]['url']] for call in refresh.call_args_list],
+                                  ['weibo', 'zhihu', 'baidu', 'bilibili'])
+            with store.db(True) as c:
+                self.assert_defaults(c)
+                usage = quota.info(c)
+                self.assertEqual((usage['total_sources'], usage['used']['sources'], usage['used']['fetches']),
+                                 (4, 4, 0))
+                hot_boards.handle(c, dict(keys=[], version=hot_boards.handle(c, {})['version']))
+            store.init()
+        for _ in range(2):
+            api = test_hub.hub.app.test_client()
+            login = api.post('/api/v1/login', json=credentials, base_url='https://localhost')
+            self.assertEqual(login.status_code, 200)
+            headers = {'Authorization': 'Bearer ' + login.json['token']}
+            self.assertEqual(api.get('/api/v1/items?filter=hot', headers=headers).json['boards'], [])
+
+    def test_unread_excludes_boards_before_paging_and_keeps_favorites(self):
+        with store.db(True) as c:
+            for source in c.execute("SELECT * FROM sources WHERE category='hot' OR id IN (1,2) ORDER BY id"):
+                store.ingest(c, source, feeds.parse(test_hub.xml(), source['url']))
+            board = store.query(c, dict(filter='hot'))['items'][0]
+            c.execute('INSERT INTO state(id,starred) VALUES(?,1)', (board['id'],))
+            first = store.query(c, dict(filter='unread', limit=1))
+            second = store.query(c, dict(filter='unread', cursor=first['next'], limit=1))
+            self.assertEqual([i['source'] for i in first['items'] + second['items']], [2, 1])
+            self.assertIsNone(second['next'])
+            self.assertEqual(store.query(c, dict(filter='unread', source=board['source'], q='标题'),
+                                         allowed=[board['source']])['items'], [])
+            self.assertEqual(store.query(c, dict(filter='starred'))['items'][0]['id'], board['id'])
+
+
 class Boards(unittest.TestCase):
     def setUp(self):
         root = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.object(store, 'DATA', Path(root)))
         self.enterContext(store.use('admin'))
-        store.init()
+        with patch.object(store, 'DEFAULTS', feeds.DEFAULTS):  # 0.36 主库仅启用微博
+            store.init()
 
     def handle(self, **data):
         with store.db(True) as c:

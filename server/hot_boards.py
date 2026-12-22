@@ -15,6 +15,7 @@ HOSTS = {
     'bilibili': 'www.bilibili.com', '36kr': 'www.36kr.com', 'ithome': 'www.ithome.com',
 }
 ROUTES = {route: key for key, (_, route) in BOARDS.items()}
+DEFAULT_SOURCES = tuple((*BOARDS[key], 'hot') for key in ('weibo', 'zhihu', 'baidu', 'bilibili'))
 
 
 def normalize(url, rows):

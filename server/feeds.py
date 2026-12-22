@@ -168,6 +168,27 @@ def _download(url, redirects, timeout):
     return data
 
 
+def weibo_cover(raw, attrs=None):
+    """只认新浪图床的原图及较大规格，避免头像、表情和视频占位图。"""
+    url = link(raw, 'https://weibo.com/')
+    if not url:
+        return ''
+    p = urlsplit(url)
+    if not p.hostname.endswith('.sinaimg.cn'):
+        return ''
+    match = re.fullmatch(r'/(?:large|original|bmiddle|oslarge|(?:orj|mw)([0-9]{3,4}))/'
+                         r'([\w.-]+\.(?:jpg|jpeg|png|webp))', p.path, re.I)
+    if not match or (match[1] and int(match[1]) < 320):
+        return ''
+    if re.search(r'placeholder|default|avatar|blank|spacer|loading|transparent|no_?pic', match[2], re.I):
+        return ''
+    for key in ('width', 'height'):
+        dimension = ((attrs or {}).get(key) or '').strip()
+        if re.fullmatch(r'[0-9]{1,4}(?:px)?', dimension, re.I) and int(dimension.lower().removesuffix('px')) < 128:
+            return ''
+    return url
+
+
 class Text(HTMLParser):
     def __init__(self, weibo=False):
         super().__init__()
@@ -177,17 +198,24 @@ class Text(HTMLParser):
         self.weibo = weibo
         self.video = False
         self.poster = ''
+        self.weibo_image = ''
 
     def handle_starttag(self, tag, attrs):
         if tag in ('script', 'style', 'iframe') or (self.weibo and tag=='video'):
             if not self.hidden and tag=='video':
                 self.video = True
-                self.poster = self.poster or dict(attrs).get('poster') or ''
+                self.poster = self.poster or weibo_cover(dict(attrs).get('poster'))
             self.hidden.append(tag)
         elif tag in ('br', 'p', 'div', 'li', 'h1', 'h2', 'h3'):
             self.parts.append('\n')
-        elif tag == 'img' and not self.image and not self.hidden:
-            self.image = dict(attrs).get('src') or ''
+        elif tag == 'img' and not self.hidden:
+            values = dict(attrs)
+            self.image = self.image or values.get('src') or ''
+            if self.weibo and not self.weibo_image:
+                for attr in ('data-src','data-original','src'):
+                    self.weibo_image = weibo_cover(values.get(attr), values)
+                    if self.weibo_image:
+                        break
 
     def handle_endtag(self, tag):
         if self.hidden and tag == self.hidden[-1]:
@@ -348,17 +376,20 @@ def parse(data, source, *, allow_empty_page=False):
         if not title:
             continue
         image = text.image
+        thumbnail = ''
         video = text.video or bool(field('videoId')) or source.startswith('route:bilibili/user/video/')
         for media in node.iter():
             tag = media.tag.split('}')[-1]
             mime = media.get('type', '')
             if tag == 'thumbnail' or mime.startswith('image/'):
                 image = media.get('url') or image
+                if weibo and not thumbnail:
+                    thumbnail = weibo_cover(media.get('url'), media.attrib)
             if mime.startswith('video/'):
                 video = True
         image = '' if source == BRIDGE else link(image, url or base)
-        if weibo and not image and text.poster:
-            image = link(text.poster, url)
+        if weibo and video:
+            image = text.poster or thumbnail or text.weibo_image
         published = timestamp(field('published', 'pubDate', 'date', 'updated'))
         updated = timestamp(field('updated')) or published
         # 同标题、同发布时间的 HTTP 文章可能共用旧回退键，不能在入库前丢掉不同链接。

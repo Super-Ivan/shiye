@@ -109,7 +109,11 @@ class Split(unittest.TestCase):
         with patch.dict(os.environ,HUB_REGISTRATION='open'):
             self.assertEqual(self.signup('',role='owner').status_code,400)
             self.assertEqual(self.signup('','admin').status_code,403)
-            self.assertEqual(self.signup('').json['account'],'reader_two')
+            signup=self.signup('').json
+            self.assertEqual(signup['account'],'reader_two')
+            auth={'Authorization':'Bearer '+signup['token']}
+            boards=self.api.get('/api/v1/items?filter=hot',headers=auth,base_url=LAN).json['boards']
+            self.assertEqual([b['name'] for b in boards],['微博热搜','知乎热榜','百度热搜','B 站综合热门'])
             self.assertEqual(self.signup('').status_code,409)
         self.assertEqual(self.signup('','reader_other').status_code,403)
 
@@ -137,7 +141,7 @@ class Split(unittest.TestCase):
     def test_personal_scope(self):
         os.environ.update(HUB_REGISTRATION='invite',HUB_MOBILE_HTTP='1')
         ticket=self.invite().json
-        with hub.app.test_request_context():
+        with hub.app.test_request_context(), patch('hot_boards.DEFAULT_SOURCES', ()):  # 0.36 空成员库
             result=hub.reader_login(dict(username='second',password=self.password,invite=ticket['code']),True)
         routes=result['routes']
         self.assertTrue(routes['manage'])

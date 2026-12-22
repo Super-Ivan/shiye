@@ -36,6 +36,7 @@ class Runtime(unittest.TestCase):
         (store.DATA/'admin').write_text('family-test',encoding='utf8')
         self.phones={}
         self.users=('alice','bobby')
+        self.enterContext(patch('hot_boards.DEFAULT_SOURCES', ()))  # 0.36 空成员库
         for who in self.users:
             self.assertIsNone(accounts.create(who,'test-'+who))
             with store.use(who):

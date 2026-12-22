@@ -115,12 +115,14 @@ class AccountReading(unittest.TestCase):
                 self.assertNotIn('url', source)
         self.assertNotIn('local:personal-agent:', repr(catalog))
         self.assertNotIn('local:manual:', repr(catalog))
-        paths = ['items', 'items?filter=following', 'items?filter=knowledge', 'items?filter=hot',
+        paths = ['items', 'items?filter=following', 'items?filter=knowledge', 'items?filter=hot', 'items?filter=unread',
                  'items?q=individual', 'items?' + urlencode({'group':'专栏'}),
                  'items?source=' + str(self.personal['source']), 'items?limit=1']
         for path in paths:
             local = self.lan(path)
             self.assertTrue(local['items'], path)
+            if path == 'items?filter=unread':
+                self.assertNotIn('hot', {i['category'] for i in local['items']})
             for host, key in ((DIRECT, 'direct_token'), (BACKUP, 'backup_token')):
                 result = self.inner(path, origin=host, credential=self.routes[key])
                 self.assertEqual([i['id'] for i in result['items']], [i['id'] for i in local['items']])

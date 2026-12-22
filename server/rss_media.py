@@ -20,13 +20,19 @@ def _eligible(row):
 
 
 def _sources(c):
-    return {r['id'] for r in c.execute("""SELECT s.id,s.url AS source_url,s.category
-        FROM sources s LEFT JOIN source_options o ON o.id=s.id
-        WHERE s.enabled=1 AND coalesce(o.archived,0)=0""") if _eligible(r)}
+    allowed, weibo = set(), set()
+    for row in c.execute("""SELECT s.id,s.url AS source_url,s.category,s.enabled,coalesce(o.archived,0) archived
+        FROM sources s LEFT JOIN source_options o ON o.id=s.id"""):
+        if (row['source_url'] or '').startswith('route:weibo/user/'):
+            weibo.add(row['id'])
+        if row['enabled'] and not row['archived'] and _eligible(row):
+            allowed.add(row['id'])
+    return allowed, weibo
 
 
 def enabled(c,sid):
-    return sid in _sources(c)
+    allowed, _ = _sources(c)
+    return sid in allowed
 
 
 def _public(url):
@@ -53,10 +59,14 @@ def advertise(c,items):
     """列表只传布尔值。按页批量核对来源，避免逐篇查询，不传递图片地址。"""
     if not items:
         return
-    allowed=_sources(c)
+    allowed,weibo=_sources(c)
     missing={}
     for item in items:
         available=item['source'] in allowed
+        item['weibo']=item['source'] in weibo
+        if item['weibo'] and item.get('kind')=='video':
+            item['cover']=available and bool(feeds.weibo_cover(item.get('image')))
+            continue
         item['cover']=available and bool(_public(item.get('image')))
         if available and not item['cover']:
             missing[item['id']]=item
@@ -81,7 +91,7 @@ def resolve(c,key,revision,index):
     """不接收客户端提供的地址。下载前和返回前都按同一套规则验证来源、文章与布局。"""
     if not 0<=index<=COVER:
         return None
-    row=c.execute("""SELECT i.title,coalesce(i.body,public_text(i.id,0)) body,i.url,i.image,i.fingerprint,
+    row=c.execute("""SELECT i.title,coalesce(i.body,public_text(i.id,0)) body,i.url,i.image,i.fingerprint,i.kind,
         CASE WHEN r.layout='' THEN public_text(i.id,1) ELSE coalesce(r.layout,'') END layout,s.category,s.url source_url
         FROM items i JOIN sources s ON s.id=i.source
         LEFT JOIN rss_layouts r ON r.item=i.id
@@ -94,6 +104,8 @@ def resolve(c,key,revision,index):
     if row['fingerprint']!=feeds.content_fingerprint(row['title'],row['body'],row['url'],row['image'],layout):
         return None
     if index==COVER and (cover:=_public(row['image'])):
+        if row['kind']=='video' and row['source_url'].startswith('route:weibo/user/'):
+            return feeds.weibo_cover(cover) or None
         return cover
     if layout and row['source_url'].startswith('https://'):
         parts=json.loads(layout).get('parts',[])

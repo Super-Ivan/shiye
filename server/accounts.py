@@ -6,6 +6,8 @@ from pathlib import Path
 import browser_auth as browser
 import store
 import lifecycle
+import hot_boards
+import quota
 
 OWNER='admin'
 MAX_MEMBERS=8
@@ -102,9 +104,11 @@ def create(name,password,*,before_publish=None):
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         path=Path(tmp)/'new.sqlite'
         store.init(creating=path)
-        with store.db(True,creating=path) as c:
+        with store.use(name), store.db(True,creating=path) as c:
             c.execute('CREATE TABLE profile(username TEXT PRIMARY KEY,password TEXT NOT NULL,enabled INTEGER NOT NULL)')
             c.execute('INSERT INTO profile VALUES(?,?,1)',(name,record))
+            c.executemany('INSERT INTO sources(name,url,category) VALUES(?,?,?)', hot_boards.DEFAULT_SOURCES)
+            quota.check(c)
         path.chmod(0o600)
         # 原子发布，重名时不覆盖其他库。
         if before_publish:

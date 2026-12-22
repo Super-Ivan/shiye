@@ -27,6 +27,8 @@ class Accounts(unittest.TestCase):
         (store.DATA / 'admin').write_text('owner-fixture', encoding='utf8')
         os.environ['HUB_ACCOUNTS_DIR'] = self.enterContext(tempfile.TemporaryDirectory())
         self.owner = self.web(dict(password='owner-fixture'))
+        # 复用本组的隔离与配额合同基于 0.36 空成员库，保留其固定来源编号。
+        self.enterContext(patch('hot_boards.DEFAULT_SOURCES', ()))
         self.request(ACCOUNTS, self.owner, MEMBER)
 
     def request(self, path, headers=None, body=None, *, method=None, status=200, base=BASE):

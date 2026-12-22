@@ -7,7 +7,12 @@ import time
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
-from feeds import BRIDGE, CHANNELS, DEFAULTS, digest
+from feeds import BRIDGE, CHANNELS, DEFAULTS as FEED_DEFAULTS, digest
+import hot_boards
+
+# 微博热搜已有固定位置。其余默认榜单追加到末尾，保留原先各来源编号。
+DEFAULTS = FEED_DEFAULTS + [row for row in hot_boards.DEFAULT_SOURCES
+                            if all(row[1] != url for _, url, _ in FEED_DEFAULTS)]
 
 DATA = Path(os.getenv('HUB_DATA', './data'))
 space = ContextVar('shiye_account',default='admin')
@@ -90,8 +95,19 @@ def init(*,creating=None):
     if creating is None:
         DATA.mkdir(parents=True, exist_ok=True)
     with db(creating=creating) as c:
+        # 首次切换 WAL 必须在事务外执行。并行启动时另一个连接正在切换会立即返回 BUSY。
+        c.commit()
+        try:
+            c.execute('PRAGMA journal_mode=WAL').fetchone()
+        except sqlite3.OperationalError as exc:
+            if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+                raise
+            time.sleep(0.05)
+            c.execute('PRAGMA journal_mode=WAL').fetchone()
+        fresh_primary = (creating is None and space.get() == 'admin'
+                         and not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1").fetchone())
         c.executescript("""
-        PRAGMA journal_mode=WAL;
+        BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS sources(
           id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT UNIQUE, category TEXT,
           enabled INTEGER DEFAULT 1, last_success INTEGER DEFAULT 0, error TEXT DEFAULT '',
@@ -145,8 +161,8 @@ def init(*,creating=None):
         CREATE TABLE IF NOT EXISTS inbox_nonces(
           agent TEXT, nonce TEXT, accepted INTEGER NOT NULL, PRIMARY KEY(agent,nonce));
         """)
-        # 默认源只在空库首次初始化，修改地址后不能在重启时被重新订阅。
-        if creating is None and space.get()=='admin' and not c.execute('SELECT 1 FROM sources LIMIT 1').fetchone():
+        # 已有库即使清空来源也不补订。持锁后再排除并发初始化已写入的情况。
+        if fresh_primary and not c.execute('SELECT 1 FROM sources LIMIT 1').fetchone():
             c.executemany('INSERT INTO sources(name,url,category) VALUES(?,?,?)',DEFAULTS)
 
 
@@ -276,7 +292,7 @@ def expose(row):
 def query(c, args, *, allowed=None):
     filters = {'all':'1','video':"i.kind='video'",'knowledge':"s.category='knowledge'",
                'following':"s.category IN ('subscription','agent')",'hot':"s.category='hot'",
-               'unread':'coalesce(t.read,0)=0','starred':'t.starred=1'}
+               'unread':"s.category IS NOT 'hot' AND coalesce(t.read,0)=0",'starred':'t.starred=1'}
     mode = args.get('filter','all')
     if mode not in filters:
         raise ValueError()

@@ -25,7 +25,8 @@ class Closure(unittest.TestCase):
         self.enterContext(store.use('admin'))
         store.init()
         self.password=secrets.token_urlsafe(16)
-        self.assertIsNone(accounts.create('fixture',self.password))
+        with patch('hot_boards.DEFAULT_SOURCES', ()):  # 0.36 空成员库
+            self.assertIsNone(accounts.create('fixture',self.password))
         with store.use('fixture'):
             with store.db(True) as c:
                 self.assertIsNone(lifecycle.status(c))
