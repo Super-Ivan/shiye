@@ -19,6 +19,23 @@ final class SourceFormCheck {
             shot.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out);
         }finally{shot.recycle();}
     }
+    // Handler 空闲不表示安全窗口的退出动画、列表布局及异步读取都已结束。
+    private static void waitHot(android.app.Instrumentation runner,Main m,long board,int count) throws Exception {
+        long end=android.os.SystemClock.uptimeMillis()+8000;
+        boolean[] visible={false};
+        while(android.os.SystemClock.uptimeMillis()<end){
+            runner.runOnMainSync(()->visible[0]=m.hasWindowFocus()&&m.sessionDialog==null&&m.pager!=null
+                    &&m.pager.current.adapter==m.cards&&m.cards.hot!=null&&m.cards.hot.board==board
+                    &&!m.loading&&!m.offline&&m.items.size()==count&&!m.list.isLayoutRequested()
+                    &&m.list.getChildCount()>0&&m.list.getFirstVisiblePosition()==0);
+            if(visible[0])return;
+            Thread.sleep(80);
+        }
+        if(m.cards.hot==null||m.cards.hot.board!=board)throw new AssertionError("board changed");
+        if(m.offline)throw new AssertionError("hot offline");
+        if(m.items.size()!=count)throw new AssertionError("hot count");
+        throw new AssertionError("hot window");
+    }
     // 两个虚构账号、独立回环 Hub。榜单样本不访问外部平台。
     static String edition(android.app.Instrumentation runner,String cert,String sample) throws Exception {
         Hub h=new Hub(runner.getTargetContext());
@@ -30,9 +47,40 @@ final class SourceFormCheck {
         try{
             runner.runOnMainSync(()->{m.tab=2;m.sources();});
             settle(runner);settle(runner);
+            runner.runOnMainSync(()->((View)find(m.screen,"批量导入").getParent()).performClick());
+            capture(runner,"import");
+            runner.runOnMainSync(()->{
+                ListView menu=m.sessionDialog.getListView();
+                menu.performItemClick(menu.getChildAt(0),0,menu.getItemIdAtPosition(0));
+            });
+            settle(runner);
+            runner.runOnMainSync(()->{
+                if(!m.sessionDialog.isShowing()||find(m.sessionDialog.getWindow().getDecorView(),"用分享码导入")==null)
+                    throw new AssertionError("import by code");
+                m.sessionDialog.dismiss();
+                find(m.screen,"我的分组").performClick();
+            });
+            settle(runner);
+            capture(runner,"group-share");
+            runner.runOnMainSync(()->find(m.screen,"分享").performClick());
+            settle(runner);settle(runner);
+            runner.runOnMainSync(()->{
+                if(!"生成分享码".contentEquals(m.sessionDialog.getButton(-1).getText()))
+                    throw new AssertionError("direct share preview");
+                m.sessionDialog.dismiss();
+                find(m.screen,"按来源").performClick();
+            });
+            settle(runner);
             runner.runOnMainSync(()->find(m.screen,"＋ 添加订阅").performClick());
             capture(runner,"add");
-            runner.runOnMainSync(()->find(m.sessionDialog.getWindow().getDecorView(),"平台热榜").performClick());
+            runner.runOnMainSync(()->{
+                View root=m.sessionDialog.getWindow().getDecorView();
+                Spinner platforms=root.findViewWithTag("sourcePlatform");
+                int last=platforms.getCount()-1;
+                if(!"平台热榜".equals(platforms.getItemAtPosition(last))||find(root,"用分享码导入")!=null)
+                    throw new AssertionError("platform menu");
+                platforms.setSelection(last);
+            });
             settle(runner);settle(runner);
             capture(runner,"boards");
             runner.runOnMainSync(()->{
@@ -41,7 +89,16 @@ final class SourceFormCheck {
                 d.getButton(-1).performClick();
             });
             settle(runner);settle(runner);
-            runner.runOnMainSync(()->find(m.screen,"分享订阅").performClick());
+            runner.runOnMainSync(()->{
+                if(find(m.screen,"分享订阅")!=null)throw new AssertionError("extra share row");
+                m.screen.findViewWithTag("sourceMore").performClick();
+            });
+            settle(runner);
+            runner.runOnMainSync(()->{
+                ListView actions=m.sessionDialog.getListView();
+                if(!"分享订阅".equals(actions.getItemAtPosition(0)))throw new AssertionError("share menu");
+                actions.performItemClick(actions.getChildAt(0),0,actions.getItemIdAtPosition(0));
+            });
             settle(runner);
             runner.runOnMainSync(()->{
                 android.app.AlertDialog d=(android.app.AlertDialog)m.sessionDialog;
@@ -56,14 +113,59 @@ final class SourceFormCheck {
                 d.dismiss();m.tab=0;m.sections=null;m.section=3;m.showFeed(false);
             });
             settle(runner);settle(runner);
+            waitHot(runner,m,0,15);
+            Thread.sleep(2400); // 等待「热榜选择已保存」提示消失。
             capture(runner,"hot");
-            if(m.items.size()!=30||m.items.get(0).optInt("rank")!=1)throw new AssertionError("hot list");
+            if(m.items.size()!=15||!m.cursor.isEmpty()||m.cards.hot.tabs.getChildCount()!=4)
+                throw new AssertionError("hot overview");
+            long first=m.items.get(0).getLong("source");
+            long second=m.items.get(5).getLong("source");
+            String cacheKey=ReadingSections.route("hot");
+            long savedAt=h.prefs.getLong(cacheKey+".at",0);
+            java.util.Set<Long> seen=new java.util.HashSet<>();
+            for(int i=0;i<15;i++){
+                JSONObject row=m.items.get(i);
+                long board=row.getLong("source");
+                if(row.getInt("rank")!=1+i%5||board!=m.items.get(i-i%5).getLong("source")
+                        ||i%5==0&&!seen.add(board))throw new AssertionError("hot grouping");
+            }
+            runner.runOnMainSync(()->{
+                LinearLayout entry=(LinearLayout)m.list.getChildAt(0);
+                if(!entry.getChildAt(entry.getChildCount()-1).performLongClick())throw new AssertionError("hot menu");
+                ListView actions=m.sessionDialog.getListView();
+                if(actions.getCount()!=3||!"复制链接".equals(actions.getItemAtPosition(1))
+                        ||!"分享".equals(actions.getItemAtPosition(2)))throw new AssertionError("hot actions");
+                m.sessionDialog.dismiss();
+            });
+            waitHot(runner,m,0,15);
+            runner.runOnMainSync(()->{
+                LinearLayout entry=(LinearLayout)m.list.getChildAt(0);
+                int before=m.version;
+                entry.getChildAt(1).performClick();
+                if(m.cards.hot.board!=first||m.version!=before+1)throw new AssertionError("more");
+                m.cards.hot.tabs.getChildAt(2).performClick();
+                if(m.cards.hot.board!=second||m.version!=before+2)throw new AssertionError("second");
+                m.cards.hot.tabs.getChildAt(1).performClick();
+                if(m.cards.hot.board!=first||m.version!=before+3)throw new AssertionError("first");
+            });
+            settle(runner);settle(runner);
+            waitHot(runner,m,first,30);
+            capture(runner,"hot-board");
+            if(m.items.size()!=30||m.items.get(0).optInt("rank")!=1||m.cards.hot.board!=first)
+                throw new AssertionError("hot list");
             runner.runOnMainSync(()->m.list.setSelection(26));
             runner.waitForIdleSync();
             int[] pos=new int[2];m.list.getLocationOnScreen(pos);
             runner.getUiAutomation().executeShellCommand("input swipe "+(pos[0]+160)+" "+(pos[1]+460)+" "+(pos[0]+160)+" "+(pos[1]+120)+" 300").close();
             Thread.sleep(1200);settle(runner);
-            if(m.items.size()<=30)throw new AssertionError("auto paging");
+            if(m.items.size()!=42||!m.cursor.isEmpty())throw new AssertionError("auto paging");
+            if(h.prefs.getLong(cacheKey+".at",0)!=savedAt)throw new AssertionError("overview overwritten");
+            for(int i=0;i<m.items.size();i++)if(m.items.get(i).getLong("source")!=first
+                    ||m.items.get(i).getInt("rank")!=i+1)throw new AssertionError("mixed hot board");
+            runner.runOnMainSync(m::onBackPressed);
+            settle(runner);settle(runner);
+            waitHot(runner,m,0,15);
+            if(m.items.size()!=15||m.cards.hot.board!=0||!m.cursor.isEmpty())throw new AssertionError("hot back");
             return "PASS hot paging, boards and share";
         }finally{runner.runOnMainSync(m::finish);}
     }

@@ -42,6 +42,7 @@ final class ReadingPager {
             m.pad(note,15,10);note.setGravity(Gravity.CENTER);note.setVisibility(View.GONE);root.addView(note);
             list.setDivider(null);list.setVerticalScrollBarEnabled(false);list.setCacheColorHint(Color.TRANSPARENT);
             adapter=m.new Cards(rows,key);
+            if(adapter.hot!=null)root.addView(adapter.hot.bar,0);
             list.setAdapter(adapter);m.watchBottom(list);
             m.add(root,list,Main.MATCH,0,1);
             host.addView(root,new FrameLayout.LayoutParams(-1,-1));
@@ -54,6 +55,7 @@ final class ReadingPager {
             // 只有内网单线路可直接显示旧快照。自动选择与远程都先按当前权限查询。
             if(m.hub.routesEnabled()||!m.hub.canReadLocalList())return;
             JSONObject snapshot=m.hub.cached(ReadingSections.route(key));
+            if(adapter.hot!=null)snapshot=adapter.hot.prepare(snapshot);
             JSONArray data=snapshot.optJSONArray("items");
             if(data==null)return;
             cached=true;
@@ -241,6 +243,7 @@ final class ReadingPager {
     void remember(){
         Pane page=accepted&&neighbor!=null&&m.list==neighbor.list?neighbor:current;
         if(page==null||!m.hub.paired()||page.list.getChildCount()==0||page.rows.isEmpty())return;
+        if(page.adapter.hot!=null&&page.adapter.hot.board!=0)return;
         int i=Math.max(0,Math.min(page.list.getFirstVisiblePosition(),page.rows.size()-1));
         try{
             JSONObject spot=new JSONObject().put("index",i).put("top",page.list.getChildAt(0).getTop())

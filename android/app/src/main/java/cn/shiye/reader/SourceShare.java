@@ -22,8 +22,24 @@ final class SourceShare {
         session=m.hub.generation();
     }
 
-    static void attach(Main m,LinearLayout body,LinearLayout tools){
-        body.addView(m.action("分享订阅",()->new SourceShare(m).choose()),body.indexOfChild(tools)+1);
+    static void choose(Main m){new SourceShare(m).choose();}
+
+    static void group(Main m,String label){
+        SourceShare share=new SourceShare(m);
+        share.selectedLabels.add(label);
+        AlertDialog loading=share.show(new AlertDialog.Builder(m).setMessage("正在核对本组公开订阅…")
+            .setNegativeButton("取消",null));
+        JSONObject args=new JSONObject();
+        m.async(()->m.hub.call("subscription-share","POST",args.put("action","inspect")
+            .put("labels",new JSONArray(share.selectedLabels)),share.session),result->{
+            if(!loading.isShowing())return;
+            share.preview(result,args,true);
+            loading.dismiss();
+        },error->{
+            if(!loading.isShowing())return;
+            loading.dismiss();
+            m.toast(Hub.message(error));
+        });
     }
 
     static void receive(Main m){new SourceShare(m).enter();}

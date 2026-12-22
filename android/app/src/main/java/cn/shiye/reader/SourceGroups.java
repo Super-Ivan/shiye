@@ -147,6 +147,11 @@ final class SourceGroups {
         if(selected)b.post(()->{if(parent.getParent() instanceof HorizontalScrollView sv)
             sv.scrollTo(Math.max(0,b.getLeft()-m.dp(6)),0);});
     }
+    void groupAction(LinearLayout bar,String label,Runnable click){
+        TextView button=m.action(label,click);
+        button.setTextSize(14);m.pad(button,7,8);button.setMinWidth(m.dp(48));
+        bar.addView(button);
+    }
     void section(String name,List<JSONObject> rows,boolean personal){
         LinearLayout bar=m.box(true);
         LinearLayout card=m.box(false);m.pad(card,12,0);
@@ -154,11 +159,15 @@ final class SourceGroups {
         border.setStroke(m.dp(1),Main.RULE);card.setBackground(border);
         m.gap(area,9);area.addView(card);
         TextView title=m.text("",15,Main.GREEN,true);title.setMinHeight(m.dp(46));
+        title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);
         title.setGravity(Gravity.CENTER_VERTICAL);m.fill(bar,title);
         if(personal){
             if(rows.stream().anyMatch(r->r.optBoolean("enabled")))
-                bar.addView(m.action("整组阅读",()->{m.reset();m.source=-1;m.sourceName=name;m.tab=0;m.showFeed(false);}));
-            if(!readOnlyGroups.contains(name))bar.addView(m.action("编辑",()->edit(name)));
+                groupAction(bar,"整组阅读",()->{m.reset();m.source=-1;m.sourceName=name;m.tab=0;m.showFeed(false);});
+            if(!readOnlyGroups.contains(name)){
+                if(!rows.isEmpty())groupAction(bar,"分享",()->SourceShare.group(m,name));
+                groupAction(bar,"编辑",()->edit(name));
+            }
         }
         card.addView(bar);
         LinearLayout list=m.box(false);card.addView(list);

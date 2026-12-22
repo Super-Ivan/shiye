@@ -604,11 +604,17 @@ public final class ReaderCheck extends Instrumentation {
         Hub.IO.submit(()->{}).get(40,java.util.concurrent.TimeUnit.SECONDS);
         waitForIdleSync();
         runOnMainSync(()->{
-            if(!find(feed.screen,"＋ 添加订阅").isShown()||!find(feed.screen,"批量导入 RSS").isShown()||
+            if(!find(feed.screen,"＋ 添加订阅").isShown()||!find(feed.screen,"批量导入").isShown()||
                     find(feed.screen,"新建分组")!=null)throw new AssertionError("subscription tools");
             find(feed.screen,"我的分组").performClick();
             if(!find(feed.screen,"新建分组").isShown())throw new AssertionError("group action");
             find(feed.screen,"按来源").performClick();
+            ((View)find(feed.screen,"批量导入").getParent()).performClick();
+            android.widget.ListView menu=feed.sessionDialog.getListView();
+            if(menu.getCount()!=3||!"用分享码导入".equals(menu.getItemAtPosition(0))||
+                    !"选择 OPML 文件".equals(menu.getItemAtPosition(1))||
+                    !"批量粘贴 RSS".equals(menu.getItemAtPosition(2)))throw new AssertionError("import menu");
+            feed.sessionDialog.dismiss();
         });
         String name="fixture_group";
         for(String action:new String[]{"create","delete"}){

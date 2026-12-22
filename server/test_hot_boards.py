@@ -23,6 +23,20 @@ class Boards(unittest.TestCase):
         with store.db(True) as c:
             return hot_boards.handle(c, data)
 
+    def test_visible_boards_on_empty_and_scoped_pages(self):
+        self.handle(key='zhihu',enabled=True)
+        with store.db() as c:
+            all_boards=store.query(c,dict(filter='hot'))['boards']
+            self.assertEqual(len(all_boards),2)
+            one=all_boards[-1]
+            args=dict(filter='hot',source=str(one['id']))
+            self.assertEqual(store.query(c,args,allowed=[one['id']])['boards'],[one])
+            self.assertEqual(store.query(c,args,allowed=[])['boards'],[])
+            self.assertNotIn('boards',store.query(c,dict(filter='following')))
+        self.handle(key='zhihu',enabled=False)
+        with store.db() as c:
+            self.assertEqual(store.query(c,args)['boards'],all_boards[:1])
+
     def test_only_explicit_catalog_and_native_order(self):
         self.assertFalse(feeds.permitted_route('route:zhihu/hot?sorted=false'))
         self.assertFalse(feeds.permitted_route('route:zhihu/hot/other'))

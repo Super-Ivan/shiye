@@ -401,6 +401,7 @@ public class Main extends ReaderActivity {
             selected="";
             if(items.isEmpty())home();else showFeed(true);
         }else if(searching){searching=false;query="";showFeed(false);}
+        else if(pager!=null&&cards.hot!=null&&cards.hot.board!=0)cards.hot.select(0);
         else if(source!=0){tab=2;reset();home();}
         else if(tab!=0){tab=0;reset();home();}
         else if(!isTaskRoot())finishAffinity();
@@ -512,7 +513,9 @@ public class Main extends ReaderActivity {
             String old=sections==null?null:sections.visible.get(section);
             sections=new ReadingSections(hub);
             section=old==null?Math.min(section,sections.visible.size()-1):Math.max(0,sections.visible.indexOf(old));
+            HotBoards previous=restore&&cards!=null?cards.hot:null;
             pager=new ReadingPager(this);
+            if(previous!=null&&cards.hot!=null)cards.hot.restore(previous);
         }else{
             line(screen);
             note=text("",14,MUTED,false);pad(note,15,10);note.setGravity(Gravity.CENTER);
@@ -583,7 +586,7 @@ public class Main extends ReaderActivity {
             hint(items.isEmpty()?"离线，暂无缓存的收藏 · 点击重试":"离线 · 仅显示本机缓存的收藏 · 点击重试",()->load(false));
             return;
         }
-        long at=hub.prefs.getLong(cacheKey+".at",0);
+        long at=cards.hot!=null&&cards.hot.board!=0?0:hub.prefs.getLong(cacheKey+".at",0);
         hint((at>0?"离线快照  "+stamp(at/1000):"连接中断")+"   ·   点击重试",()->load(false));
     }
     void pageHint(){
@@ -599,7 +602,7 @@ public class Main extends ReaderActivity {
                 }:null);
             note.setTextColor(RED);
         }else if("hot".equals(filter())&&!searching&&source==0){
-            hint(items.isEmpty()?"暂无热榜，点此选择平台":"管理热榜平台  ›",()->HotBoards.manage(this));
+            hint(items.isEmpty()?"暂无榜单内容，点此选择平台":"",()->HotBoards.manage(this));
             note.setTextColor(GREEN);
         }else if(items.isEmpty()&&"following".equals(filter())){
             hint("还没有订阅内容，点此查看或添加订阅源",()->{tab=2;reset();sources();});
@@ -666,6 +669,8 @@ public class Main extends ReaderActivity {
         if(pager!=null)pager.restoreSpot=false;
         String group=personalColumn()?sections.visible.get(section):null;
         String route=group!=null?ReadingSections.route(group):"items?filter="+filter()+(source>0?"&source="+source:source<0?"&group="+Uri.encode(sourceName):"")+(query.isEmpty()?"":"&q="+Uri.encode(query));
+        boolean singleBoard=cards.hot!=null&&cards.hot.board!=0;
+        String boardQuery=singleBoard?"&source="+cards.hot.board:"";
         cacheKey=route;
         String suffix=more?"&cursor="+cursor:"";
         if(!more)tabPages.drop(tab);
@@ -676,7 +681,7 @@ public class Main extends ReaderActivity {
                     hint("正在读取…",null);
             },250);
         }
-        async(()->group==null?hub.get(route+suffix):ReadingSections.readGroup(hub,group,suffix),result->{
+        async(()->group==null?hub.get(route+boardQuery+suffix):ReadingSections.readGroup(hub,group,suffix),result->{
             loading=false;
             boolean remote=Hub.remoteResult(result);
             if(!requestBinding.equals(hub.routeBinding())){
@@ -703,7 +708,7 @@ public class Main extends ReaderActivity {
                 sections.titles.put(group,result.getString("sectionName"));
                 pager.rename(section);
             }
-            if(!more&&!searching){
+            if(!more&&!searching&&!singleBoard){
                 if(foreground&&source==0&&group==null&&feedComplete)
                     tabPages.save(hub,tab,route,requestNetwork,remote,result);
                 hub.save(route,result);
@@ -711,7 +716,7 @@ public class Main extends ReaderActivity {
             }
             applyPage(result,more);
             if(resume)restoreListSpot();
-            if(more&&pager!=null)hub.save(route,result.put("items",new JSONArray(items)));
+            if(more&&pager!=null&&!singleBoard)hub.save(route,result.put("items",new JSONArray(items)));
             offline=false;
             sourceStatus=result.optJSONObject("source_status");
             pageHint();
@@ -739,7 +744,7 @@ public class Main extends ReaderActivity {
                 applyPage(new JSONObject(),false);
                 hint("连接范围已变化，点此重新读取",()->load(false));return;
             }
-            if(!more&&!searching&&items.isEmpty()&&hub.canReadLocalList()){
+            if(!more&&!searching&&!singleBoard&&items.isEmpty()&&hub.canReadLocalList()){
                 if(route.equals("items?filter=starred")){
                     loading=true;
                     async(()->LocalCache.page(hub,route),snapshot->{
@@ -763,6 +768,7 @@ public class Main extends ReaderActivity {
         if(spot.has("id"))list.setSelectionFromTop(ReadingPager.position(items,spot),spot.optInt("top"));
     }
     void applyPage(JSONObject obj,boolean more){
+        if(cards.hot!=null&&!more)obj=cards.hot.prepare(obj);
         if(!more)items.clear();
         JSONArray array=obj.optJSONArray("items");
         HashSet<String> seen=new HashSet<>();
@@ -776,6 +782,7 @@ public class Main extends ReaderActivity {
         cards.notifyDataSetChanged();
         showArchiveLink();
         if(!more)list.setSelection(0);
+        if(!more&&cards.hot!=null&&!items.isEmpty())cards.hot.restoreOverview();
     }
 
     String when(long value){
@@ -824,8 +831,12 @@ public class Main extends ReaderActivity {
     class Cards extends BaseAdapter {
         final ArrayList<JSONObject> items;
         final String kind;
+        final HotBoards hot;
         boolean more;
-        Cards(ArrayList<JSONObject> rows,String filter){items=rows;kind=filter;}
+        Cards(ArrayList<JSONObject> rows,String filter){
+            items=rows;kind=filter;
+            hot="hot".equals(filter)?new HotBoards(Main.this):null;
+        }
         public int getCount(){return items.size()+(more?1:0);}
         public Object getItem(int i){return i<items.size()?items.get(i):null;}
         public long getItemId(int i){return i;}
@@ -837,7 +848,7 @@ public class Main extends ReaderActivity {
                 return next;
             }
             JSONObject x=items.get(pos);
-            if("hot".equals(kind))return HotBoards.row(Main.this,x);
+            if(hot!=null)return hot.row(x,pos==0||items.get(pos-1).optLong("source")!=x.optLong("source"));
             boolean read=x.optBoolean("read"),video=x.optString("kind").equals("video");
             boolean hasImage=Pictures.has(x)&&hub.prefs.getBoolean("images",true);
             boolean lead=(pos==0&&!searching&&tab==0&&source==0&&hasImage)||kind.equals("video")&&hasImage;
@@ -1184,6 +1195,34 @@ public class Main extends ReaderActivity {
         item.setOnClickListener(v->click.run());return item;
     }
     void sourceRemoved(){tabPages.clear();Shelf.refresh(this);}
+    void sourceMenu(AlertDialog.Builder builder){
+        AlertDialog menu=builder.create();
+        menu.setOnDismissListener(d->{if(sessionDialog==menu)sessionDialog=null;});
+        sessionDialog=menu;
+        menu.show();
+    }
+    void sourceMore(boolean manage){
+        List<String> actions=new ArrayList<>(Arrays.asList("连接与设备","阅读设置","添加桌面组件","重新加载订阅源","Agent 投递","帮助与关于"));
+        if(manage)actions.add(0,"分享订阅");
+        sourceMenu(new AlertDialog.Builder(this).setItems(actions.toArray(new String[0]),(dialog,i)->{
+            switch(actions.get(i)){
+                case "分享订阅" -> SourceShare.choose(this);
+                case "连接与设备" -> connections();
+                case "阅读设置" -> settings();
+                case "添加桌面组件" -> pin();
+                case "重新加载订阅源" -> sources();
+                case "Agent 投递" -> AgentPage.show(this);
+                case "帮助与关于" -> ReaderHelp.show(this);
+            }
+        }));
+    }
+    void importSources(){
+        sourceMenu(new AlertDialog.Builder(this).setTitle("批量导入")
+            .setItems(new String[]{"用分享码导入","选择 OPML 文件","批量粘贴 RSS"},(dialog,i)->{
+                if(i==0)SourceShare.receive(this);
+                else startActivityForResult(new Intent(this,FeedImport.class).putExtra(FeedImport.OPEN_FILE,i==1),IMPORT_RSS);
+            }).setNegativeButton("取消",null));
+    }
     void sources(){sources(0);}
     void sources(int scrollTop){
         begin("sources");
@@ -1192,17 +1231,15 @@ public class Main extends ReaderActivity {
                 16,25,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         ImageView find=headerAction(bar,R.drawable.ic_search,"查找订阅源",()->{});
         find.setEnabled(false);
-        headerAction(bar,R.drawable.ic_more,"阅读设置与桌面组件",()->new AlertDialog.Builder(this)
-              .setItems(new String[]{"连接与设备","阅读设置","添加桌面组件","重新加载订阅源","Agent 投递","帮助与关于"},(dialog,i)->{
-                  if(i==0)connections();else if(i==1)settings();else if(i==2)pin();else if(i==3)sources();else if(i==4)AgentPage.show(this);else ReaderHelp.show(this);
-            }).show());
+        ImageView more=headerAction(bar,R.drawable.ic_more,"订阅源更多操作",()->sourceMore(false));
+        more.setTag("sourceMore");
         line(screen);
         ScrollView scroll=new ScrollView(this);
         sourceScroll=scroll;
         LinearLayout body=box(false);scroll.addView(body);
         pad(body,16,4);add(screen,scroll,MATCH,0,1);nav();
         LinearLayout tools=box(true);
-        LinearLayout rss=sourceTool(R.drawable.ic_rss,"批量导入 RSS",()->startActivityForResult(new Intent(this,FeedImport.class),IMPORT_RSS));
+        LinearLayout rss=sourceTool(R.drawable.ic_rss,"批量导入",this::importSources);
         TextView addSource=primary("＋ 添加订阅",this::newSource);
         addSource.setTextSize(14);pad(addSource,6,6);addSource.setMinHeight(dp(48));
         fill(tools,addSource);add(tools,new Space(this),dp(10),dp(1),0);fill(tools,rss);
@@ -1228,8 +1265,8 @@ public class Main extends ReaderActivity {
             }
             supportsXFilters=Boolean.TRUE.equals(obj.opt("supports_x_filters"));
             SourceGroups groups=new SourceGroups(this,obj);
+            more.setOnClickListener(v->sourceMore(true));
             tools.setVisibility(View.VISIBLE);
-            SourceShare.attach(this,body,tools);
             if(!Hub.remoteResult(obj))Shelf.syncVisible(hub,true);
             find.setEnabled(true);
             Runnable close=()->{

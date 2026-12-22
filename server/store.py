@@ -324,5 +324,12 @@ def query(c, args, *, allowed=None):
         for item in items:
             item['has_body']=bool(item['has_body'])
             if item['rank']==99999:item['rank']=0
-    return {'items':items,'next':cursor}
+    page={'items':items,'next':cursor}
+    if mode=='hot':
+        # 同一次读取里的平台目录也要遵守设备授权。尚无榜单内容时仍能选中平台。
+        page['boards']=[dict(id=sid,name=name) for sid,name in c.execute("""
+            SELECT s.id,s.name FROM sources s LEFT JOIN source_options o ON o.id=s.id
+            WHERE s.category='hot' AND s.enabled=1 AND coalesce(o.archived,0)=0
+            ORDER BY s.id""") if allowed is None or sid in allowed]
+    return page
 

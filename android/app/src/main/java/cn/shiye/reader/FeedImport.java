@@ -13,6 +13,7 @@ import org.json.*;
 
 /** 只有在预览页按下确认后才把选中的地址交给 Hub。 */
 public final class FeedImport extends ReaderActivity {
+    static final String OPEN_FILE="openFile";
     static final int PICK=117;
     String session,text="",override="";
     RssBatch batch;
@@ -30,6 +31,7 @@ public final class FeedImport extends ReaderActivity {
         session=hub.generation();
         if(session.isEmpty()){finish();return;}
         input();
+        if(state==null&&getIntent().getBooleanExtra(OPEN_FILE,false))pickFile();
     }
     @Override protected void onDestroy(){stop=true;super.onDestroy();}
     @Override public void onBackPressed(){
@@ -52,20 +54,16 @@ public final class FeedImport extends ReaderActivity {
     void footer(TextView button){
         LinearLayout bar=box(false);pad(bar,16,10);bar.addView(button);line(screen);screen.addView(bar);
     }
+    void pickFile(){
+        if(busy)return;
+        try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),PICK);}
+        catch(android.content.ActivityNotFoundException e){toast("找不到文件选择器，请直接粘贴");}
+    }
     void input(){
         previewing=false;
         LinearLayout body=page("批量导入 RSS");
-        body.addView(text("从其他阅读器迁移",18,INK,true));gap(body,6);
-        body.addView(text("选择 OPML 或 UTF-8 文本，最多 1 MB。仅在本机解析，保留最内层文件夹作为分组。",14,MUTED,false));
-        gap(body,12);
-        TextView pick=action("选择 OPML 或 TXT 文件",()->{
-            if(busy)return;
-            try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),PICK);}
-            catch(android.content.ActivityNotFoundException e){toast("找不到文件选择器，请直接粘贴");}
-        });
-        pick.setBackground(round(MINT,12));body.addView(pick);
-        gap(body,22);body.addView(text("或粘贴订阅地址",18,INK,true));gap(body,6);
+        body.addView(text("粘贴订阅地址",18,INK,true));gap(body,6);
         body.addView(text("每行一条公开 HTTPS 地址，可在地址前加名称和空格。也可以直接粘贴 OPML。",14,MUTED,false));
         gap(body,12);
         EditText field=new EditText(this);
@@ -77,6 +75,10 @@ public final class FeedImport extends ReaderActivity {
         field.setText(text);field.setMinLines(6);field.setMaxLines(12);
         body.addView(field);gap(body,12);
         body.addView(text("先预览，再勾选导入。请勿粘贴带私密令牌或登录信息的地址。",13,MUTED,false));
+        gap(body,20);line(body);gap(body,14);
+        TextView pick=action("选择 OPML 或 TXT 文件",this::pickFile);
+        pick.setBackground(round(MINT,12));body.addView(pick);gap(body,8);
+        body.addView(text("仅在本机解析 UTF-8 文件，最多 1 MB。保留最内层文件夹作为分组。",13,MUTED,false));
         footer(primary("预览订阅",()->{
             if(busy)return;
             getSystemService(InputMethodManager.class).hideSoftInputFromWindow(field.getWindowToken(),0);

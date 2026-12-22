@@ -59,6 +59,8 @@ final class SourceForm {
         platform=new Spinner(m);
         List<String> types=new ArrayList<>(Arrays.asList(SourceEditor.availableTypes(false)));
         types.add(0,"自动识别主页链接");
+        types.add("平台热榜");
+        platform.setTag("sourcePlatform");
         ArrayAdapter<String> adapter=new ArrayAdapter<>(m,android.R.layout.simple_spinner_item,types);
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         platform.setAdapter(adapter);
@@ -68,10 +70,6 @@ final class SourceForm {
         LinearLayout form=m.box(false);m.pad(form,18,10);
         LinearLayout tabs=m.box(true);m.pad(tabs,3,3);tabs.setBackground(m.round(0xffe7ebe7,12));
         form.addView(tabs);m.gap(form,10);
-        LinearLayout shortcuts=m.box(true);
-        m.fill(shortcuts,m.action("平台热榜",()->{if(!busy){dialog.dismiss();HotBoards.manage(m);}}));
-        m.fill(shortcuts,m.action("用分享码导入",()->{if(!busy){dialog.dismiss();SourceShare.receive(m);}}));
-        linkPanel.addView(shortcuts);
         for(TextView tab:new TextView[]{linkTab,agentTab}){
             m.pad(tab,2,6);tab.setTextSize(14);m.fill(tabs,tab);
         }
@@ -152,6 +150,14 @@ final class SourceForm {
         resetOffer();
         position=platform.getSelectedItemPosition();
         if(position<0)return;
+        if(position==platform.getCount()-1){
+            if(current(ticket)&&!agent){
+                m.hideKeys(url);
+                dialog.dismiss();
+                HotBoards.manage(m);
+            }
+            return;
+        }
         pending=needsLookup=false;help.setOnClickListener(null);
         choices.removeAllViews();biliNotice.setVisibility(View.GONE);filters.showFor("");link=null;
         String raw=url.getText().toString().trim();

@@ -20,6 +20,7 @@ final class TabPages {
             created=SystemClock.elapsedRealtime();
             // 翻页时 Main 会把整份列表写回 result，这里只保留首次返回的一页。
             data=new JSONObject().put("items",result.getJSONArray("items")).put("next",result.opt("next"));
+            if("items?filter=hot".equals(route))data.put("boards",result.optJSONArray("boards"));
         }
         boolean valid(Hub hub,String wanted){
             return route.equals(wanted)&&SystemClock.elapsedRealtime()-created<TTL&&
