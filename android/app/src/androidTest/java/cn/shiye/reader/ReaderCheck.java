@@ -120,6 +120,7 @@ public final class ReaderCheck extends Instrumentation {
         if(exitCase==null&&name.equals(Main.class.getName()))return new SampleFeed();
         return super.newActivity(loader,name,intent);
     }
+    private boolean weibo;
     private boolean videosOnly;
     private String exitCase;
     private boolean preview;
@@ -140,6 +141,7 @@ public final class ReaderCheck extends Instrumentation {
         videosOnly=args!=null&&"1".equals(args.getString("videos"));
         preview=args!=null&&"1".equals(args.getString("preview"));
         telegramLayout=args!=null&&"1".equals(args.getString("telegramLayout"));
+        weibo=args!=null&&"1".equals(args.getString("weibo"));
         readingTap=args!=null&&"1".equals(args.getString("readingTap"));
         publicArchives=args!=null&&"1".equals(args.getString("publicArchives"));
         routeCert=args==null?null:args.getString("routeCert");
@@ -594,12 +596,21 @@ public final class ReaderCheck extends Instrumentation {
         Hub.IO.submit(()->{}).get(40,java.util.concurrent.TimeUnit.SECONDS);
         JSONObject info=h.inspectRoute(line,true);
         String usage=ConnectionPage.describeQuota(info.optJSONObject("quota"));
-        if(!usage.contains("0 个订阅")||!usage.contains("0 篇文章"))
+        if(!usage.contains("4 个订阅")||!usage.contains("0 篇文章"))
             throw new AssertionError("registration quota");
         JSONObject catalog=h.get("sources");
         if(Hub.remoteResult(catalog)!=remote||remote&&!catalog.optBoolean("manage")||
-                catalog.getJSONArray("sources").length()!=0||catalog.getJSONArray("groups").length()!=0)
-            throw new AssertionError("expected empty personal catalog");
+                catalog.getJSONArray("sources").length()!=4||catalog.getJSONArray("groups").length()!=0)
+            throw new AssertionError("expected four starter boards");
+        java.util.Set<String> boards=new java.util.HashSet<>();
+        for(int i=0;i<4;i++){
+            JSONObject row=catalog.getJSONArray("sources").getJSONObject(i);
+            if(!row.getString("category").equals("hot")||!row.getBoolean("enabled"))
+                throw new AssertionError("unexpected initial source");
+            boards.add(row.getString("name"));
+        }
+        if(!boards.containsAll(java.util.Arrays.asList("微博热搜","知乎热榜","百度热搜","B 站综合热门")))
+            throw new AssertionError("default board names");
         runOnMainSync(()->find(feed.screen,"点此查看或添加订阅源").performClick());
         Hub.IO.submit(()->{}).get(40,java.util.concurrent.TimeUnit.SECONDS);
         waitForIdleSync();
@@ -630,7 +641,7 @@ public final class ReaderCheck extends Instrumentation {
             if(remote&&(h.prefs.contains("sourceIndex")||h.prefs.getAll().toString().contains(name)))
                 throw new AssertionError("remote catalog stored");
         }
-        probeResult+="; empty subscriptions, personal group create and delete";
+        probeResult+="; starter boards, personal group create and delete";
     }
     private int readCalls,firstCalls;
     private JSONObject encryptedRead(String credential,String path,JSONObject body,PublicLogin.Transport transport) throws Exception {
@@ -653,12 +664,12 @@ public final class ReaderCheck extends Instrumentation {
     private String checkAccountReading(String credential,PublicLogin.Transport transport) throws Exception {
         JSONObject catalog=encryptedRead(credential,"sources",null,transport);
         if(!catalog.getBoolean("account_read")||!catalog.getBoolean("manage")||
-                catalog.getJSONArray("sources").length()!=2||
+                catalog.getJSONArray("sources").length()!=6||
                 !catalog.getJSONObject("group_ids").has("PrivateFixture")||
                 !catalog.getJSONArray("read_only_groups").toString().contains("PrivateFixture"))
             throw new AssertionError("incomplete account catalog");
         boolean privateRow=false;
-        for(int i=0;i<2;i++){
+        for(int i=0;i<catalog.getJSONArray("sources").length();i++){
             JSONObject row=catalog.getJSONArray("sources").getJSONObject(i);
             if("AgentFixture".equals(row.optString("name")))
                 privateRow=row.getBoolean("read_only")&&!row.has("url");
@@ -1581,8 +1592,14 @@ public final class ReaderCheck extends Instrumentation {
         Bundle result=new Bundle();
         try{
             if(!getTargetContext().getPackageName().equals("cn.shiye.reader.lab"))throw new AssertionError("debug only");
+            if(weibo){
+                WeiboCheck.run(this);
+                result.putString("result","PASS Weibo article and video");
+                finish(Activity.RESULT_OK,result);return;
+            }
             if(readingTap){
-                checkReadingTap();result.putString("result","PASS reading taps");
+                checkReadingTap();
+                result.putString("result","PASS reading taps");
                 finish(Activity.RESULT_OK,result);return;
             }
             if(exitCase!=null){
@@ -1637,9 +1654,13 @@ public final class ReaderCheck extends Instrumentation {
             telegram("article","missing");
             telegram("video","denied");
             rssPreview();
-            TranslationCheck.run();ArticleLinksCheck.main(new String[0]);
+            ArticleLinksCheck.main(new String[0]);
             checkSwipes();
             checkReadingTap();
+            JSONObject oldUnread=new JSONObject("{\"items\":[{\"category\":\"hot\"},{\"category\":\"subscription\"},{\"category\":\"agent\"}],\"next\":\"3.2.1\"}");
+            if(LocalCache.visiblePage("items?filter=all",oldUnread).getJSONArray("items").length()!=3||
+                    LocalCache.visiblePage("items?filter=unread&cursor=9.8.7",oldUnread).getJSONArray("items").length()!=2||
+                    !oldUnread.getString("next").equals("3.2.1"))throw new AssertionError("unread compatibility");
             articleImageCache();
             groupingAndReading();
             checkShelf();

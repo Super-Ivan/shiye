@@ -15,6 +15,7 @@ final class RichArticle extends LinearLayout {
     final JSONObject item;
     final ScrollView scroll;
     final String raw;
+    private final boolean weiboVideo;
     final JSONArray parts;
     RichArticle(Main owner,JSONObject data,ScrollView scroller,String text){
         this(owner,data,scroller,text,false);
@@ -22,12 +23,8 @@ final class RichArticle extends LinearLayout {
     RichArticle(ReaderActivity owner,JSONObject data,ScrollView scroller,String text,boolean publicArchive){
         super(owner);m=owner;item=data;scroll=scroller;setOrientation(VERTICAL);
         archive=publicArchive;
-        OriginalLink target=OriginalLink.parse(data.optString("url"));
-        boolean weibo=!archive&&target!=null&&target.app.equals("com.sina.weibo");
-        boolean placeholder=weibo&&ArticleLinks.placeholder(text);
-        raw=placeholder||(weibo&&"video".equals(data.optString("kind"))&&
-                (data.optString("body").trim().isEmpty()||data.optString("body").trim().equals(data.optString("title"))))
-                ?"视频需在微博原文播放。点下方按钮查看。":text;
+        weiboVideo=!archive&&"video".equals(data.optString("kind"))&&WeiboPost.matches(data);
+        raw=text;
         JSONObject layout=data.optJSONObject("layout");
         parts=layout==null?null:layout.optJSONArray("parts");
     }
@@ -46,14 +43,22 @@ final class RichArticle extends LinearLayout {
     }
     void render(){
         removeAllViews();
-        boolean rich=hasLayout()&&m.hub.prefs.getBoolean("richText",true);
         boolean images=m.hub.prefs.getBoolean("images",true);
+        renderBody(images);
+        if(weiboVideo&&m instanceof Main reader&&ArticleLinks.host(item.optString("url"))!=null){
+            if(getChildCount()>0)m.gap(this,16);
+            addView(WeiboPost.video(reader,item,images),new LayoutParams(-1,-2));
+        }
+    }
+    private void renderBody(boolean images){
+        boolean rich=hasLayout()&&m.hub.prefs.getBoolean("richText",true);
         int inline=0;
         if(rich)for(int i=0;i<parts.length();i++)if(parts.optJSONObject(i)!=null&&parts.optJSONObject(i).has("image"))inline++;
-        if(!archive&&m instanceof Main reader&&inline==0&&images&&Pictures.has(item)&&(!hasLayout()||rich)){
+        if(!archive&&!weiboVideo&&m instanceof Main reader&&inline==0&&images&&Pictures.has(item)&&(!hasLayout()||rich)){
             m.add(this,reader.picture(item,1000),-1,m.dp(188),0);m.gap(this,16);
         }
         if(!rich){
+            if(raw.isEmpty())return;
             TextView t=m.text("",18,Main.INK,false);
             ReadingStyle.apply(m,t,raw);addView(t,new LayoutParams(-1,-2));return;
         }
@@ -62,7 +67,7 @@ final class RichArticle extends LinearLayout {
         for(int i=0;i<parts.length();i++){
             JSONObject part=parts.optJSONObject(i);if(part==null)continue;
             if(part.has("image")){
-                if(!images)continue;
+                if(!images||weiboVideo)continue;
                 paragraph(out);
                 String path=archive?part.optString("src"):part.optBoolean("cover")?Pictures.coverPath(item):
                         "items/"+item.optString("id")+"/images/"+item.optInt("revision")+"/"+part.optInt("image");
@@ -100,7 +105,8 @@ final class RichArticle extends LinearLayout {
         }
         paragraph(out);
         if(getChildCount()==0){
-            if(!images&&inline>0)addView(m.text("已隐藏 "+inline+" 张配图，可在阅读设置中开启。",15,Main.MUTED,false));
+            if(!weiboVideo&&!images&&inline>0)addView(m.text("已隐藏 "+inline+" 张配图，可在阅读设置中开启。",15,Main.MUTED,false));
+            else if(raw.isEmpty())return;
             else addView(m.text(raw,18,Main.INK,false));
         }
         post(this::visibleImages);

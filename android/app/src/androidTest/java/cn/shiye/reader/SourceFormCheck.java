@@ -47,7 +47,13 @@ final class SourceFormCheck {
         try{
             runner.runOnMainSync(()->{m.tab=2;m.sources();});
             settle(runner);settle(runner);
-            runner.runOnMainSync(()->((View)find(m.screen,"批量导入").getParent()).performClick());
+            capture(runner,"tools");
+            runner.runOnMainSync(()->{
+                View batch=(View)find(m.screen,"批量导入").getParent();
+                View add=find(m.screen,"＋ 添加订阅");
+                if(batch.getRight()>=add.getLeft())throw new AssertionError("batch on left, add on right");
+                batch.performClick();
+            });
             capture(runner,"import");
             runner.runOnMainSync(()->{
                 ListView menu=m.sessionDialog.getListView();
@@ -85,7 +91,7 @@ final class SourceFormCheck {
             capture(runner,"boards");
             runner.runOnMainSync(()->{
                 android.app.AlertDialog d=(android.app.AlertDialog)m.sessionDialog;
-                if(d.getListView().getCount()!=6)throw new AssertionError("board count");
+                if(d.getListView().getCount()!=6||d.getListView().getCheckedItemCount()!=4)throw new AssertionError("board count");
                 d.getButton(-1).performClick();
             });
             settle(runner);settle(runner);
@@ -113,17 +119,17 @@ final class SourceFormCheck {
                 d.dismiss();m.tab=0;m.sections=null;m.section=3;m.showFeed(false);
             });
             settle(runner);settle(runner);
-            waitHot(runner,m,0,15);
+            waitHot(runner,m,0,20);
             Thread.sleep(2400); // 等待「热榜选择已保存」提示消失。
             capture(runner,"hot");
-            if(m.items.size()!=15||!m.cursor.isEmpty()||m.cards.hot.tabs.getChildCount()!=4)
+            if(m.items.size()!=20||!m.cursor.isEmpty()||m.cards.hot.tabs.getChildCount()!=5)
                 throw new AssertionError("hot overview");
             long first=m.items.get(0).getLong("source");
             long second=m.items.get(5).getLong("source");
             String cacheKey=ReadingSections.route("hot");
             long savedAt=h.prefs.getLong(cacheKey+".at",0);
             java.util.Set<Long> seen=new java.util.HashSet<>();
-            for(int i=0;i<15;i++){
+            for(int i=0;i<20;i++){
                 JSONObject row=m.items.get(i);
                 long board=row.getLong("source");
                 if(row.getInt("rank")!=1+i%5||board!=m.items.get(i-i%5).getLong("source")
@@ -137,7 +143,7 @@ final class SourceFormCheck {
                         ||!"分享".equals(actions.getItemAtPosition(2)))throw new AssertionError("hot actions");
                 m.sessionDialog.dismiss();
             });
-            waitHot(runner,m,0,15);
+            waitHot(runner,m,0,20);
             runner.runOnMainSync(()->{
                 LinearLayout entry=(LinearLayout)m.list.getChildAt(0);
                 int before=m.version;
@@ -164,8 +170,8 @@ final class SourceFormCheck {
                     ||m.items.get(i).getInt("rank")!=i+1)throw new AssertionError("mixed hot board");
             runner.runOnMainSync(m::onBackPressed);
             settle(runner);settle(runner);
-            waitHot(runner,m,0,15);
-            if(m.items.size()!=15||m.cards.hot.board!=0||!m.cursor.isEmpty())throw new AssertionError("hot back");
+            waitHot(runner,m,0,20);
+            if(m.items.size()!=20||m.cards.hot.board!=0||!m.cursor.isEmpty())throw new AssertionError("hot back");
             return "PASS hot paging, boards and share";
         }finally{runner.runOnMainSync(m::finish);}
     }

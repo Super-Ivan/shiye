@@ -34,8 +34,6 @@ if (!(certName ==~ /[a-z][a-z0-9_]*/)) {
 }
 
 android {
-    // 压缩各 ABI 的原生库；安装时仅提取本机需要的架构。
-    packaging { jniLibs.useLegacyPackaging = true }
     buildFeatures { buildConfig = true }
     namespace 'cn.shiye.reader'
     compileSdk 34
@@ -47,12 +45,12 @@ android {
         buildConfigField 'String', 'SHIYE_BACKUP', '"' + backup + '"'
         minSdk 26
         targetSdk 34
-        versionCode 42
-        versionName "0.36.0"
+        versionCode 43
+        versionName "0.37.0"
         testInstrumentationRunner 'cn.shiye.reader.ReaderCheck'
     }
     buildTypes.debug.applicationIdSuffix '.lab'
-    buildTypes.debug.versionNameSuffix '-lab.36'
+    buildTypes.debug.versionNameSuffix '-lab.37'
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
@@ -68,10 +66,4 @@ android {
         }
         buildTypes.release.signingConfig signingConfigs.personal
     }
-}
-
-
-dependencies {
-    implementation 'com.google.mlkit:translate:17.0.3'
-    implementation 'com.google.mlkit:language-id:17.0.6'
 }

@@ -674,7 +674,7 @@ final class Hub {
     }
     JSONObject call(String path,String method,JSONObject data,String session) throws Exception {
         if(!session.equals(generation()))throw new IOException();
-        JSONObject result=request(server(),prefs.getString("certificate",""),path,method,data,session);
+        JSONObject result=LocalCache.visiblePage(path,request(server(),prefs.getString("certificate",""),path,method,data,session));
         // 网络写入成功即更新桌面，即使用户已离开编辑页、回调被丢弃。
         if(!path.equals("sources/resolve")&&(path.equals("sources")||path.startsWith("sources/")||path.startsWith("source-groups/"))){
             // 远程目录仅在内存中使用。修改后仍要清除本机旧快照。
@@ -949,11 +949,10 @@ final class Hub {
         return e instanceof Problem ? e.getMessage() : "连接失败，请检查服务器地址和网络";
     }
     JSONObject cached(String k){
-        try{return new JSONObject(prefs.getString(k,"{}"));}catch(Exception e){return new JSONObject();}
+        try{return LocalCache.visiblePage(k,new JSONObject(prefs.getString(k,"{}")));}catch(Exception e){return new JSONObject();}
     }
     void save(String k,JSONObject obj){
         if(remoteResult(obj)&&(k.startsWith("items?")||k.equals("sources")))return;
         prefs.edit().putString(k,obj.toString()).putLong(k+".at",System.currentTimeMillis()).apply();
     }
 }
-

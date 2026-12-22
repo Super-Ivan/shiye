@@ -30,7 +30,21 @@ final class Pictures {
         return "items/"+id+"/images/"+revision+"/9999";
     }
 
+    static boolean usable(Bitmap image,int width){
+        // 以解码后的像素判断，缩略图与海报采用各自的最低尺寸。
+        int small=Math.min(image.getWidth(),image.getHeight()),large=Math.max(image.getWidth(),image.getHeight());
+        return width<=300?small>=80&&large>=96:small>=180&&large>=320;
+    }
+
+    private static void display(ImageView target,Bitmap image,boolean weibo,int width){
+        if(weibo&&!usable(image,width))return;
+        target.setImageBitmap(image);
+        target.setVisibility(View.VISIBLE);
+    }
+
     static void show(ImageView target,Hub hub,JSONObject item,int width){
+        boolean weibo=WeiboPost.matches(item);
+        if(weibo)target.setVisibility(View.GONE);
         boolean proxy=item.optBoolean("cover");
         String path=proxy?coverPath(item):item.optString("image");
         if(!has(item)||path.isEmpty()){target.setVisibility(View.GONE);return;}
@@ -39,7 +53,7 @@ final class Pictures {
         String key=session+"|"+binding+"|"+path+"@"+width;
         target.setTag(key);
         Bitmap cached=memory.get(key);
-        if(cached!=null){target.setImageBitmap(cached);return;}
+        if(cached!=null){display(target,cached,weibo,width);return;}
         // 列表测量、快速滚动会产生不可见的行。等视图实际停留后才发起请求。
         class Request implements View.OnAttachStateChangeListener,Runnable {
             private volatile boolean attached;
@@ -70,7 +84,7 @@ final class Pictures {
                         }
                         Bitmap image=bitmap;
                         target.post(()->{
-                            if(current()&&key.equals(target.getTag()))target.setImageBitmap(image);
+                            if(current()&&key.equals(target.getTag()))display(target,image,weibo,width);
                         });
                     }catch(Exception e){
                         target.post(()->{

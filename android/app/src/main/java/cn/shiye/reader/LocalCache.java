@@ -98,9 +98,21 @@ final class LocalCache {
                 row.optInt("revision")!=state.optInt("revision"));
     }
 
+    // 旧 Hub 和升级前离线快照可能仍有热榜。只处理未读页，保留游标和其他栏目。
+    static JSONObject visiblePage(String route,JSONObject page){
+        if(route.equals("items?filter=unread")||route.startsWith("items?filter=unread&")){
+            JSONArray rows=page.optJSONArray("items");
+            if(rows!=null)for(int i=rows.length()-1;i>=0;i--){
+                JSONObject item=rows.optJSONObject(i);
+                if(item!=null&&"hot".equals(item.optString("category")))rows.remove(i);
+            }
+        }
+        return page;
+    }
+
     static boolean excluded(JSONObject row,String filter){
         return ("starred".equals(filter)&&!row.optBoolean("starred")) ||
-                ("unread".equals(filter)&&row.optBoolean("read"));
+                ("unread".equals(filter)&&(row.optBoolean("read")||"hot".equals(row.optString("category"))));
     }
 
     static boolean update(JSONObject row,JSONObject states) throws JSONException {

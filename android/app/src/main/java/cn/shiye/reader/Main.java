@@ -604,6 +604,9 @@ public class Main extends ReaderActivity {
         }else if("hot".equals(filter())&&!searching&&source==0){
             hint(items.isEmpty()?"暂无榜单内容，点此选择平台":"",()->HotBoards.manage(this));
             note.setTextColor(GREEN);
+        }else if(items.isEmpty()&&!cursor.isEmpty()&&"unread".equals(filter())){
+            // 旧版 Hub 可能整页都是热榜，保留列表底部的唯一翻页入口。
+            hint("",null);
         }else if(items.isEmpty()&&"following".equals(filter())){
             hint("还没有订阅内容，点此查看或添加订阅源",()->{tab=2;reset();sources();});
             note.setTextColor(GREEN);
@@ -842,7 +845,7 @@ public class Main extends ReaderActivity {
         public long getItemId(int i){return i;}
         public View getView(int pos,View ignored,ViewGroup parent){
             if(pos>=items.size()){
-                TextView next=action(loading?"正在加载…":offline?"加载失败，点此重试":"继续上滑加载",()->{
+                TextView next=action(loading?"正在加载…":offline?"加载失败，点此重试":items.isEmpty()?"已跳过热榜，点此继续加载":"继续上滑加载",()->{
                     if(!cursor.isEmpty()&&cards==this)load(true);
                 });
                 return next;
@@ -851,7 +854,8 @@ public class Main extends ReaderActivity {
             if(hot!=null)return hot.row(x,pos==0||items.get(pos-1).optLong("source")!=x.optLong("source"));
             boolean read=x.optBoolean("read"),video=x.optString("kind").equals("video");
             boolean hasImage=Pictures.has(x)&&hub.prefs.getBoolean("images",true);
-            boolean lead=(pos==0&&!searching&&tab==0&&source==0&&hasImage)||kind.equals("video")&&hasImage;
+            boolean weibo=WeiboPost.matches(x);
+            boolean lead=!weibo&&hasImage&&((pos==0&&!searching&&tab==0&&source==0)||kind.equals("video"));
             LinearLayout outer=box(false),content=box(false);pad(content,18,0);outer.addView(content);
             if(lead){
                 gap(content,15);
@@ -876,7 +880,8 @@ public class Main extends ReaderActivity {
             title.setMaxLines(4);title.setEllipsize(TextUtils.TruncateAt.END);
             column.addView(title);
             String desc=ReadingStyle.preview(withoutHeading(x,"excerpt"));
-            if(!kind.equals("hot") && desc.length()>15 && !desc.startsWith(x.optString("title"))){
+            if(desc.length()>15&&!desc.startsWith(x.optString("title"))&&
+                    !(weibo&&WeiboPost.repeats(titleOf(x),desc))){
                 gap(column,6);
                 TextView sub=text(desc,14,MUTED,false);sub.setMaxLines(lead||kind.equals("following")?2:1);
                 sub.setEllipsize(TextUtils.TruncateAt.END);column.addView(sub);
@@ -1092,20 +1097,21 @@ public class Main extends ReaderActivity {
         String date=x.optLong("published")==0?"日期不详":new SimpleDateFormat("yyyy/MM/dd  HH:mm",Locale.CHINA).format(new Date(x.optLong("published")*1000L));
         body.addView(text((offline?"离线副本  ":"")+x.optString("source_name")+"    "+date,13,GREEN,true));
         gap(body,12);
-        TextView headline=text(titleOf(x),26,INK,true);
-        headline.setTextIsSelectable(true);body.addView(headline);gap(body,20);
+        boolean weibo=WeiboPost.matches(x);
+        if(!weibo||WeiboPost.independentTitle(x)){
+            TextView headline=text(titleOf(x),weibo?18:26,INK,true);
+            headline.setTextIsSelectable(true);body.addView(headline);gap(body,weibo?8:20);
+        }
         PublicArchive.Site author=PublicArchive.identify(x.optString("url"));
         if(author!=null){
             TextView archive=action("浏览"+author.label+"往期  ›",()->PublicArchive.open(this,author));
             archive.setBackground(round(MINT,14));body.addView(archive);gap(body,16);
-        }else if(!Original.weeklyEdition(x.optString("url")).isEmpty()||x.optString("title").contains("科技爱好者周刊")){
+        }else if(!weibo&&(!Original.weeklyEdition(x.optString("url")).isEmpty()||x.optString("title").contains("科技爱好者周刊"))){
             TextView archive=action("浏览往期周刊  ›",()->WeeklyArchive.open(this));
             archive.setBackground(round(MINT,14));body.addView(archive);gap(body,16);
         }
-        String copy=withoutHeading(x,"body");
-        if(copy.trim().isEmpty()||copy.equals(x.optString("title")))copy="此订阅只提供标题，请打开原文查看。";
-        final String raw=copy;
-        TranslationPanel.attach(this,body,x,raw);
+        String raw=weibo?WeiboPost.body(x):withoutHeading(x,"body");
+        if(!weibo&&(raw.isEmpty()||raw.equals(x.optString("title"))))raw="此订阅只提供标题，请打开原文查看。";
         RichArticle article=new RichArticle(this,x,scroll,raw);
         body.addView(article);article.render();
         readingPosition=new ReadingPosition(hub,x,article);
@@ -1139,19 +1145,14 @@ public class Main extends ReaderActivity {
         readButton=action("",()->change(x,"read",!x.optBoolean("read")));
         fill(tools,readButton);
         String url=x.optString("url");
-        if(url.startsWith("https://")){
+        if(url.startsWith("https://")&&!(weibo&&"video".equals(x.optString("kind")))){
             String telegram=TelegramLink.parse(url);
             boolean video="video".equals(x.optString("kind"));
             OriginalLink target=OriginalLink.parse(url);
             String title=telegram!=null?"在 Telegram 打开":target!=null&&target.app.equals("com.sina.weibo")?
                     (video?"微博看视频 ↗":"打开微博 ↗"):target!=null&&target.app.equals("com.twitter.android")?
                     "在 X 打开 ↗":video?"观看原视频 ↗":"打开原文 ↗";
-            TextView open=primary(title,()->{
-                if(telegram!=null&&openTelegram(telegram))return;
-                JSONObject layout=x.optJSONObject("layout");
-                if(target==null||!target.open(this::openApp))
-                    Original.open(this,url,layout==null?"":layout.optString("http_original"));
-            });
+            TextView open=primary(title,()->openOriginal(x));
             if(telegram!=null){
                 fitTelegramAction(readButton);
                 fitTelegramAction(open);
@@ -1159,6 +1160,15 @@ public class Main extends ReaderActivity {
             }else fill(tools,open);
         }
         screen.addView(tools);updateTools(x);
+    }
+    void openOriginal(JSONObject x){
+        String url=x.optString("url");
+        String telegram=TelegramLink.parse(url);
+        if(telegram!=null&&openTelegram(telegram))return;
+        OriginalLink target=OriginalLink.parse(url);
+        JSONObject layout=x.optJSONObject("layout");
+        if(target==null||!target.open(this::openApp))
+            Original.open(this,url,layout==null?"":layout.optString("http_original"));
     }
 
     void report(String key){
@@ -1242,7 +1252,7 @@ public class Main extends ReaderActivity {
         LinearLayout rss=sourceTool(R.drawable.ic_rss,"批量导入",this::importSources);
         TextView addSource=primary("＋ 添加订阅",this::newSource);
         addSource.setTextSize(14);pad(addSource,6,6);addSource.setMinHeight(dp(48));
-        fill(tools,addSource);add(tools,new Space(this),dp(10),dp(1),0);fill(tools,rss);
+        fill(tools,rss);add(tools,new Space(this),dp(10),dp(1),0);fill(tools,addSource);
         tools.setVisibility(View.GONE);gap(body,10);body.addView(tools);
         LinearLayout search=box(true);body.addView(search);search.setVisibility(View.GONE);
         EditText field=edit("名称、分组或域名");fill(search,field);
@@ -1395,7 +1405,6 @@ public class Main extends ReaderActivity {
         boolean[] options={hub.prefs.getBoolean("images",true)};
         LinearLayout title=box(false);pad(title,24,16);
         title.addView(text("阅读设置",20,INK,true));
-        title.addView(action("端侧翻译",()->{readingSettings.dismiss();TranslationPanel.settings(this);}));
         title.addView(action("连接与设备",()->{readingSettings.dismiss();connections();}));
         if(XPage.config(this).getInt("xMode",0)==3)
             title.addView(action("恢复 X 推荐",()->{readingSettings.dismiss();XPage.settings(this);}));
