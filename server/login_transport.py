@@ -76,6 +76,7 @@ class Channel:
                         return data
                     if not isinstance(data,dict) or set(data) not in (
                             {'username','password'},{'username','password','invite'},
+                            {'username','password','reclaim'},
                             {'credential','method','path','body'},
                             {'credential','method','path','body','reuse'}):
                         raise ValueError()

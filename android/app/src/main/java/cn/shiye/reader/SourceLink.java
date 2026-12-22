@@ -64,6 +64,21 @@ final class SourceLink {
         return null;
     }
 
+    String displayName(String text){
+        String clean=text.trim();
+        if("rss".equals(kind)||clean.isEmpty())return clean;
+        String prefix=switch(kind){
+            case "weibo" -> "微博";
+            case "bili_video","bili_dynamic" -> "B站";
+            case "x" -> "X";
+            case "telegram" -> "Telegram";
+            case "youtube" -> "YouTube";
+            default -> label;
+        }+" · ";
+        if(bili()&&clean.startsWith("B 站 · "))clean=clean.substring(6);
+        String result=clean.startsWith(prefix)?clean:prefix+clean;
+        return result.codePointCount(0,result.length())>60?result.substring(0,result.offsetByCodePoints(0,60)):result;
+    }
     String suggestedName(){
         return kind.equals("rss")?label:label+" · "+value;
     }

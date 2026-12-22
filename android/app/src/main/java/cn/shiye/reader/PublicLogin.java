@@ -3,6 +3,7 @@ package cn.shiye.reader;
 import android.content.Context;
 import android.util.Base64;
 import org.json.JSONObject;
+import org.json.JSONArray;
 import java.io.*;
 import java.net.*;
 import java.nio.ByteBuffer;
@@ -18,6 +19,27 @@ final class PublicLogin {
     private static final int MAX=65536;
     private static final String MANAGEMENT="管理员仅用于管理网页，请用阅读账号登录";
     private PublicLogin(){}
+
+    static final class Full extends Hub.Problem {
+        final JSONArray choices;
+        Full(JSONArray choices){super(429,"设备授权已满，可选择回收已过期的设备");this.choices=choices;}
+    }
+    // 仅信任登录响应，公网代理返回的外层 connect 错误不能发起回收。
+    static Hub.Problem loginProblem(int status,JSONObject data){
+        JSONArray devices=data.optJSONArray("expired_devices");
+        if(status==429&&"device_limit".equals(data.optString("error"))&&devices!=null&&
+                devices.length()>0&&devices.length()<=32){
+            for(int i=0;i<devices.length();i++){
+                JSONObject d=devices.optJSONObject(i);
+                if(d==null||!d.optString("id").matches("[0-9a-f]{16}")||
+                        !d.optString("ticket").matches("[0-9]{1,12}\\.[0-9a-f]{64}")||
+                        d.optString("name").length()>64||d.optLong("created")<=0||d.optLong("expires")<=0)
+                    return Hub.specificProblem(status,data);
+            }
+            return new Full(devices);
+        }
+        return Hub.specificProblem(status,data);
+    }
 
     static JSONObject exchange(Context ctx,String target,String imported,String action,JSONObject body) throws Exception {
         if(!"login".equals(action)&&!"pair".equals(action)&&!"register".equals(action))throw new IOException();
@@ -165,7 +187,7 @@ final class PublicLogin {
             if(code==410&&path.equals("connect")&&data.optString("channel").startsWith("r."))
                 throw new ExpiredRead();
             if(code!=200){
-                Hub.Problem specific=Hub.specificProblem(code,c);
+                Hub.Problem specific=Hub.specificProblem(code,c,"login".equals(path));
                 if(specific!=null)throw specific;
                 throw problem(code,path);
             }
@@ -317,7 +339,8 @@ final class PublicLogin {
                     if(!channel.isEmpty()&&(!reusable||!channel.matches("r[.][a-zA-Z0-9_-]{32}")))throw new IOException();
                     if(response.has("error")){
                         int code=response.optInt("status",401);
-                        Hub.Problem specific=Hub.specificProblem(code,response);
+                        Hub.Problem specific=login.has("username")&&!login.has("invite")?
+                                loginProblem(code,response):Hub.specificProblem(code,response);
                         if(specific!=null)throw specific;
                         throw problem(code,"DELETE".equals(login.optString("method"))?"logout":
                                 login.optString("path").startsWith("self/")?"self":

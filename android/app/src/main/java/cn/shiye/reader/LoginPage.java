@@ -246,7 +246,7 @@ final class LoginPage {
                 case REGISTER -> hub.prepareRegistration(target,user,secret,invitation,cert,previous);
                 case LOGIN -> hub.prepareLogin(target,user,secret,cert,previous);
                 case PAIR -> hub.preparePair(target,secret,cert,previous);
-            }).put("remember",keep));
+            }).put("remember",keep),options->chooseExpired(options,target,user,cert,keep));
         };
         if(!replacing)send.run();
         else m.sessionDialog=new AlertDialog.Builder(m).setTitle(mode==Mode.PAIR?"确认重新配对？":
@@ -258,7 +258,39 @@ final class LoginPage {
         return (hub.remember()&&!hub.account().isEmpty()?"当前账号将保留在本机，切回时无需密码。":"当前账号将从本机移除，旧授权需在管理页撤销。")+
                 "切换后清除旧缓存和正文位置，桌面组件将显示新账号的内容。X 登录独立保留。";
     }
-    private void run(Main.Job job){
+    private void chooseExpired(JSONArray options,String target,String user,String cert,boolean keep){
+        if(!current()||mode!=Mode.LOGIN)return;
+        int issuedAt=revision;
+        String[] labels=new String[options.length()];
+        java.text.DateFormat date=new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm",java.util.Locale.CHINA);
+        for(int i=0;i<options.length();i++){
+            JSONObject item=options.optJSONObject(i);
+            String name=item.optString("name").replaceAll("[\\p{C}\\p{Zl}\\p{Zp}]"," ").trim();
+            labels[i]=(name.isEmpty()?"未命名设备":name)+" · "+item.optString("id")+
+                    "\n登录 "+date.format(new java.util.Date(item.optLong("created")*1000L))+
+                    "\n过期 "+date.format(new java.util.Date(item.optLong("expires")*1000L));
+        }
+        m.sessionDialog=new AlertDialog.Builder(m).setTitle(user+" 的设备已满，选择一台回收")
+                .setNegativeButton("取消",null).setItems(labels,(dialog,index)->{
+            if(!current()||revision!=issuedAt)return;
+            String ticket=options.optJSONObject(index).optString("ticket");
+            EditText password=new EditText(m);
+            password.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            password.setSingleLine();password.setSaveEnabled(false);password.setHint("再次输入账号密码");
+            m.sessionDialog=new AlertDialog.Builder(m).setTitle("回收这台设备并登录？")
+                    .setMessage(target+"\n"+user+"\n\n"+labels[index]+
+                            "\n\n该设备的远程授权已过期。回收会同时撤销它的内网访问，其他设备不受影响。")
+                    .setView(password).setNegativeButton("取消",null)
+                    .setPositiveButton("确认回收并登录",(d,n)->{
+                        if(!current()||revision!=issuedAt)return;
+                        String secret=password.getText().toString();password.setText("");
+                        if(secret.isEmpty()){m.pairMessage.setText("未输入密码，已取消回收");return;}
+                        run(()->hub.reclaimLogin(target,user,secret,cert,previous,ticket).put("remember",keep));
+                    }).setOnDismissListener(d->password.setText("")).show();
+        }).show();
+    }
+    private void run(Main.Job job){run(job,null);}
+    private void run(Main.Job job,java.util.function.Consumer<JSONArray> recovery){
         if(!current())return;
         busy=true;choices.setEnabled(false);connect.setEnabled(false);connect.setText("正在验证…");
         revision++;
@@ -271,6 +303,7 @@ final class LoginPage {
             remember.setEnabled(true);username.setEnabled(true);code.setEnabled(true);
             if(confirm!=null){confirm.setEnabled(true);invite.setEnabled(true);}
             address.setEnabled(true);m.pairMessage.setText(Hub.message(e));
+            if(recovery!=null&&e instanceof PublicLogin.Full full)recovery.accept(full.choices);
         });
     }
     private void list(){

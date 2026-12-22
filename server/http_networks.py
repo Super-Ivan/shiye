@@ -24,9 +24,17 @@ def parse(base,values):
     return networks
 
 
+def directory():
+    # 多用户部署的主库目录也供隔离投递器挂载，不在该目录新建管理文件。
+    return store.account_root() or store.DATA
+
+
 def load(base):
     try:
-        data=json.loads((store.DATA/'http-networks.json').read_text(encoding='utf8'))
+        path=directory()/'http-networks.json'
+        if not path.exists():
+            path=store.DATA/'http-networks.json'
+        data=json.loads(path.read_text(encoding='utf8'))
         if isinstance(data,dict) and data.get('base')==str(base):
             return parse(base,data.get('networks'))
     except (OSError,ValueError):
@@ -47,12 +55,12 @@ def save(base,data):
     result=dict(base=str(base),networks=[str(net) for net in networks])
     temp=None
     try:
-        with tempfile.NamedTemporaryFile(dir=store.DATA,delete=False) as f:
+        with tempfile.NamedTemporaryFile(dir=directory(),delete=False) as f:
             temp=f.name
             f.write(json.dumps(result).encode('ascii'))
             f.flush()
             os.fsync(f.fileno())
-        os.replace(temp,store.DATA/'http-networks.json')
+        os.replace(temp,directory()/'http-networks.json')
     finally:
         if temp and os.path.exists(temp):
             os.unlink(temp)

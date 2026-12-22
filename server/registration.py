@@ -92,6 +92,9 @@ def usage(c):
         size+=path.with_suffix('.sqlite-wal').stat().st_size
     except FileNotFoundError:
         pass
+    import public_content
+    if public_content.present(c):
+        size+=c.execute('SELECT coalesce(sum(bytes),0) FROM public_refs').fetchone()[0]
     sources,items,devices=c.execute("""SELECT
         (SELECT count(*) FROM sources WHERE category='subscription'),
         (SELECT count(*) FROM items WHERE active),

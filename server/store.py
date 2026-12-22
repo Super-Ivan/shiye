@@ -1,4 +1,5 @@
 import os
+import public_content
 import re
 from contextvars import ContextVar
 import sqlite3
@@ -74,12 +75,14 @@ def db(write=False, *, creating=None):
     else:
         con=sqlite3.connect(member_path(name).as_uri()+'?mode=rw',uri=True,timeout=10)
     con.row_factory = sqlite3.Row
+    release=public_content.bind(con)
     try:
         con.execute('pragma foreign_keys=on')
         con.execute('begin immediate' if write else 'begin')
         yield con
         con.commit()
     finally:
+        release()
         con.close()
 
 
@@ -99,6 +102,8 @@ def init(*,creating=None):
           published INTEGER, collected INTEGER, updated INTEGER, revision INTEGER DEFAULT 1,
           fingerprint TEXT, active INTEGER DEFAULT 1, UNIQUE(source,native_id));
         CREATE INDEX IF NOT EXISTS timeline ON items(published DESC,seq DESC);
+        CREATE TABLE IF NOT EXISTS hot_ranks(
+          item TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, rank INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS rss_layouts(
           item TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, layout TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS state(
@@ -199,6 +204,8 @@ def ingest(c, source, rows, *, revisions_checked=False, history=False):
             known = {r[0] for r in c.execute(f'''SELECT url FROM items WHERE source=?
                 AND substr(native_id,1,?)=? AND url IN ({marks})''',(sid,len(namespace),namespace,*links))}
             rows = [r for r in rows if not r.get('fallback_id') or r['url'] not in known]
+    if source['category']=='hot':
+        c.execute('CREATE TABLE IF NOT EXISTS hot_ranks(item TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE, rank INTEGER NOT NULL)')
     if source['url'] == BRIDGE or source['category']=='hot':
         c.execute('UPDATE items SET active=0 WHERE source=?', (sid,))
     youtube = source['url'].startswith(CHANNELS['youtube'][0])
@@ -207,7 +214,11 @@ def ingest(c, source, rows, *, revisions_checked=False, history=False):
     if is_x:
         x_sources.mark_partial(c,sid,rows)
         rows=x_sources.existing(c,sid,namespace,rows)
-    for row in _feed_identities(c, sid, namespace, rows):
+    # 原始阅读库保持独立（外部只读工具兼容）；仅成员的受控公开来源共享正文。
+    share=not original_space() and source['category'] in ('hot','subscription') and public_content.eligible(source['url'])
+    refs=public_content.present(c)
+    batch=[]
+    for rank,row in enumerate(_feed_identities(c, sid, namespace, rows),1):
         key = digest(str(sid)+'\0'+row['native_id'])[:32]
         provisional = (youtube and row.get('provisional', False)) or (is_x and row.get('guest',False))
         written = c.execute("""
@@ -224,19 +235,26 @@ def ingest(c, source, rows, *, revisions_checked=False, history=False):
                  restore_time=int(youtube and bool(row['published'])),
                  bridge=int(source['url']==BRIDGE or source['category']=='hot' or revisions_checked)))
         if written.rowcount:
+            if refs:
+                c.execute('DELETE FROM public_refs WHERE item=?',(key,))
+            if share:
+                batch.extend(((key,0,row['body']),(key,1,row.get('layout') or '')))
+            if source['category']=='hot':
+                c.execute('INSERT OR REPLACE INTO hot_ranks VALUES(?,?)',(key,len(rows)+1-rank))
             added += 1
             if row.get('layout'):
                 c.execute('INSERT INTO rss_layouts VALUES(?,?) ON CONFLICT(item) DO UPDATE SET layout=excluded.layout WHERE layout<>excluded.layout',
                           (key,row['layout']))
             else:
                 c.execute('DELETE FROM rss_layouts WHERE item=?',(key,))
+    public_content.put(c,batch)
     if history:
         return added
     c.execute("UPDATE sources SET error='', failures=0,last_success=?,due=? WHERE id=?",
-              (stamp,stamp+(300 if source['url']==BRIDGE else 1800),sid))
+              (stamp,stamp+(300 if source['category']=='hot' or source['url']==BRIDGE else 1800),sid))
 
 
-FIELDS = """i.id,i.source,s.name source_name,i.native_id,i.title,substr(i.body,1,160) excerpt,
+FIELDS = """i.id,i.source,s.name source_name,i.native_id,i.title,substr(coalesce(i.body,public_text(i.id,0)),1,160) excerpt,
             i.kind,s.category,i.url,i.image,i.published,i.collected,i.revision,
             coalesce(t.read,0) read,coalesce(t.starred,0) starred"""
 JOIN = ' FROM items i JOIN sources s ON s.id=i.source LEFT JOIN state t ON t.id=i.id WHERE i.active=1 '
@@ -262,7 +280,16 @@ def query(c, args, *, allowed=None):
     mode = args.get('filter','all')
     if mode not in filters:
         raise ValueError()
-    sql = 'SELECT i.seq,' + FIELDS + JOIN + ' AND ' + filters[mode]
+    order='i.published'
+    extra=''
+    if mode=='hot':
+        # 使用独立榜序，文章时间保留。旧快照在下一次刷新前按原顺序兜底。
+        rank='coalesce((SELECT rank FROM hot_ranks WHERE item=i.id),99999)'
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='hot_ranks'").fetchone():
+            rank='99999'
+        order='(100000-'+rank+')'
+        extra=rank+" AS rank,(trim(coalesce(i.body,public_text(i.id,0)))<>'' AND trim(coalesce(i.body,public_text(i.id,0)))<>trim(i.title)) AS has_body,"
+    sql = 'SELECT i.seq,' + extra + FIELDS + JOIN + ' AND ' + filters[mode]
     if mode != 'starred':
         sql += ' AND s.enabled=1'
     params = []
@@ -276,20 +303,26 @@ def query(c, args, *, allowed=None):
         sql += ' AND i.source=?'
         params.append(int(args['source']))
     if args.get('q'):
-        sql += " AND (instr(lower(i.title),lower(?)) OR instr(lower(i.body),lower(?)))"
+        sql += " AND (instr(lower(i.title),lower(?)) OR instr(lower(coalesce(i.body,public_text(i.id,0))),lower(?)))"
         params.extend([args['q'][:100]]*2)
     limit = min(60,max(1,int(args.get('limit',30))))
     if args.get('cursor'):
         cap,ts,seq = map(int,args['cursor'].split('.'))
-        sql += ' AND (i.published,i.seq)<(?,?)'
+        sql += f' AND ({order},i.seq)<(?,?)'
         params.extend((ts,seq))
     else:
         cap = c.execute('SELECT coalesce(max(seq),0) FROM items').fetchone()[0]
-    sql += ' AND i.seq<=? ORDER BY i.published DESC,i.seq DESC LIMIT ?'
+    sql += f' AND i.seq<=? ORDER BY {order} DESC,i.seq DESC LIMIT ?'
     rows = c.execute(sql,params+[cap,limit+1]).fetchall()
     cursor = None
     if len(rows) > limit:
         last = rows[limit-1]
-        cursor = f"{cap}.{last['published']}.{last['seq']}"
-    return {'items':[expose(r) for r in rows[:limit]],'next':cursor}
+        ts=100000-last['rank'] if mode=='hot' else last['published']
+        cursor = f"{cap}.{ts}.{last['seq']}"
+    items=[expose(r) for r in rows[:limit]]
+    if mode=='hot':
+        for item in items:
+            item['has_body']=bool(item['has_body'])
+            if item['rank']==99999:item['rank']=0
+    return {'items':items,'next':cursor}
 

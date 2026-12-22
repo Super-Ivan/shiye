@@ -20,8 +20,14 @@ final class RichArticle extends LinearLayout {
         this(owner,data,scroller,text,false);
     }
     RichArticle(ReaderActivity owner,JSONObject data,ScrollView scroller,String text,boolean publicArchive){
-        super(owner);m=owner;item=data;scroll=scroller;raw=text;setOrientation(VERTICAL);
+        super(owner);m=owner;item=data;scroll=scroller;setOrientation(VERTICAL);
         archive=publicArchive;
+        OriginalLink target=OriginalLink.parse(data.optString("url"));
+        boolean weibo=!archive&&target!=null&&target.app.equals("com.sina.weibo");
+        boolean placeholder=weibo&&ArticleLinks.placeholder(text);
+        raw=placeholder||(weibo&&"video".equals(data.optString("kind"))&&
+                (data.optString("body").trim().isEmpty()||data.optString("body").trim().equals(data.optString("title"))))
+                ?"视频需在微博原文播放。点下方按钮查看。":text;
         JSONObject layout=data.optJSONObject("layout");
         parts=layout==null?null:layout.optJSONArray("parts");
     }
@@ -83,8 +89,13 @@ final class RichArticle extends LinearLayout {
             }
             if(part.optBoolean("caption"))ReadingStyle.span(out,start,new RelativeSizeSpan(.86f));
             String url=part.optString("link");
-            if(url.startsWith("https://"))ReadingStyle.span(out,start,new ClickableSpan(){
-                @Override public void onClick(View widget){Original.open(m,url);}
+            String host=ArticleLinks.host(url);
+            if(host!=null)ReadingStyle.span(out,start,new ClickableSpan(){
+                @Override public void onClick(View widget){
+                    new android.app.AlertDialog.Builder(m).setTitle("打开正文链接？")
+                            .setMessage(host+"\n\n"+url).setNegativeButton("取消",null)
+                            .setPositiveButton("打开",(d,n)->Original.open(m,url)).show();
+                }
             });
         }
         paragraph(out);

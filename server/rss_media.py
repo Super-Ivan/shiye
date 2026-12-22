@@ -62,9 +62,9 @@ def advertise(c,items):
             missing[item['id']]=item
     if missing:
         marks=','.join('?' for _ in missing)
-        for row in c.execute(f'SELECT item,layout FROM rss_layouts WHERE item IN ({marks}) AND instr(layout,?)>0',
+        for row in c.execute(f'SELECT item,CASE WHEN layout="" THEN public_text(item,1) ELSE layout END actual                               FROM rss_layouts WHERE item IN ({marks}) AND instr(actual,?)>0',
                              (*missing,'"src"')):
-            missing[row['item']]['cover']=bool(_cover(None,json.loads(row['layout']).get('parts',[])))
+            missing[row['item']]['cover']=bool(_cover(None,json.loads(row['actual']).get('parts',[])))
 
 
 def decorate(row,page):
@@ -81,8 +81,8 @@ def resolve(c,key,revision,index):
     """不接收客户端提供的地址。下载前和返回前都按同一套规则验证来源、文章与布局。"""
     if not 0<=index<=COVER:
         return None
-    row=c.execute("""SELECT i.title,i.body,i.url,i.image,i.fingerprint,
-        coalesce(r.layout,'') layout,s.category,s.url source_url
+    row=c.execute("""SELECT i.title,coalesce(i.body,public_text(i.id,0)) body,i.url,i.image,i.fingerprint,
+        CASE WHEN r.layout='' THEN public_text(i.id,1) ELSE coalesce(r.layout,'') END layout,s.category,s.url source_url
         FROM items i JOIN sources s ON s.id=i.source
         LEFT JOIN rss_layouts r ON r.item=i.id
         LEFT JOIN source_options o ON o.id=s.id

@@ -1,5 +1,6 @@
 """RSS/Atom 输入边界。只允许显式的本机快照、内建 RSSHub 路由和公开 HTTPS。"""
 import hashlib
+import hot_boards
 from html import escape
 import rss_layout
 import youtube_preview
@@ -75,7 +76,7 @@ def subscription(kind, value):
 def permitted_route(url):
     if not url.startswith('route:'):
         return False
-    return url[6:] in ROUTES or any(
+    return url in hot_boards.ROUTES or url[6:] in ROUTES or any(
         url.startswith(prefix) and re.fullmatch(pattern,url[len(prefix):])
         for prefix,pattern in CHANNELS.values())
 
@@ -138,6 +139,9 @@ def _download(url, redirects, timeout):
     if permitted_route(url):
         conn = http.client.HTTPConnection('routes', 1200, timeout=timeout or 25)
         path = '/' + url[6:]
+        if url in hot_boards.ROUTES:
+            # RSSHub 默认按发布时间重排，热榜需要保留原始榜序。
+            path += '?sorted=false'
     else:
         p = urlsplit(public_url(url))
         conn = VerifiedConnection(p.hostname, timeout=timeout or 12, context=ssl.create_default_context())
@@ -165,28 +169,37 @@ def _download(url, redirects, timeout):
 
 
 class Text(HTMLParser):
-    def __init__(self):
+    def __init__(self, weibo=False):
         super().__init__()
         self.parts = []
-        self.hidden = 0
+        self.hidden = []
         self.image = ''
+        self.weibo = weibo
+        self.video = False
+        self.poster = ''
 
     def handle_starttag(self, tag, attrs):
-        if tag in ('script', 'style', 'iframe'):
-            self.hidden += 1
+        if tag in ('script', 'style', 'iframe') or (self.weibo and tag=='video'):
+            if not self.hidden and tag=='video':
+                self.video = True
+                self.poster = self.poster or dict(attrs).get('poster') or ''
+            self.hidden.append(tag)
         elif tag in ('br', 'p', 'div', 'li', 'h1', 'h2', 'h3'):
             self.parts.append('\n')
         elif tag == 'img' and not self.image and not self.hidden:
             self.image = dict(attrs).get('src') or ''
 
     def handle_endtag(self, tag):
-        if tag in ('script', 'style', 'iframe'):
-            self.hidden = max(0, self.hidden - 1)
+        if self.hidden and tag == self.hidden[-1]:
+            self.hidden.pop()
         if tag in ('p', 'div', 'li'):
             self.parts.append('\n')
 
     def handle_data(self, data):
         if not self.hidden:
+            if self.weibo and rss_layout.video_placeholder(data):
+                self.video = True
+                return
             self.parts.append(data)
 
 
@@ -324,8 +337,10 @@ def parse(data, source, *, allow_empty_page=False):
         if base and not url:
             url, http = rss_layout.article_link(href,base,public_url)
         body = field('encoded', 'content', 'description', 'summary') or node.findtext('.//{*}description') or ''
-        layout = rss_layout.document(body,url or base,http,public_url) if base else ''
-        text = Text()
+        weibo = source.startswith('route:weibo/user/')
+        layout = rss_layout.document(body,url or base,http,public_url,links_only=not base,
+                                     weibo=weibo) if base or source.startswith('route:') else ''
+        text = Text(weibo)
         text.feed(body)
         text.close()
         plain = '\n'.join(s.strip() for s in ''.join(text.parts).splitlines() if s.strip())[:150000]
@@ -333,7 +348,7 @@ def parse(data, source, *, allow_empty_page=False):
         if not title:
             continue
         image = text.image
-        video = bool(field('videoId')) or source.startswith('route:bilibili/user/video/')
+        video = text.video or bool(field('videoId')) or source.startswith('route:bilibili/user/video/')
         for media in node.iter():
             tag = media.tag.split('}')[-1]
             mime = media.get('type', '')
@@ -342,6 +357,8 @@ def parse(data, source, *, allow_empty_page=False):
             if mime.startswith('video/'):
                 video = True
         image = '' if source == BRIDGE else link(image, url or base)
+        if weibo and not image and text.poster:
+            image = link(text.poster, url)
         published = timestamp(field('published', 'pubDate', 'date', 'updated'))
         updated = timestamp(field('updated')) or published
         # 同标题、同发布时间的 HTTP 文章可能共用旧回退键，不能在入库前丢掉不同链接。

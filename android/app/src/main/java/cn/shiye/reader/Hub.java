@@ -432,6 +432,10 @@ final class Hub {
     JSONObject prepareLogin(String address,String username,String password,String imported,String previous) throws Exception {
         return prepare(address,"login",new JSONObject().put("username",username).put("password",password),imported,previous);
     }
+    JSONObject reclaimLogin(String address,String username,String password,String imported,String previous,String ticket) throws Exception {
+        return prepare(address,"login",new JSONObject().put("username",username).put("password",password)
+                .put("reclaim",ticket),imported,previous);
+    }
     JSONObject prepareRegistration(String address,String username,String password,String invite,String imported,String previous) throws Exception {
         return prepare(address,"register",new JSONObject().put("username",username).put("password",password)
                 .put("invite",invite),imported,previous);
@@ -591,13 +595,17 @@ final class Hub {
 
     // 仅识别协议约定的错误码。不把代理返回的正文、地址或授权信息显示给用户。
     static Problem specificProblem(int status,HttpURLConnection connection){
+        return specificProblem(status,connection,false);
+    }
+    static Problem specificProblem(int status,HttpURLConnection connection,boolean login){
         if(status<400||status>=500)return null;
         try(InputStream in=connection.getErrorStream()){
             if(in==null)return null;
-            byte[] buffer=new byte[1024];
+            byte[] buffer=new byte[login&&status==429?32768:1024];
             int size=0,n;
             while(size<buffer.length&&(n=in.read(buffer,size,buffer.length-size))!=-1)size+=n;
-            return specificProblem(status,new JSONObject(new String(buffer,0,size,StandardCharsets.UTF_8)));
+            JSONObject data=new JSONObject(new String(buffer,0,size,StandardCharsets.UTF_8));
+            return login?PublicLogin.loginProblem(status,data):specificProblem(status,data);
         }catch(Exception ignored){return null;}
     }
     static Problem specificProblem(int status,JSONObject result){
@@ -616,6 +624,7 @@ final class Hub {
             case "export_expired" -> "导出已过期，请重新导出";
             case "export_large" -> "数据量超过手机导出限制，请在 Hub 网页导出";
             case "device_limit" -> "设备授权已满，请先在网页撤销旧设备";
+            case "reclaim_stale" -> "设备状态已变更或确认已过期，请重新登录核对";
             case "source_limit","limit" -> "来源总数已满。归档和保留历史的已删除来源仍占名额";
             case "quota_exceeded" -> switch(result.optString("resource")){
                 case "fetches" -> "近一小时抓取已达上限，请稍后重试";

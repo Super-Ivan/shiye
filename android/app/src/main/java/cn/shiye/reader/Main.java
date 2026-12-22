@@ -527,7 +527,7 @@ public class Main extends ReaderActivity {
             }
             list=new ListView(this);list.setDivider(null);list.setVerticalScrollBarEnabled(false);
             list.setCacheColorHint(Color.TRANSPARENT);
-            cards=new Cards(items,filter());list.setAdapter(cards);
+            cards=new Cards(items,filter());list.setAdapter(cards);watchBottom(list);
             add(screen,list,MATCH,0,1);
         }
         cards.more=restore&&!cursor.isEmpty();
@@ -598,6 +598,9 @@ public class Main extends ReaderActivity {
                     Original.open(this,url);
                 }:null);
             note.setTextColor(RED);
+        }else if("hot".equals(filter())&&!searching&&source==0){
+            hint(items.isEmpty()?"暂无热榜，点此选择平台":"管理热榜平台  ›",()->HotBoards.manage(this));
+            note.setTextColor(GREEN);
         }else if(items.isEmpty()&&"following".equals(filter())){
             hint("还没有订阅内容，点此查看或添加订阅源",()->{tab=2;reset();sources();});
             note.setTextColor(GREEN);
@@ -627,6 +630,25 @@ public class Main extends ReaderActivity {
         applyPage(new JSONObject(),false);
         load(false);
     }
+    // 只在当前列表有滚动手势时触发。恢复位置、后台预览或重试失败时不自动翻页。
+    void watchBottom(ListView view){
+        view.setOnScrollListener(new AbsListView.OnScrollListener(){
+            boolean moving;
+            public void onScrollStateChanged(AbsListView v,int state){
+                moving=state!=SCROLL_STATE_IDLE;
+                if(moving)check();
+            }
+            public void onScroll(AbsListView v,int first,int visible,int total){
+                if(moving&&visible>0&&first+visible>=total-2)check();
+            }
+            void check(){
+                if(list!=view||loading||offline||cursor.isEmpty()||!foreground||!"feed".equals(page)
+                        ||view.getLastVisiblePosition()<items.size()-2)return;
+                moving=false;
+                load(true);
+            }
+        });
+    }
     void load(boolean more){
         if(loading)return;
         long requestNetwork=hub.network();
@@ -634,6 +656,7 @@ public class Main extends ReaderActivity {
         if(more&&feedNetwork!=requestNetwork){restartList();return;}
         loadingMore=more;
         loading=true;
+        if(more)cards.notifyDataSetChanged();
         if(!more){
             feedNetwork=requestNetwork;feedRemote=false;feedComplete=false;
             if(searching)feedBinding=requestBinding;
@@ -729,6 +752,7 @@ public class Main extends ReaderActivity {
                 if(resume)restoreListSpot();
             }
             offline=true;
+            if(more)cards.notifyDataSetChanged();
             if(items.isEmpty()||more)hint(Hub.message(err)+"，点此重试",()->load(more));
             else offlineHint();
         });
@@ -741,7 +765,12 @@ public class Main extends ReaderActivity {
     void applyPage(JSONObject obj,boolean more){
         if(!more)items.clear();
         JSONArray array=obj.optJSONArray("items");
-        if(array!=null)for(int i=0;i<array.length();i++)items.add(array.optJSONObject(i));
+        HashSet<String> seen=new HashSet<>();
+        if(more)for(JSONObject item:items)seen.add(item.optString("id"));
+        if(array!=null)for(int i=0;i<array.length();i++){
+            JSONObject row=array.optJSONObject(i);
+            if(row!=null&&(!row.has("id")||seen.add(row.optString("id"))))items.add(row);
+        }
         cursor=obj.isNull("next")?"":obj.optString("next","");
         cards.more=!cursor.isEmpty();
         cards.notifyDataSetChanged();
@@ -801,8 +830,14 @@ public class Main extends ReaderActivity {
         public Object getItem(int i){return i<items.size()?items.get(i):null;}
         public long getItemId(int i){return i;}
         public View getView(int pos,View ignored,ViewGroup parent){
-            if(pos>=items.size())return action("加载更多",()->load(true));
+            if(pos>=items.size()){
+                TextView next=action(loading?"正在加载…":offline?"加载失败，点此重试":"继续上滑加载",()->{
+                    if(!cursor.isEmpty()&&cards==this)load(true);
+                });
+                return next;
+            }
             JSONObject x=items.get(pos);
+            if("hot".equals(kind))return HotBoards.row(Main.this,x);
             boolean read=x.optBoolean("read"),video=x.optString("kind").equals("video");
             boolean hasImage=Pictures.has(x)&&hub.prefs.getBoolean("images",true);
             boolean lead=(pos==0&&!searching&&tab==0&&source==0&&hasImage)||kind.equals("video")&&hasImage;
@@ -978,7 +1013,7 @@ public class Main extends ReaderActivity {
         VideoLink target=VideoLink.parse(url);
         return target!=null&&openApp(target.app,target.url);
     }
-    private boolean openApp(String app,String url){
+    boolean openApp(String app,String url){
         try{
             startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url))
                     .setPackage(app).addCategory(url.startsWith("sinaweibo://detail?mblogid=")?
@@ -1059,6 +1094,7 @@ public class Main extends ReaderActivity {
         String copy=withoutHeading(x,"body");
         if(copy.trim().isEmpty()||copy.equals(x.optString("title")))copy="此订阅只提供标题，请打开原文查看。";
         final String raw=copy;
+        TranslationPanel.attach(this,body,x,raw);
         RichArticle article=new RichArticle(this,x,scroll,raw);
         body.addView(article);article.render();
         readingPosition=new ReadingPosition(hub,x,article);
@@ -1097,7 +1133,7 @@ public class Main extends ReaderActivity {
             boolean video="video".equals(x.optString("kind"));
             OriginalLink target=OriginalLink.parse(url);
             String title=telegram!=null?"在 Telegram 打开":target!=null&&target.app.equals("com.sina.weibo")?
-                    "打开微博 ↗":target!=null&&target.app.equals("com.twitter.android")?
+                    (video?"微博看视频 ↗":"打开微博 ↗"):target!=null&&target.app.equals("com.twitter.android")?
                     "在 X 打开 ↗":video?"观看原视频 ↗":"打开原文 ↗";
             TextView open=primary(title,()->{
                 if(telegram!=null&&openTelegram(telegram))return;
@@ -1193,6 +1229,7 @@ public class Main extends ReaderActivity {
             supportsXFilters=Boolean.TRUE.equals(obj.opt("supports_x_filters"));
             SourceGroups groups=new SourceGroups(this,obj);
             tools.setVisibility(View.VISIBLE);
+            SourceShare.attach(this,body,tools);
             if(!Hub.remoteResult(obj))Shelf.syncVisible(hub,true);
             find.setEnabled(true);
             Runnable close=()->{
@@ -1321,6 +1358,7 @@ public class Main extends ReaderActivity {
         boolean[] options={hub.prefs.getBoolean("images",true)};
         LinearLayout title=box(false);pad(title,24,16);
         title.addView(text("阅读设置",20,INK,true));
+        title.addView(action("端侧翻译",()->{readingSettings.dismiss();TranslationPanel.settings(this);}));
         title.addView(action("连接与设备",()->{readingSettings.dismiss();connections();}));
         if(XPage.config(this).getInt("xMode",0)==3)
             title.addView(action("恢复 X 推荐",()->{readingSettings.dismiss();XPage.settings(this);}));

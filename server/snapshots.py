@@ -20,6 +20,10 @@ def snapshot(dest):
         tmp = Path(folder) / 'snapshot.sqlite'
         with db() as current, closing(sqlite3.connect(tmp)) as target:
             current.backup(target)
+            # 独立快照不依赖在线公共对象库。
+            import public_content
+            with target:
+                public_content.expand(target)
             if target.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
                 raise RuntimeError('integrity')
             if target.execute('PRAGMA foreign_key_check').fetchone():

@@ -44,6 +44,12 @@ public final class OriginalLinkCheck {
         expect("https://WWW.WEIBO.COM:443/123/AbCd/?from=feed#share",weibo,"https://weibo.com/123/AbCd");
         expect("https://m.weibo.cn/status/AbCd?from=feed",weibo,"https://m.weibo.cn/status/AbCd");
         expect("https://m.weibo.cn/detail/123",weibo,"https://m.weibo.cn/detail/123");
+        String search="https://m.weibo.cn/search?containerid=100103type%3D1%26q%3D";
+        checkOrder(search+"%E7%83%AD%E6%90%9C&next=other",null,search+"%E7%83%AD%E6%90%9C");
+        expect("https://www.baidu.com/s?wd=hello+world&foo=1","com.baidu.searchbox","https://www.baidu.com/s?wd=hello%20world");
+        expect("https://www.zhihu.com/question/123?foo=1","com.zhihu.android","https://www.zhihu.com/question/123");
+        expect("https://www.36kr.com/p/123?foo=1","com.android36kr.app","https://www.36kr.com/p/123");
+        expect("https://www.ithome.com/1/023/456.htm?foo=1","com.ruanmei.ithome","https://www.ithome.com/1/023/456.htm");
         expect("https://mobile.twitter.com/example/status/42?s=1",x,"https://x.com/example/status/42");
         expect("https://x.com/i/web/status/42",x,"https://x.com/i/web/status/42");
         expect("https://x.com/example/status/42/video/1",x,"https://x.com/example/status/42/video/1");
@@ -55,6 +61,9 @@ public final class OriginalLinkCheck {
         expect("https://youtube.com/shorts/abcdefghi01",yt,"https://www.youtube.com/watch?v=abcdefghi01");
         expect("https://youtube.com/post/abc_de-fghij",yt,"https://www.youtube.com/post/abc_de-fghij");
         for(String raw:new String[]{null,"","http://weibo.com/123/AbCd","https://weibo.com.example.org/123/AbCd",
+                search+"hello%26next%3Dother",search+"",search+"a&containerid=other","https://m.weibo.cn/search?containerid=1",
+                "https://www.baidu.com/s?wd=x&wd=y","https://www.baidu.com/s?wd=a%0Ab","https://www.baidu.com/s?wd=%25",
+                "https://www.zhihu.com/question/123/answer/1","https://www.ithome.com/1/023/456xhtm","https://www.36kr.com/p/123/login",
                 "sinaweibo://detail?mblogid=4331051486294436","https://m.weibo.cn/status/z0JH2lOMb%26flag",
                 "https://weibo.com@evil.example/123/AbCd","https://example.org@weibo.com/123/AbCd",
                 "https://weibo.com:444/123/AbCd","https://weibo.com/123/a%2Fb","https://weibo.com/123/../login",

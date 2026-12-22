@@ -1580,7 +1580,7 @@ public final class ReaderCheck extends Instrumentation {
                 finish(Activity.RESULT_OK,result);return;
             }
             if(exitCase!=null){
-                String outcome="lan".equals(exitCase)?LanHttpCheck.run(this,sample):("subscriptions".equals(exitCase)||"pending".equals(exitCase))?
+                String outcome="edition".equals(exitCase)?SourceFormCheck.edition(this,routeCert,sample):"lan".equals(exitCase)?LanHttpCheck.run(this,sample):("subscriptions".equals(exitCase)||"pending".equals(exitCase))?
                         SourceFormCheck.integration(this,routeCert,sample,"pending".equals(exitCase)):
                         PersonalCheck.exit(this,routeCert,sample,exitCase);
                 result.putString("exit",outcome);
@@ -1631,6 +1631,7 @@ public final class ReaderCheck extends Instrumentation {
             telegram("article","missing");
             telegram("video","denied");
             rssPreview();
+            TranslationCheck.run();ArticleLinksCheck.main(new String[0]);
             checkSwipes();
             checkReadingTap();
             articleImageCache();

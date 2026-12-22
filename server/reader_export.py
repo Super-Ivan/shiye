@@ -19,6 +19,8 @@ def export(database,allowed,destination,*,ttl=900):
         db.row_factory=sqlite3.Row
         db.execute('PRAGMA query_only=ON')
         db.execute('BEGIN')
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='public_refs'").fetchone():
+            raise ValueError('use an expanded snapshot for export')
         ids=[]
         for sid,expected in allowed.items():
             if not isinstance(sid,str) or not sid.isascii() or not sid.isdigit() or sid.startswith('0') or not isinstance(expected,str):

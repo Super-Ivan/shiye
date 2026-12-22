@@ -2,7 +2,36 @@
 import json
 import re
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, urljoin, urlsplit, urlunsplit
+
+
+BARE_LINK = re.compile(r'''(?<![a-zA-Z0-9_:/@=])https?://[^\s<>"'，。！？、；（）【】《》“”‘’]+''', re.I)
+
+
+def video_placeholder(text):
+    return re.fullmatch(r'(?:\[视频无法显示\]|视频无法(?:显示|播放)|无法(?:显示|播放)视频|'
+                        r'(?:您|你)的浏览器不支持(?:播放)?视频)[。！!]?', text.strip())
+
+
+def body_link(raw, base, validate):
+    """只生成可点击的公网域名候选，不解析 DNS、不预取。"""
+    if not raw or not raw.strip() or len(raw)>2048 or re.search(r'[\x00-\x1f\x7f\\]', raw):
+        return ''
+    if not raw.isascii():
+        # 热搜词可能直接写在查询串中。保留 URL 分隔符与已有百分号转义。
+        raw=quote(raw.strip(),safe="/:?#[]@!$&'()*+,;=%")
+    url = article_link(raw, base, validate)[0]
+    if not url:
+        return ''
+    host = urlsplit(url).hostname
+    if (not re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*',host)
+            or host.endswith(('.local','.localhost','.internal','.lan','.home','.onion'))):
+        return ''
+    # 正文保留楼层等片段，原文身份与图片仍沿用原来的去片段规则。
+    fragment = raw.strip().partition('#')[2]
+    if fragment and fragment.isascii() and not re.search(r'\s',fragment) and len(url)+len(fragment)<2048:
+        return url+'#'+fragment
+    return url
 
 
 def article_link(raw, base, validate):
@@ -27,9 +56,11 @@ class Layout(HTMLParser):
              'blockquote':'quote', 'figcaption':'caption', 'a':'link',
              **{'h'+str(i):'heading' for i in range(1,7)}}
 
-    def __init__(self, base, validate):
+    def __init__(self, base, validate, links_only=False, weibo=False):
         super().__init__()
         self.base, self.validate = base, validate
+        self.links_only = links_only
+        self.weibo = weibo
         self.marks, self.hidden, self.parts = [], [], []
         self.gap = 0
         self.images = 0
@@ -62,9 +93,9 @@ class Layout(HTMLParser):
             mark = self.style[tag]
             value = True
             if mark=='link':
-                value = article_link(values.get('href'), self.base, self.validate)[0]
+                value = body_link(values.get('href'), self.base, self.validate)
             self.marks.append((tag,mark,value))
-        if tag=='img' and self.images<100:
+        if tag=='img' and not self.links_only and self.images<100:
             for attr in ('data-src','data-original','src'):
                 src,_ = article_link(values.get(attr),self.base,self.validate)
                 if src:
@@ -88,7 +119,7 @@ class Layout(HTMLParser):
             self.gap = 2
 
     def handle_data(self, text):
-        if self.hidden:
+        if self.hidden or (self.weibo and video_placeholder(text)):
             return
         item={k:v for _,k,v in self.marks if v}
         if not item.get('pre'):
@@ -97,18 +128,33 @@ class Layout(HTMLParser):
             text=re.sub(r'\s+',' ',text)
             if self.gap or not self.parts or 'src' in self.parts[-1]:
                 text=text.lstrip()
+        if not any(mark in ('link','pre','code') for _,mark,_ in self.marks):
+            start = 0
+            for match in BARE_LINK.finditer(text):
+                label = match.group().rstrip('.,;!?')
+                if label.endswith(')') and label.count(')') > label.count('('):
+                    label = label[:-1]
+                target = body_link(label, '', self.validate)
+                if target:
+                    if start < match.start():
+                        self.emit(dict(item,text=text[start:match.start()]))
+                    self.emit(dict(item,text=label,link=target))
+                    start = match.start()+len(label)
+            text = text[start:]
         if text:
             self.emit(dict(item,text=text))
 
 
-def document(body, base, http, validate):
+def document(body, base, http, validate, *, links_only=False, weibo=False):
     result={'http_original':http} if http else {}
-    if re.search(r'<(?:p|div|img|a|li|h[1-6]|pre|code|blockquote|strong|b|br|figure)\b',body,re.I):
-        parser=Layout(base,validate)
+    html = re.search(r'<(?:p|div|img|a|li|h[1-6]|pre|code|blockquote|strong|b|br|figure)\b',body,re.I)
+    if html or BARE_LINK.search(body):
+        parser=Layout(base,validate,links_only,weibo)
         try:
-            parser.feed(body)
+            parser.feed(body if html else '<br>'.join(body.splitlines()))
             parser.close()
-            if parser.parts and any(p.get('src') or p.get('text','').strip() for p in parser.parts):
+            if any(p.get('link') or (html and not links_only and (p.get('src') or p.get('text','').strip()))
+                   for p in parser.parts):
                 result['parts']=parser.parts
         except (OverflowError,ValueError,AssertionError,RecursionError):
             pass

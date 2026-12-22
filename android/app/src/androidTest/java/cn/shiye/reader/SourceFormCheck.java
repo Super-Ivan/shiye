@@ -19,6 +19,54 @@ final class SourceFormCheck {
             shot.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out);
         }finally{shot.recycle();}
     }
+    // 两个虚构账号、独立回环 Hub。榜单样本不访问外部平台。
+    static String edition(android.app.Instrumentation runner,String cert,String sample) throws Exception {
+        Hub h=new Hub(runner.getTargetContext());
+        if(h.paired()||h.saved.any()||cert==null||sample==null||sample.length()<16)throw new AssertionError("empty lab");
+        h.finishPair(h.prepareLogin("https://127.0.0.1:19243","alice",sample,cert,h.generation()));
+        h.disableRoutes();
+        Main m=(Main)runner.startActivitySync(new android.content.Intent(runner.getTargetContext(),Main.class)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+        try{
+            runner.runOnMainSync(()->{m.tab=2;m.sources();});
+            settle(runner);settle(runner);
+            runner.runOnMainSync(()->find(m.screen,"＋ 添加订阅").performClick());
+            capture(runner,"add");
+            runner.runOnMainSync(()->find(m.sessionDialog.getWindow().getDecorView(),"平台热榜").performClick());
+            settle(runner);settle(runner);
+            capture(runner,"boards");
+            runner.runOnMainSync(()->{
+                android.app.AlertDialog d=(android.app.AlertDialog)m.sessionDialog;
+                if(d.getListView().getCount()!=6)throw new AssertionError("board count");
+                d.getButton(-1).performClick();
+            });
+            settle(runner);settle(runner);
+            runner.runOnMainSync(()->find(m.screen,"分享订阅").performClick());
+            settle(runner);
+            runner.runOnMainSync(()->{
+                android.app.AlertDialog d=(android.app.AlertDialog)m.sessionDialog;
+                ListView choices=d.getListView();
+                choices.performItemClick(choices.getChildAt(0),0,choices.getItemIdAtPosition(0));
+                d.getButton(-1).performClick();
+            });
+            settle(runner);settle(runner);
+            runner.runOnMainSync(()->{
+                android.app.AlertDialog d=(android.app.AlertDialog)m.sessionDialog;
+                if(!"生成分享码".contentEquals(d.getButton(-1).getText()))throw new AssertionError("share");
+                d.dismiss();m.tab=0;m.sections=null;m.section=3;m.showFeed(false);
+            });
+            settle(runner);settle(runner);
+            capture(runner,"hot");
+            if(m.items.size()!=30||m.items.get(0).optInt("rank")!=1)throw new AssertionError("hot list");
+            runner.runOnMainSync(()->m.list.setSelection(26));
+            runner.waitForIdleSync();
+            int[] pos=new int[2];m.list.getLocationOnScreen(pos);
+            runner.getUiAutomation().executeShellCommand("input swipe "+(pos[0]+160)+" "+(pos[1]+460)+" "+(pos[0]+160)+" "+(pos[1]+120)+" 300").close();
+            Thread.sleep(1200);settle(runner);
+            if(m.items.size()<=30)throw new AssertionError("auto paging");
+            return "PASS hot paging, boards and share";
+        }finally{runner.runOnMainSync(m::finish);}
+    }
     static String integration(android.app.Instrumentation runner,String cert,String sample,boolean pending) throws Exception {
         Hub h=new Hub(runner.getTargetContext());
         if(h.paired()||h.saved.any()||cert==null||sample==null||sample.length()<16)throw new AssertionError("empty lab");
@@ -30,9 +78,9 @@ final class SourceFormCheck {
             runner.runOnMainSync(()->{m.tab=2;m.sources();});
             settle(runner);
             if(pending)return verifyPending(runner,m,h);
-            String[][] links={{"https://weibo.com/u/123456","读书笔记"},{"https://x.com/example","林间来信"},
-                {"https://space.bilibili.com/2345/dynamic","光影手记"},{"https://youtube.com/@sample?si=fixture","旅行日记"},
-                {"https://t.me/books_sample","周末书单"}};
+            String[][] links={{"https://weibo.com/u/123456","微博 · 读书笔记"},{"https://x.com/example","X · 林间来信"},
+                {"https://space.bilibili.com/2345/dynamic","B站 · 光影手记"},{"https://youtube.com/@sample?si=fixture","YouTube · 旅行日记"},
+                {"https://t.me/books_sample","Telegram · 周末书单"}};
             for(String[] row:links){
                 runner.runOnMainSync(()->find(m.screen,"＋ 添加订阅").performClick());
                 runner.waitForIdleSync();
@@ -75,7 +123,7 @@ final class SourceFormCheck {
                 if(m.sessionDialog!=null&&m.sessionDialog.isShowing())throw new AssertionError("submit");
             }
             String sources=h.get("sources").getJSONArray("sources").toString();
-            for(String[] row:links)if(!sources.contains(row[1]))throw new AssertionError("name");
+            for(String[] row:links)if(row!=links[1]&&!sources.contains(row[1]))throw new AssertionError("name");
             if(!sources.contains("林间来信（自定义）"))throw new AssertionError("custom title");
             verifySaved(runner,m,h);
             Thread.sleep(3600);
@@ -85,7 +133,7 @@ final class SourceFormCheck {
             capture(runner,"groups");
             if(find(m.screen,"＋ 新建分组")==null)throw new AssertionError("group action");
             if(android.os.Build.VERSION.SDK_INT>=29){
-                JSONObject remove=byName(h,"周末书单");
+                JSONObject remove=byName(h,"Telegram · 周末书单");
                 runner.runOnMainSync(()->{
                     android.app.AlertDialog edit=SourceEditor.edit(m,remove);
                     find(edit.getWindow().getDecorView(),"删除订阅").performClick();
@@ -100,7 +148,7 @@ final class SourceFormCheck {
                     throw new AssertionError("missing confirmation");
                 });
                 settle(runner);settle(runner);
-                if(h.get("sources").getJSONArray("sources").toString().contains("周末书单"))
+                if(h.get("sources").getJSONArray("sources").toString().contains("Telegram · 周末书单"))
                     throw new AssertionError("deleted subscription still listed");
             }
             tabs(runner,m,h);
@@ -116,7 +164,7 @@ final class SourceFormCheck {
         throw new AssertionError("missing fixture");
     }
     private static void verifySaved(android.app.Instrumentation runner,Main m,Hub h) throws Exception {
-        if(!"bili_video".equals(byName(h,"光影手记").getString("kind")))throw new AssertionError("Bili conversion");
+        if(!"bili_video".equals(byName(h,"B站 · 光影手记").getString("kind")))throw new AssertionError("Bili conversion");
         JSONObject row=byName(h,"林间来信（自定义）");
         if(!row.getBoolean("include_replies")||row.getBoolean("include_reposts"))throw new AssertionError("X add");
         runner.runOnMainSync(()->{

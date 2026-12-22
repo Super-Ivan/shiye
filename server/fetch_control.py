@@ -1,4 +1,4 @@
-"""单 worker 内协调来源抓取。只短时复用同账号、同一内建公开来源的预览。"""
+"""单 worker 内协调来源抓取。预览按账号隔离，后台仅合并受控公开来源。"""
 from collections import OrderedDict
 from concurrent.futures import Future
 from threading import BoundedSemaphore, Lock
@@ -8,6 +8,7 @@ import feeds
 import x_sources
 import fxembed
 import store
+import public_content
 
 _lock = Lock()
 _total = BoundedSemaphore(3)
@@ -124,8 +125,12 @@ def _load(kind, load, reserve, background, metadata):
 
 
 def coordinated(kind, url, load, reserve, *, preview=False, background=False):
-    # 不保留原始 URL，尤其是可能含私有参数的普通 RSS。账号、目录、路由均须一致。
-    key = (store.DATA, store.space.get(), feeds.digest(url))
+    # 仅后台抓取的明确公开源可跨账号复用。身份、配额和预览仍独立。
+    shared=background and public_content.eligible(url.split(':',3)[-1] if url.startswith('x:') else url)
+    if shared:
+        reserve()
+        reserve=lambda:None
+    key = (store.DATA, None if shared else store.space.get(), feeds.digest(url))
     with _lock:
         while _cache and next(iter(_cache.values()))[0] <= monotonic():
             _cache.popitem(last=False)
@@ -142,7 +147,7 @@ def coordinated(kind, url, load, reserve, *, preview=False, background=False):
     try:
         result = _load(kind, load, reserve, background, url.startswith(('handle:', 'short:')))
         with _lock:
-            if preview and kind != 'rss':
+            if shared or (preview and kind != 'rss'):
                 # 预览最多保留八份，每份最多 feeds.LIMIT 字节，最长 60 秒。
                 _cache[key] = (monotonic()+60, result)
                 if len(_cache)>8:
@@ -171,12 +176,23 @@ def timeline(url, reserve, flags=x_sources.DEFAULT, *, preview=False,background=
 
 def rows(url, reserve, *, background=False, flags=x_sources.DEFAULT):
     if x_sources.handle(url):
-        return timeline(url,reserve,flags,background=background)[0]
+        entries,title=timeline(url,reserve,flags,background=background)
+        if entries and title:
+            import source_preview
+            entries[0]['_public_title']=source_preview._name(title)
+        return entries
     if url.startswith('local:'):
         reserve()
         return feeds.parse(feeds.download(url),url)
     def load():
         data = feeds.download(url)
-        return data, feeds.parse(data,url), None
+        parsed=feeds.parse(data,url)
+        if background and parsed:
+            import source_preview
+            try:
+                parsed[0]['_public_title']=source_preview._feed_name(platform(url),data)
+            except (ValueError,AttributeError,TypeError):
+                pass
+        return data, parsed, None
     data, parsed, _ = coordinated(platform(url), url, load, reserve, background=background)
     return parsed if parsed is not None else feeds.parse(data,url)

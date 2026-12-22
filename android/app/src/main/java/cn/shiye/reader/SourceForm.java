@@ -67,7 +67,11 @@ final class SourceForm {
     void show(){
         LinearLayout form=m.box(false);m.pad(form,18,10);
         LinearLayout tabs=m.box(true);m.pad(tabs,3,3);tabs.setBackground(m.round(0xffe7ebe7,12));
-        form.addView(tabs);m.gap(form,12);
+        form.addView(tabs);m.gap(form,10);
+        LinearLayout shortcuts=m.box(true);
+        m.fill(shortcuts,m.action("平台热榜",()->{if(!busy){dialog.dismiss();HotBoards.manage(m);}}));
+        m.fill(shortcuts,m.action("用分享码导入",()->{if(!busy){dialog.dismiss();SourceShare.receive(m);}}));
+        linkPanel.addView(shortcuts);
         for(TextView tab:new TextView[]{linkTab,agentTab}){
             m.pad(tab,2,6);tab.setTextSize(14);m.fill(tabs,tab);
         }
@@ -235,7 +239,7 @@ final class SourceForm {
                         // Hub 已经预览过这个 UID，不重复发起查询。
                         sequence++;pending=false;
                         if(reply.optString("name").isEmpty()){unavailable(sequence);return;}
-                        suggest(reply.optString("name"));
+                        suggest(link.displayName(reply.optString("name")));
                         help.setText("B 站 · "+id);
                     },e->shortError(ticket));
                 return;
@@ -267,7 +271,7 @@ final class SourceForm {
                 link=new SourceLink("youtube",id,target.label);
             String display=reply.optString("name").trim();
             if(display.isEmpty()||SourceInput.needsId(link)){unavailable(ticket);return;}
-            suggest(display);
+            suggest(link.displayName(display));
             help.setText(target.suggestedName());
         },e->unavailable(ticket));
     }

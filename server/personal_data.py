@@ -67,7 +67,7 @@ def archive(c,authorized):
         z.writestr('subscriptions.json',encode(data))
         z.writestr('subscriptions.opml',opml(data))
         yield sink.take()
-        rows=c.execute("""SELECT i.id,i.source,i.title,i.url,i.body,i.published,i.collected,
+        rows=c.execute("""SELECT i.id,i.source,i.title,i.url,coalesce(i.body,public_text(i.id,0)) body,i.published,i.collected,
             i.updated,i.revision,i.active,coalesce(s.read,0) AS read,coalesce(s.starred,0) AS starred
             FROM items i LEFT JOIN state s ON s.id=i.id ORDER BY i.seq""")
         with z.open('articles.jsonl','w',force_zip64=True) as articles:

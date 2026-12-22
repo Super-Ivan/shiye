@@ -95,7 +95,7 @@ class Networks(unittest.TestCase):
             self.save(dict(self.amend,networks=values),400)
         self.call(status=403)
         self.save(self.amend)
-        path=store.DATA/'http-networks.json'
+        path=store.account_root()/'http-networks.json'
         self.assertTrue(path.exists())
         path.write_text('not-json')
         self.call(status=403)
@@ -105,7 +105,7 @@ class Networks(unittest.TestCase):
         self.save(self.amend)
         with patch.object(hub.app,'wsgi_app',mobile_gateway.wrap(Flask.wsgi_app.__get__(hub.app))):
             self.call()
-            path=store.DATA/'http-networks.json'
-            path.rename(store.DATA/'http-networks.json.bak')
+            path=store.account_root()/'http-networks.json'
+            path.rename(store.account_root()/'http-networks.json.bak')
             self.call(status=403)
             self.call(client=LOCAL)

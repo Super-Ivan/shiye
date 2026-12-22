@@ -37,6 +37,9 @@ import accounts
 import login_transport
 import registration
 import http_networks
+import hot_boards
+import source_shares
+import device_recovery
 import agent_grants
 import agent_kit
 import inbox
@@ -161,9 +164,12 @@ def refresh(source):
         return not x_sources.handle(source['url']) or x_sources.preferences(c).get(source['id'],x_sources.DEFAULT)==flags
     try:
         rows = fetch_control.rows(source['url'],reserve_fetch,background=True,flags=flags)
+        if source['category']=='hot' and source['url'] in hot_boards.ROUTES:
+            rows=hot_boards.normalize(source['url'],rows)
         with db(True) as c:
             if unchanged(c) and c.execute('SELECT 1 FROM sources WHERE id=? AND url=? AND enabled',(source['id'],source['url'])).fetchone():
                 ingest(c, source, rows)
+                source_shares.complete_name(c,source["id"],source["url"],rows)
                 quota.check(c)
     except fxembed.NoUpdates:
         # 204 表示相应时间范围内没有更新，不删除旧内容，也不将空来源标成首次成功。
@@ -1138,6 +1144,8 @@ def phone_login():
     fields={'username','password'}
     if request.path.endswith('/register'):
         fields.add('invite')
+    elif 'reclaim' in data:
+        fields.add('reclaim')
     if set(data)!=fields:
         raise ValueError()
     result=reader_login(data,False)
@@ -1248,6 +1256,7 @@ def remote_request(data):
                         return {'ok':True}
         return {'status':401,'error':'unauthorized'}
     action={('GET','sources'):sources,('POST','sources'):add,('POST','sources/resolve'):resolve_source,
+            ('POST','subscription-share'):source_share,('POST','hot-boards'):boards,
             ('POST','source-groups/edit'):edit_group,('POST','source-groups/rename'):rename_group}.get((method,path))
     match=re.fullmatch(r'sources/([1-9][0-9]{0,9})(/edit)?',path)
     args=()
@@ -1310,8 +1319,8 @@ def reader_login(data,remote):
             limited(data['username'],True)
             return {'error':'unauthorized','status':401}
         with store.use(data['username']),db(True) as c:
-            if device_limit(c):
-                return {'error':'device_limit','status':429}
+            failure=device_recovery.check(c,data,remote,device_limit(c))
+            if failure:return failure
             result=accounts.new_device(c,account_login=True)
             if remote:
                 device=feeds.digest(result['token'])
@@ -1494,6 +1503,21 @@ def field(value,limit,optional=False):
     if not isinstance(value,str) or len(value.strip())>limit or (not optional and not value.strip()) or re.search(r'[\x00-\x1f\x7f]',value):
         raise ValueError()
     return value.strip()
+
+
+@app.post('/api/v1/subscription-share')
+def source_share():
+    return source_shares.handle(db,payload())
+
+
+@app.post('/api/v1/hot-boards')
+def boards():
+    data=payload()
+    with db(bool(data)) as c:
+        result=hot_boards.handle(c,data)
+    if isinstance(result,dict) and result.get('added') and os.getenv('HUB_SCHEDULE')=='1':
+        start()
+    return result
 
 
 @app.post('/api/v1/sources/resolve')
@@ -1922,10 +1946,11 @@ def index(args=None):
 def current_layout(c,key,revision,*,for_image=False):
     # 回退旧版后，旧写入器可能只更新 items，不会维护 rss_layouts。
     # 在同一读事务核对已存摘要，避免把旧布局和图片绑定到新修订。
-    row=c.execute("""SELECT i.title,i.body,i.url,i.image,i.fingerprint,r.layout,
+    row=c.execute("""SELECT i.title,coalesce(i.body,public_text(i.id,0)) body,i.url,i.image,i.fingerprint,
+        coalesce(nullif(r.layout,''),public_text(i.id,1)) layout,
         s.enabled,s.url AS source_url FROM items i JOIN rss_layouts r ON r.item=i.id
         JOIN sources s ON s.id=i.source WHERE i.id=? AND i.revision=? AND i.active=1
-        AND s.category='subscription'""",(key,revision)).fetchone()
+        AND (s.category='subscription' OR (s.category='hot' AND NOT ?))""",(key,revision,for_image)).fetchone()
     if not row or (for_image and (not row['enabled'] or not row['source_url'].startswith('https://'))):
         return None
     if row['fingerprint']!=feeds.content_fingerprint(row['title'],row['body'],row['url'],row['image'],row['layout']):
@@ -1936,7 +1961,7 @@ def current_layout(c,key,revision,*,for_image=False):
 @app.get('/api/v1/items/<key>')
 def detail(key):
     with reading_db() as c:
-        row=c.execute('SELECT '+FIELDS+',i.body'+JOIN+' AND i.id=?',(key,)).fetchone()
+        row=c.execute('SELECT '+FIELDS+',coalesce(i.body,public_text(i.id,0)) body'+JOIN+' AND i.id=?',(key,)).fetchone()
         if not row or ('mobile' in g and row['source'] not in g.mobile):
             return {'error':'missing'},404
         data=expose(row)
@@ -1946,10 +1971,10 @@ def detail(key):
             data['private_agent']=True
         if 'mobile' in g or g.get('account_read'):
             mobile_access.item(data)
-        if row['category']=='subscription':
+        if row['category'] in ('subscription','hot'):
             page=current_layout(c,key,row['revision'])
             if page:
-                enabled=rss_media.enabled(c,row['source'])
+                enabled=row['category']=='subscription' and rss_media.enabled(c,row['source'])
                 if enabled:
                     rss_media.decorate(row,page)
                 for idx,part in enumerate(page.get('parts',[])):

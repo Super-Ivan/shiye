@@ -41,8 +41,11 @@ def _storage(c):
     # 在摄取提交前读取同一事务的逻辑占用，避免 WAL 的重复页和可复用空页干扰。
     pages = c.execute('PRAGMA page_count').fetchone()[0] - c.execute('PRAGMA freelist_count').fetchone()[0]
     size = pages * c.execute('PRAGMA page_size').fetchone()[0]
+    import public_content
+    if public_content.present(c):
+        size+=c.execute('SELECT coalesce(sum(bytes),0) FROM public_refs').fetchone()[0]
     sources, items = c.execute("""SELECT
-        (SELECT count(*) FROM sources WHERE enabled=1 AND category='subscription'),
+        (SELECT count(*) FROM sources WHERE enabled=1 AND category IN ('subscription','hot')),
         (SELECT count(*) FROM items)""").fetchone()
     return dict(sources=sources, items=items, mib=(size + MIB - 1) // MIB)
 

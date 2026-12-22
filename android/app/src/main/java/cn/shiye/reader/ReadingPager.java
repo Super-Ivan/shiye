@@ -42,7 +42,7 @@ final class ReadingPager {
             m.pad(note,15,10);note.setGravity(Gravity.CENTER);note.setVisibility(View.GONE);root.addView(note);
             list.setDivider(null);list.setVerticalScrollBarEnabled(false);list.setCacheColorHint(Color.TRANSPARENT);
             adapter=m.new Cards(rows,key);
-            list.setAdapter(adapter);
+            list.setAdapter(adapter);m.watchBottom(list);
             m.add(root,list,Main.MATCH,0,1);
             host.addView(root,new FrameLayout.LayoutParams(-1,-1));
         }
