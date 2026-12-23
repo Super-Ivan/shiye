@@ -55,7 +55,13 @@ public final class ReaderCheck extends Instrumentation {
         Intent videoIntent,firstIntent;
         String telegramPackage, fallbackUrl;
         int attempts;
-        boolean unavailable,webFallback;
+        boolean unavailable,webFallback,hotLaunch,hotDenied;
+        int hotReads;
+        @Override void change(JSONObject item,String key,boolean value){
+            if(!hotLaunch){super.change(item,key,value);return;}
+            if(!"read".equals(key)||!value)throw new AssertionError("unexpected hot mutation");
+            hotReads++;
+        }
         @Override void checkSession(){} // 独立样例从不登录
         int pulls;
         int listRequests;
@@ -87,6 +93,12 @@ public final class ReaderCheck extends Instrumentation {
         @Override public void startActivity(Intent intent){
             if(Intent.ACTION_VIEW.equals(intent.getAction())){
                 videoIntent=intent;if(attempts++==0)firstIntent=intent;
+                if(hotLaunch){
+                    if(!"feed".equals(page)||!"hot".equals(filter()))throw new AssertionError("hot launch left list");
+                    if(hotDenied)throw new SecurityException();
+                    if(unavailable)throw new android.content.ActivityNotFoundException();
+                    return;
+                }
                 if(!"detail".equals(page))throw new AssertionError("no return page");
                 if("tg".equals(intent.getScheme())){
                     if("denied".equals(telegramPackage))throw new SecurityException();
@@ -1306,8 +1318,8 @@ public final class ReaderCheck extends Instrumentation {
                 if(!"detail".equals(feed.page)||!"sample-34".equals(feed.selected)||
                         find(feed.screen,"示例正文")==null||feed.attempts!=(pkg==null?0:1)||feed.webFallback)
                     throw new AssertionError("return to detail");
-                if(url.startsWith("https://x.com/")&&find(feed.screen,"在 X 打开")==null)
-                    throw new AssertionError("manual X video entry");
+                if(kind.equals("video")&&find(feed.screen,"观看原视频")==null)
+                    throw new AssertionError("video action");
                 if(unavailable){
                     find(feed.screen,"观看原视频").performClick();
                     if(!feed.webFallback)throw new AssertionError("manual fallback");
@@ -1356,7 +1368,7 @@ public final class ReaderCheck extends Instrumentation {
                 while(card!=null&&!card.isClickable())card=(View)card.getParent();
                 if(card==null||!card.performClick())throw new AssertionError("telegram card");
                 if(feed.attempts!=0||feed.webFallback)throw new AssertionError("unexpected auto launch");
-                View button=find(feed.screen,"Telegram");
+                View button=find(feed.screen,"video".equals(kind)?"观看原视频":"Telegram");
                 if(button==null||!button.performClick())throw new AssertionError("telegram button");
             });
             waitForIdleSync();

@@ -234,14 +234,19 @@ final class HotBoards {
         m.fill(row,headline);
         String excerpt=item.optString("excerpt").trim();
         String url=item.optString("url");
-        boolean original=url.startsWith("https://")&&!item.optBoolean("has_body",!excerpt.isEmpty()&&!excerpt.equals(item.optString("title").trim()));
+        // B 站热门视频即使附有简介，也直接观看；只接受校验并重建过的播放地址。
+        VideoLink video=VideoLink.parse(url);
+        boolean bili=video!=null&&"tv.danmaku.bili".equals(video.app);
+        boolean original=bili||(url.startsWith("https://")&&
+                !item.optBoolean("has_body",!excerpt.isEmpty()&&!excerpt.equals(item.optString("title").trim())));
         row.setContentDescription(name+(rank>0?" 第 "+rank+" 名":"")+"，"+title+(original?"，打开原平台":"")+(read?"，已读":""));
         row.setOnLongClickListener(v->{actions(item,title,url);return true;});
         row.setOnClickListener(v->{
             if(!active()||outer.getParent()!=m.list||!m.items.contains(item))return;
             if(original){
-                OriginalLink target=OriginalLink.parse(url);
-                if(target==null||!target.open(m::openApp))Original.open(m,url);
+                String destination=bili?video.url:url;
+                OriginalLink target=OriginalLink.parse(destination);
+                if(target==null||!target.open(m::openApp))Original.open(m,destination);
                 if(!read&&!m.offline)m.change(item,"read",true);
                 return;
             }

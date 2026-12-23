@@ -37,14 +37,16 @@ final class Pictures {
     }
 
     private static void display(ImageView target,Bitmap image,boolean weibo,int width){
-        if(weibo&&!usable(image,width))return;
+        if((weibo||target instanceof VideoPoster)&&!usable(image,width)){
+            target.setVisibility(View.GONE);return;
+        }
         target.setImageBitmap(image);
         target.setVisibility(View.VISIBLE);
     }
 
     static void show(ImageView target,Hub hub,JSONObject item,int width){
         boolean weibo=WeiboPost.matches(item);
-        if(weibo)target.setVisibility(View.GONE);
+        if(weibo&&!(target instanceof VideoPoster))target.setVisibility(View.GONE);
         boolean proxy=item.optBoolean("cover");
         String path=proxy?coverPath(item):item.optString("image");
         if(!has(item)||path.isEmpty()){target.setVisibility(View.GONE);return;}

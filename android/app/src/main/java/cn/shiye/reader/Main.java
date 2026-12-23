@@ -855,11 +855,14 @@ public class Main extends ReaderActivity {
             boolean read=x.optBoolean("read"),video=x.optString("kind").equals("video");
             boolean hasImage=Pictures.has(x)&&hub.prefs.getBoolean("images",true);
             boolean weibo=WeiboPost.matches(x);
-            boolean lead=!weibo&&hasImage&&((pos==0&&!searching&&tab==0&&source==0)||kind.equals("video"));
+            boolean lead=hasImage&&(video||(!weibo&&pos==0&&!searching&&tab==0&&source==0));
             LinearLayout outer=box(false),content=box(false);pad(content,18,0);outer.addView(content);
             if(lead){
-                gap(content,15);
-                add(content,picture(x,900),MATCH,dp(176),0);
+                if(video)VideoPoster.addTo(Main.this,content,x,false);
+                else{
+                    gap(content,15);
+                    add(content,picture(x,900),MATCH,dp(176),0);
+                }
             }
             LinearLayout info=box(true);
             String badge=x.optString("source_name");
@@ -876,12 +879,13 @@ public class Main extends ReaderActivity {
             add(info,bookmark,dp(44),dp(44),0);
             content.addView(info);
             LinearLayout body=box(true),column=box(false);
-            TextView title=text(titleOf(x),lead?21:18,read?MUTED:INK,!read);
+            String heading=video?VideoPoster.heading(x,"excerpt"):titleOf(x);
+            TextView title=text(heading,lead?21:18,read?MUTED:INK,!read);
             title.setMaxLines(4);title.setEllipsize(TextUtils.TruncateAt.END);
             column.addView(title);
-            String desc=ReadingStyle.preview(withoutHeading(x,"excerpt"));
-            if(desc.length()>15&&!desc.startsWith(x.optString("title"))&&
-                    !(weibo&&WeiboPost.repeats(titleOf(x),desc))){
+            String desc=ReadingStyle.preview(video?VideoPoster.remainder(x.optString("excerpt"),heading):withoutHeading(x,"excerpt"));
+            if(desc.length()>15&&!desc.startsWith(heading)&&
+                    !(weibo&&WeiboPost.repeats(heading,desc))){
                 gap(column,6);
                 TextView sub=text(desc,14,MUTED,false);sub.setMaxLines(lead||kind.equals("following")?2:1);
                 sub.setEllipsize(TextUtils.TruncateAt.END);column.addView(sub);
@@ -1001,7 +1005,7 @@ public class Main extends ReaderActivity {
     ImageView detailStar;
     TextView typography;
     TextView readButton;
-    private void fitTelegramAction(TextView button){
+    private void fitOriginalAction(TextView button){
         int max=Math.round(button.getTextSize());
         button.setMaxLines(1);
         button.setMinHeight(dp(48));
@@ -1095,12 +1099,24 @@ public class Main extends ReaderActivity {
         LinearLayout body=box(false);pad(body,22,18);scroll.addView(body);
         add(screen,scroll,MATCH,0,1);
         String date=x.optLong("published")==0?"日期不详":new SimpleDateFormat("yyyy/MM/dd  HH:mm",Locale.CHINA).format(new Date(x.optLong("published")*1000L));
-        body.addView(text((offline?"离线副本  ":"")+x.optString("source_name")+"    "+date,13,GREEN,true));
-        gap(body,12);
         boolean weibo=WeiboPost.matches(x);
-        if(!weibo||WeiboPost.independentTitle(x)){
-            TextView headline=text(titleOf(x),weibo?18:26,INK,true);
-            headline.setTextIsSelectable(true);body.addView(headline);gap(body,weibo?8:20);
+        boolean video="video".equals(x.optString("kind"));
+        String sourceLabel=(offline?"离线副本  ":"")+x.optString("source_name");
+        if(video){
+            LinearLayout meta=box(true);
+            TextView byline=text(sourceLabel,13,GREEN,true);
+            byline.setSingleLine();byline.setEllipsize(TextUtils.TruncateAt.END);
+            byline.setPadding(0,0,dp(10),0);fill(meta,byline);
+            TextView time=text(date,13,GREEN,true);
+            time.setSingleLine();meta.addView(time);
+            body.addView(meta);
+        }else body.addView(text(sourceLabel+"    "+date,13,GREEN,true));
+        gap(body,12);
+        TextView headline=null;
+        if(video||!weibo||WeiboPost.independentTitle(x)){
+            boolean shortPost=weibo&&!video;
+            headline=text(video?VideoPoster.heading(x,"body"):titleOf(x),shortPost?18:26,INK,true);
+            headline.setTextIsSelectable(true);body.addView(headline);gap(body,shortPost?8:20);
         }
         PublicArchive.Site author=PublicArchive.identify(x.optString("url"));
         if(author!=null){
@@ -1110,9 +1126,14 @@ public class Main extends ReaderActivity {
             TextView archive=action("浏览往期周刊  ›",()->WeeklyArchive.open(this));
             archive.setBackground(round(MINT,14));body.addView(archive);gap(body,16);
         }
-        String raw=weibo?WeiboPost.body(x):withoutHeading(x,"body");
-        if(!weibo&&(raw.isEmpty()||raw.equals(x.optString("title"))))raw="此订阅只提供标题，请打开原文查看。";
+        String raw=weibo?WeiboPost.body(x):x.optString("body");
+        if(video)raw=VideoPoster.remainder(raw,headline.getText().toString());
+        else if(!weibo)raw=withoutHeading(x,"body");
+        if(!video&&!weibo&&(raw.isEmpty()||raw.equals(x.optString("title")))){
+            raw="此订阅只提供标题，请打开原文查看。";
+        }
         RichArticle article=new RichArticle(this,x,scroll,raw);
+        if(video)article.videoTitle=headline;
         body.addView(article);article.render();
         readingPosition=new ReadingPosition(hub,x,article);
         readingPosition.resume();
@@ -1145,17 +1166,16 @@ public class Main extends ReaderActivity {
         readButton=action("",()->change(x,"read",!x.optBoolean("read")));
         fill(tools,readButton);
         String url=x.optString("url");
-        if(url.startsWith("https://")&&!(weibo&&"video".equals(x.optString("kind")))){
-            String telegram=TelegramLink.parse(url);
-            boolean video="video".equals(x.optString("kind"));
+        if(url.startsWith("https://")){
+            String telegram=video?null:TelegramLink.parse(url);
             OriginalLink target=OriginalLink.parse(url);
-            String title=telegram!=null?"在 Telegram 打开":target!=null&&target.app.equals("com.sina.weibo")?
-                    (video?"微博看视频 ↗":"打开微博 ↗"):target!=null&&target.app.equals("com.twitter.android")?
-                    "在 X 打开 ↗":video?"观看原视频 ↗":"打开原文 ↗";
+            String title=video?"观看原视频 ↗":telegram!=null?"在 Telegram 打开":target!=null&&target.app.equals("com.sina.weibo")?
+                    "打开微博 ↗":target!=null&&target.app.equals("com.twitter.android")?
+                    "在 X 打开 ↗":"打开原文 ↗";
             TextView open=primary(title,()->openOriginal(x));
-            if(telegram!=null){
-                fitTelegramAction(readButton);
-                fitTelegramAction(open);
+            if(video||telegram!=null){
+                fitOriginalAction(readButton);
+                fitOriginalAction(open);
                 add(tools,open,0,WRAP,1.5f);
             }else fill(tools,open);
         }
