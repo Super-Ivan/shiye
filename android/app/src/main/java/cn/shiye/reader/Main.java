@@ -39,7 +39,9 @@ public class Main extends ReaderActivity {
         return (remote?hub.routesEnabled():hub.canReadLocalList())&&
                 sections.keepNames(hub.generation(),binding,network,hub.preference(),remote);
     }
-    int tab,section,version,source;
+    int tab,section,source;
+    volatile int version;
+    boolean connectionExpanded;
     String query="",sourceName="",cursor="",page="",selected="",cacheKey="";
     boolean searching,loading;
     ListView list;
@@ -105,6 +107,7 @@ public class Main extends ReaderActivity {
         finally{switchingTab=false;}
     }
     void begin(String name){
+        if(!"connections".equals(name))connectionExpanded=false;
         if(!"feed".equals(name))tabPages.clear();
         cancelReadTap();
         closeSensitiveDialog();
@@ -181,6 +184,11 @@ public class Main extends ReaderActivity {
     interface Job {JSONObject run() throws Exception;}
     interface Done {void accept(JSONObject result) throws Exception;}
     interface Failed {void accept(Exception error);}
+    // 只有可丢弃的页面读取可以在排队期间取消。写入始终遵循原会话与顺序。
+    void async(boolean pageRead,Job job,Done done,Failed fail){
+        int v=version;
+        async(()->pageRead&&v!=version?null:job.run(),done,fail);
+    }
     void async(Job job,Done done,Failed fail){
         int v=version;
         String session=hub.generation();
@@ -263,7 +271,7 @@ public class Main extends ReaderActivity {
             recheckSearch(current);
             return;
         }
-        if(current==0||!hub.routesEnabled()||hub.preference()!=Hub.AUTO)return;
+        if(current==0||!hub.paired())return;
         if("feed".equals(page)&&feedNetwork!=current&&!searching){
             // 不打断阅读正文或正在编辑的表单，切网后只重取当前列表。
             showFeed(false);
@@ -354,12 +362,11 @@ public class Main extends ReaderActivity {
         else if("checks".equals(page))checks();
         else if(searchField!=null&&(feedNetwork!=hub.network()||!feedBinding.equals(hub.routeBinding()))){
             recheckSearch(hub.network());
+        }else if("feed".equals(page)&&(!feedBinding.equals(hub.routeBinding())||
+                feedNetwork!=hub.network())&&!searching){
+            // 后台切网时没有回调。即使旧网读取仍在排队，也必须按新网络重新取首屏。
+            showFeed(false);
         }else if(!loading){
-            if("feed".equals(page)&&(!feedBinding.equals(hub.routeBinding())||
-                    hub.routesEnabled()&&feedNetwork!=hub.network())){
-                showFeed(false);
-                return;
-            }
             // 已缓存的 ID 无法覆盖其他设备刚加入收藏或改回未读的文章。
             if("feed".equals(page)&&pager==null&&stateFilter()&&(!searching||!query.isEmpty())&&
                     list.getFirstVisiblePosition()==0&&
@@ -692,7 +699,7 @@ public class Main extends ReaderActivity {
                     hint("正在读取…",null);
             },250);
         }
-        async(()->group==null?hub.get(route+boardQuery+suffix):ReadingSections.readGroup(hub,group,suffix),result->{
+        async(true,()->group==null?hub.get(route+boardQuery+suffix):ReadingSections.readGroup(hub,group,suffix),result->{
             loading=false;
             boolean remote=Hub.remoteResult(result);
             if(!requestBinding.equals(hub.routeBinding())){

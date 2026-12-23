@@ -152,7 +152,27 @@ final class RoutePolicy {
         }
     }
 
-    /** 同次联网中短暂复用成功路线，切换网络、重配或超时后重新尝试内网入口。 */
+    // 公网登录只证明了公网入口。Hub 返回的 LAN 字段用于手动切换和证书绑定，
+    // 不能因为新网络是 Wi-Fi 或刚才手动检查了 LAN，就向它发送自动请求。
+    static int automatic(int login,int recent,int last,boolean skipLan){
+        if(last==LAN)return LAN;
+        if(recent>=DIRECT&&recent<=last)return recent;
+        if(login==BACKUP&&last==BACKUP)return BACKUP;
+        return login!=LAN||skipLan?DIRECT:LAN;
+    }
+
+    static <T> T selected(int first,int last,boolean automatic,Exchange<T> exchange)throws Exception{
+        if(!automatic||first!=BACKUP)return run(first,last,exchange);
+        // 从备用线路登录或近期只有备用可用时，仍允许在发送前回到同站直连。
+        Attempt backup=new Attempt(BACKUP);
+        try{return exchange.fetch(backup);}
+        catch(Exception e){
+            if(backup.sent||!unreachable(e))throw e;
+            return exchange.fetch(new Attempt(DIRECT));
+        }
+    }
+
+    /** 成功记录仅适用于同一绑定与网络。无记录时由登录入口决定首选。 */
     static final class Recent {
         private int route;
         private long network,until;

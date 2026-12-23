@@ -21,7 +21,7 @@ final class ConnectionPage {
     private TextView row(LinearLayout group,String title,Runnable action){
         TextView button=m.action(title,action);
         button.setGravity(android.view.Gravity.START|android.view.Gravity.CENTER_VERTICAL);
-        m.pad(button,2,12);group.addView(button);controls.add(button);return button;
+        m.pad(button,2,12);group.addView(button);return button;
     }
     private LinearLayout card(LinearLayout parent){
         LinearLayout box=m.box(false);box.setBackground(m.round(0xffffffff,18));
@@ -38,7 +38,7 @@ final class ConnectionPage {
         status=m.text("正在检查连接…",15,Main.GREEN,true);
         String id=hub.prefs.getString("deviceId","");
         device=m.text(id.isEmpty()?"已登录":"设备编号  "+id,13,Main.MUTED,false);
-        address=m.text(hub.server(),15,Main.INK,false);
+        address=m.text(hub.remoteActive()?hub.routeLabel():hub.server(),15,Main.INK,false);
         account=m.text("",19,Main.INK,true);
         LinearLayout identity=m.box(true);
         m.fill(identity,account);
@@ -59,11 +59,12 @@ final class ConnectionPage {
         details=m.box(false);
         disclosure=row(routes,"连接详情  ▾",this::toggleDetails);
         routes.addView(details);details.setVisibility(View.GONE);
+        if(m.connectionExpanded)toggleDetails();
         details.addView(address);m.gap(details,6);details.addView(device);
-        mode=row(details,"切换线路",this::choose);
+        mode=row(details,"切换线路",this::choose);controls.add(mode);
         description=m.text("",14,Main.MUTED,false);details.addView(description);
-        row(details,"重新检测",()->test(hub.preference(),false));
-        sync=row(details,"更新连接配置",this::sync);
+        controls.add(row(details,"重新检测",()->test(hub.preference(),false)));
+        sync=row(details,"更新连接配置",this::sync);controls.add(sync);
         m.line(details);details.addView(remember);
         row(details,"更换服务器",m::pair);
         LinearLayout data=card(body);
@@ -78,13 +79,18 @@ final class ConnectionPage {
         LinearLayout manage=card(body);
         row(manage,"桌面组件与离线检查",m::checks);
         m.line(manage);
-        row(manage,"退出当前设备",m::logout).setTextColor(Main.RED);
+        TextView logout=row(manage,"退出当前设备",m::logout);
+        logout.setTextColor(Main.RED);controls.add(logout);
         m.gap(body,22);
         update();
+        // 已保存的线路可以离线查看，不必等 session 检查通过才能显示地址。
+        if(hub.remoteActive())m.async(true,()->new JSONObject().put("url",hub.addresses()[hub.activeRoute()]),
+                r->address.setText(r.getString("url")),e->{});
         test(hub.preference(),false);
     }
     private void toggleDetails(){
         boolean open=details.getVisibility()!=View.VISIBLE;
+        m.connectionExpanded=open;
         details.setVisibility(open?View.VISIBLE:View.GONE);
         disclosure.setText(open?"连接详情  ▴":"连接详情  ▾");
     }
@@ -123,7 +129,10 @@ final class ConnectionPage {
         }
         int value=hub.preference();
         mode.setText("切换线路   ·   "+(value==Hub.AUTO?"自动选择":LABELS[value]));
-        description.setText(value==Hub.AUTO?"按可用配置依次尝试内网、IPv6 和备用线路。":"已固定线路。选择「自动选择」可恢复自动切换。");
+        String automatic=hub.publicLogin()?"自动使用此账号的公网线路。需要内网时请手动切换。":
+                "优先使用已连接的内网地址，不可达时尝试此 Hub 的公网线路。";
+        description.setText(value==Hub.AUTO?automatic:"已固定线路。选择「自动选择」可恢复自动切换。");
+        if(hub.publicLogin()&&value!=RoutePolicy.LAN)sync.setVisibility(View.GONE);
         sync.setText(hub.routesDisabled()?"恢复自动切换":"更新连接配置");
     }
 
@@ -162,7 +171,7 @@ final class ConnectionPage {
     private void test(int choice,boolean save){
         busy(true);explain("");
         status.setText("正在检查连接…");status.setTextColor(Main.GREEN);
-        m.async(()->{
+        m.async(!save,()->{
             JSONObject r=hub.inspectRoute(choice,save);
             String[] urls=hub.addresses();
             return r.put("address",urls[r.getInt("line")]);
@@ -177,7 +186,7 @@ final class ConnectionPage {
             explain(plain?"":routeNotice(state,hub.routesDisabled(),hub.preference(),hub.routesEnabled()));
             long expiry=r.optLong("route_expires");
             if(expiry>0&&("follow".equals(state)||"custom".equals(state)))description.append("\n线路凭据有效至 "+Main.stamp(expiry));
-            sync.setVisibility(plain||hub.publicOnly()||!hub.routesDisabled()&&("disabled".equals(state)||"unconfigured".equals(state))?View.GONE:View.VISIBLE);
+            sync.setVisibility(plain||hub.publicOnly()||hub.publicLogin()&&hub.preference()!=RoutePolicy.LAN||!hub.routesDisabled()&&("disabled".equals(state)||"unconfigured".equals(state))?View.GONE:View.VISIBLE);
             address.setText(r.getString("address"));
             device.setText("设备编号  "+r.getString("id"));
             usage.setText(describeQuota(r.optJSONObject("quota")));

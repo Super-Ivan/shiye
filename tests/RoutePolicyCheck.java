@@ -137,6 +137,30 @@ public final class RoutePolicyCheck {
         check(recent.first("next",10,200L)==0);
         recent.remember(2,"first",10,24000L);
         check(recent.first("first",10,25200L)==0);
+        // 公网登录后在新网络、记录失效或用户退出固定内网时都不能自动试 LAN。
+        check(RoutePolicy.automatic(1,recent.first("first",11,200L),2,false)==1);
+        check(RoutePolicy.automatic(2,recent.first("first",10,25200L),2,false)==2);
+        check(RoutePolicy.automatic(2,0,1,false)==1);
+        check(RoutePolicy.automatic(1,2,2,false)==2);
+        check(RoutePolicy.automatic(0,0,2,false)==0);
+        check(RoutePolicy.automatic(0,0,2,true)==1);
+        check(RoutePolicy.automatic(0,0,0,true)==0);
+        order.clear();
+        check(RoutePolicy.selected(2,2,true,a->{
+            order.add(a.route);
+            if(a.route==2)throw new ConnectException();
+            return a.route;
+        })==1&&order.equals(List.of(2,1)));
+        for(int mode=0;mode<3;mode++){
+            boolean manual=mode==0,sent=mode==1;
+            Exception failure=mode==2?new SSLHandshakeException("certificate"):new SocketTimeoutException();
+            try{
+                RoutePolicy.selected(2,2,!manual,a->{
+                    check(a.route==2);a.sent=sent;throw failure;
+                });
+                throw new AssertionError();
+            }catch(Exception e){check(e==failure);}
+        }
         System.out.println("RoutePolicyCheck OK");
     }
 }

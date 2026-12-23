@@ -236,11 +236,16 @@ final class Hub {
     }
 
     int preference(){return routesDisabled()?RoutePolicy.LAN:prefs.getInt("preferredRoute",AUTO);}
-    private int activeRoute(){
+    private int loginRoute(){return prefs.getInt("loginRoute",RoutePolicy.LAN);}
+    boolean publicLogin(){return publicOnly()||loginRoute()!=RoutePolicy.LAN;}
+    int activeRoute(){
         if(publicOnly())return RoutePolicy.DIRECT;
         if(!routesEnabled())return RoutePolicy.LAN;
         int chosen=preference();
-        return chosen==AUTO?recent.first(binding(),network(),android.os.SystemClock.elapsedRealtime()):chosen;
+        if(chosen!=AUTO)return chosen;
+        int cached=recent.first(binding(),network(),android.os.SystemClock.elapsedRealtime());
+        return RoutePolicy.automatic(loginRoute(),cached,prefs.getBoolean("routeBackup",false)?
+                RoutePolicy.BACKUP:RoutePolicy.DIRECT,!publicLogin()&&cached==RoutePolicy.LAN&&publicNetwork(server()));
     }
     boolean remoteActive(){return activeRoute()!=RoutePolicy.LAN;}
     String routeLabel(){
@@ -317,7 +322,7 @@ final class Hub {
             SharedPreferences.Editor update=prefs.edit();
             if(checked.backup.isEmpty()){
                 if(preference()==RoutePolicy.BACKUP)update.remove("preferredRoute");
-                if(prefs.getInt("loginRoute",RoutePolicy.LAN)==RoutePolicy.BACKUP)update.remove("loginRoute");
+                if(loginRoute()==RoutePolicy.BACKUP)update.putInt("loginRoute",RoutePolicy.DIRECT);
             }
             update.putString("routeIv",Base64.encodeToString(cipher.getIV(),Base64.NO_WRAP))
                 .putString("routeData",Base64.encodeToString(encrypted,Base64.NO_WRAP))
@@ -444,6 +449,7 @@ final class Hub {
         if(!previous.equals(generation()))throw new IOException();
         String target=origin(address);
         if(privateHttp(target)&&!imported.isEmpty())throw new Problem(0,"HTTP 不使用证书，请手动填写局域网地址");
+        long loginNetwork=network();
         JSONObject response=PublicLogin.exchange(ctx,target,imported,action,body);
         if(privateHttp(target)&&(response.has("lan")||response.has("routes")))throw new IOException();
         String user=response.optString("account","");
@@ -465,7 +471,7 @@ final class Hub {
         return stage(new JSONObject().put("origin",base).put("certificate",cert)
                 .put("lanSite",privateHttp(base)?response.getString("lan_site"):"")
                 .put("token",token).put("deviceId",deviceId(token)).put("account",user)
-                .put("routes",response.optJSONObject("routes")).put("loginRoute",line).put("verifiedRoute",line)
+                .put("routes",response.optJSONObject("routes")).put("loginRoute",line).put("verifiedRoute",line).put("verifiedNetwork",loginNetwork)
                 .put("lanOnly",privateHttp(target)||!response.has("lan")&&
                         base.equals(server())&&routesDisabled()),previous);
     }
@@ -486,6 +492,7 @@ final class Hub {
         if(!previous.equals(generation()))throw new IOException();
         JSONObject profile=saved.open(id);
         String target=profile.getString("origin"),imported=profile.getString("certificate");
+        long loginNetwork=network();
         Reply reply;
         try{
             reply=receive(target,imported,"session","GET",null,previous,null,profile);
@@ -502,7 +509,7 @@ final class Hub {
         if(known.isEmpty())known=deviceId(profile.getString("token"));
         verifyAccount(profile.getString("account"),known,info);
         return stage(profile.put("deviceId",info.getString("id")).put("account",info.getString("account"))
-                .put("verifiedRoute",reply.route),previous);
+                .put("verifiedRoute",reply.route).put("verifiedNetwork",loginNetwork),previous);
     }
 
     // 重新生成会话和线路 IV。切回同一设备后，之前窗口的请求及组件点击仍然失效。
@@ -531,7 +538,7 @@ final class Hub {
                 throw new IOException();
             pending.put("publicOnly",config.optBoolean("public_only"))
                     .put("loginRoute",profile.optInt("loginRoute",RoutePolicy.LAN))
-                    .put("verifiedRoute",profile.getInt("verifiedRoute"))
+                    .put("verifiedRoute",profile.getInt("verifiedRoute")).put("verifiedNetwork",profile.optLong("verifiedNetwork",-1))
                     .put("routeIv",Base64.encodeToString(rc.getIV(),Base64.NO_WRAP))
                     .put("routeData",Base64.encodeToString(rc.doFinal(config.toString()
                             .getBytes(StandardCharsets.UTF_8)),Base64.NO_WRAP))
@@ -562,8 +569,9 @@ final class Hub {
                     .putInt("routeCount",pending.getInt("routeCount")).putBoolean("followAll",pending.getBoolean("followAll"))
                     .putInt("preferredRoute",pending.getInt("preferredRoute"));
             saved.apply(editor,pending);
-            if(pending.has("verifiedRoute"))recent.remember(pending.getInt("verifiedRoute"),
-                    pending.getString("routeIv"),network(),android.os.SystemClock.elapsedRealtime());
+            long verified=pending.optLong("verifiedNetwork",-1);
+            if(verified>0&&verified==network())recent.remember(pending.getInt("verifiedRoute"),
+                    pending.getString("routeIv"),verified,android.os.SystemClock.elapsedRealtime());
             routeEpoch++;
             editor.apply();
         }
@@ -781,20 +789,23 @@ final class Hub {
         long handle=last==RoutePolicy.LAN?0:network();
         int first=last==RoutePolicy.LAN?RoutePolicy.LAN:recent.first(iv,handle,android.os.SystemClock.elapsedRealtime());
         boolean switching=last!=RoutePolicy.LAN;
+        int mode=checking?candidate.optInt("preferredRoute",AUTO):probe==null?preference():probe;
+        int login=checking?candidate.optInt("loginRoute",RoutePolicy.LAN):loginRoute();
         if(switching||probe!=null){
-            int mode=checking?candidate.optInt("preferredRoute",AUTO):probe==null?preference():probe;
             if(mode<AUTO||mode>last)throw new Problem(0,"请连接内网同步远程授权");
             if(mode!=AUTO)first=last=mode;
-            else if(probe!=null)first=RoutePolicy.LAN;
-            if(mode==AUTO&&first==RoutePolicy.LAN&&last>=RoutePolicy.DIRECT&&publicNetwork(target))
-                first=RoutePolicy.DIRECT;
+            else first=RoutePolicy.automatic(login,probe==null?first:RoutePolicy.LAN,last,
+                    last!=RoutePolicy.LAN&&login==RoutePolicy.LAN&&publicNetwork(target));
+        }else if(!iv.isEmpty()&&login!=RoutePolicy.LAN&&mode!=RoutePolicy.LAN){
+            // 仅限内网的接口不得隐式绕回未选中的家庭地址。
+            throw new Problem(403,"此操作需要手动切换到内网",true);
         }
         if(publicSite){
             if(last<RoutePolicy.DIRECT)throw new Problem(403,"此站点不提供该操作",true);
             first=last=RoutePolicy.DIRECT;
         }
         byte[] payload=data==null?null:data.toString().getBytes(StandardCharsets.UTF_8);
-        return RoutePolicy.run(first,last,attempt->{
+        return RoutePolicy.selected(first,last,mode==AUTO,attempt->{
             boolean remote=attempt.route!=RoutePolicy.LAN;
             HttpURLConnection conn=null;
             try{
