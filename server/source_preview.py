@@ -18,6 +18,8 @@ class Unavailable(Exception):
 def identifier(kind, raw):
     if kind not in feeds.CHANNELS:
         raise ValueError()
+    if kind in ('coolapk_user', 'coolapk_topic'):
+        return feeds.channel(feeds.subscription(kind, raw))[1]
     if raw.startswith('https://'):
         p = urlsplit(feeds.public_url(raw))
         path = p.path.removesuffix('/')
@@ -102,6 +104,10 @@ def _feed_name(kind, data):
     title = (title or '').strip()
     if kind == 'weibo':
         title = title.removesuffix('的微博')
+    elif kind == 'coolapk_user':
+        title = title.removeprefix('酷安个人动态-')
+    elif kind == 'coolapk_topic':
+        title = title.removeprefix('酷安话题-')
     elif kind == 'x':
         title = re.sub(r'^(?:Twitter|X)\s+@', '', title)
     elif kind == 'telegram':
@@ -147,17 +153,27 @@ def lookup(kind, value, reserve):
         except (OSError,http.client.HTTPException,ValueError,ElementTree.ParseError):
             title=''
         return dict(kind=kind,url=value,name=_name(title),supports_x_filters=True)
+    coolapk = kind in ('coolapk_user', 'coolapk_topic')
+    parsed = None
     def preview():
-        nonlocal title
+        nonlocal title, parsed
         data = feeds.download(url, redirects=0, timeout=6)
         title = _feed_name(kind, data)
         # 频道名可用不代表有文章。空源保留建议名，但不缓存为成功。
-        feeds.parse(data,url)
+        parsed = feeds.parse(data,url)
         return data, None, title
+    samples = []
     try:
-        data, _, name = fetch_control.coordinated(kind,url,preview,reserve,preview=True)
+        data, rows, name = fetch_control.coordinated(kind,url,preview,reserve,preview=True)
         title = name if name is not None else _feed_name(kind, data)
+        if coolapk:
+            # 复用预览缓存时按需解析，不在缓存里长期持有整份展开后的正文。
+            rows = parsed or rows or feeds.parse(data,url)
+            samples = [_name(row['title']) for row in rows[:3]]
     except (OSError, http.client.HTTPException, ValueError, ElementTree.ParseError):
         # 远端暂时不可用时保留已确认的公开标识。实际添加仍需独立抓取校验。
         pass
-    return dict(kind=kind, url=value, name=title)
+    result = dict(kind=kind, url=value, name=title)
+    if coolapk:
+        result['samples'] = samples
+    return result

@@ -30,6 +30,9 @@ public final class OriginalLinkCheck {
         }
     }
     public static void main(String[] args){
+        expect("https://coolapk.com/feed/123456/?from=share#reply","com.coolapk.market","https://www.coolapk.com/feed/123456");
+        for(String bad:List.of("https://coolapk.com/feed/0","https://coolapk.com/feed/1%2f2","https://coolapk.com.fake.org/feed/12"))
+            if(OriginalLink.parse(bad)!=null)throw new AssertionError(bad);
         checkOrder("https://www.weibo.com/123/Hd1N2qpta/?next=https://example.org#feed","4331051486294436","https://weibo.com/123/Hd1N2qpta");
         checkOrder("https://m.weibo.cn/status/z0JH2lOMb?from=feed","3501756485200075","https://m.weibo.cn/status/z0JH2lOMb");
         checkOrder("https://m.weibo.cn/detail/4331051486294436?from=feed","4331051486294436","https://m.weibo.cn/detail/4331051486294436");

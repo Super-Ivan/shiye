@@ -112,6 +112,7 @@ final class SourceForm {
         platform.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
             public void onNothingSelected(AdapterView<?> p){}
             public void onItemSelected(AdapterView<?> p,View v,int pos,long id){
+                if(pos>=0&&pos<platform.getCount()-1)SourceEditor.keyboard(url,pos==0?"":SourceEditor.KINDS[pos-1]);
                 if(position!=pos)preview(true);
             }
         });
@@ -200,8 +201,11 @@ final class SourceForm {
             return;
         }
         if(link==null){
+            if(position>0&&SourceEditor.KINDS[position-1].startsWith("coolapk_")){
+                help.setText("请输入"+SourceEditor.HINTS[position-1]+"，也可粘贴分享文案。");return;
+            }
             help.setText(position==1?"请使用公开 HTTPS 订阅地址，勿填入密钥。":position!=0?"请输入公开账号或对应主页链接。":
-                raw.isEmpty()?"支持微博、X、B 站、YouTube、Telegram 和 RSS。公开账号将查询显示名。":
+                raw.isEmpty()?"支持微博、X、B 站、酷安、YouTube、Telegram 和 RSS。公开账号将查询显示名。":
                 "未识别，请粘贴完整的 HTTPS 主页链接，或在上方选择平台。");
             return;
         }
@@ -278,8 +282,22 @@ final class SourceForm {
             String display=reply.optString("name").trim();
             if(display.isEmpty()||SourceInput.needsId(link)){unavailable(ticket);return;}
             suggest(link.displayName(display));
-            help.setText(target.suggestedName());
+            help.setText(previewText(target,reply.optJSONArray("samples")));
         },e->unavailable(ticket));
+    }
+
+    static String previewText(SourceLink target,JSONArray samples){
+        StringBuilder summary=new StringBuilder(target.suggestedName());
+        if(target.kind.startsWith("coolapk_")&&samples!=null){
+            for(int i=0;i<Math.min(3,samples.length());i++){
+                if(!(samples.opt(i) instanceof String title))continue;
+                title=title.replaceAll("\\s+"," ").trim();
+                if(title.isEmpty())continue;
+                if(title.codePointCount(0,title.length())>48)title=title.substring(0,title.offsetByCodePoints(0,48))+"…";
+                summary.append("\n· ").append(title);
+            }
+        }
+        return summary.toString();
     }
 
     void unavailable(int ticket){

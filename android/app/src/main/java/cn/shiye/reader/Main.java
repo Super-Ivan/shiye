@@ -219,7 +219,7 @@ public class Main extends ReaderActivity {
                 pair(state.getBoolean("registration",false)?LoginPage.Mode.REGISTER:
                         state.getBoolean("loginMode",true)?LoginPage.Mode.LOGIN:LoginPage.Mode.PAIR);
                 loginRemember.setChecked(state.getBoolean("remember",true));
-                if(state.containsKey("pairOrigin"))
+                if(state.containsKey("pairOrigin")&&!state.getBoolean("defaultAddress",false))
                     setProfile(state.getString("pairOrigin",""),state.getString("pairCertificate",""));
             }else if(state.getBoolean("connections"))connections();
             else if(state.getBoolean("checks"))checks();else if(!selected.isEmpty())detail(selected);else home();
@@ -243,6 +243,7 @@ public class Main extends ReaderActivity {
             s.putBoolean("remember",loginRemember.isChecked());
             String draft=LoginPage.draft(serverAddress.getText().toString());
             s.putString("pairOrigin",draft);
+            s.putBoolean("defaultAddress",loginPage.defaultAddress);
             if(!draft.isEmpty())s.putString("pairCertificate",importedCertificate);
         }
     }
@@ -574,6 +575,13 @@ public class Main extends ReaderActivity {
         if(seconds==0)return "日期不详";
         return dated(seconds,"MM/dd HH:mm");
     }
+    String validationHint(JSONObject status){
+        if(status.optBoolean("quota_blocked")||!status.optBoolean("automatic",true))
+            return "待验证 · "+retryTime(status);
+        long due=status.optLong("next_retry",status.optLong("due"));
+        if(due>0&&!status.optBoolean("verification_due",true))return "待验证 · "+stamp(due)+" 后再试";
+        return "等待首次验证";
+    }
     String retryTime(JSONObject status){
         long due=status.optLong("next_retry",status.optLong("due"));
         if(status.optBoolean("quota_blocked"))return due>0?"配额已满，最早 "+stamp(due)+" 可重试":"请检查账号配额";
@@ -591,7 +599,7 @@ public class Main extends ReaderActivity {
     }
     void pageHint(){
         if(sourceStatus!=null&&"pending".equals(sourceStatus.optString("status"))){
-            hint("待验证 · "+retryTime(sourceStatus),null);
+            hint(validationHint(sourceStatus),null);
         }else if(sourceStatus!=null && sourceStatus.optInt("failures")>0){
             long last=sourceStatus.optLong("last_success");
             String url=sourceStatus.optString("platform_url");
@@ -1171,7 +1179,8 @@ public class Main extends ReaderActivity {
             OriginalLink target=OriginalLink.parse(url);
             String title=video?"观看原视频 ↗":telegram!=null?"在 Telegram 打开":target!=null&&target.app.equals("com.sina.weibo")?
                     "打开微博 ↗":target!=null&&target.app.equals("com.twitter.android")?
-                    "在 X 打开 ↗":"打开原文 ↗";
+                    "在 X 打开 ↗":target!=null&&target.app.equals("com.coolapk.market")?
+                    "打开酷安 ↗":"打开原文 ↗";
             TextView open=primary(title,()->openOriginal(x));
             if(video||telegram!=null){
                 fitOriginalAction(readButton);
@@ -1188,7 +1197,7 @@ public class Main extends ReaderActivity {
         OriginalLink target=OriginalLink.parse(url);
         JSONObject layout=x.optJSONObject("layout");
         if(target==null||!target.open(this::openApp))
-            Original.open(this,url,layout==null?"":layout.optString("http_original"));
+            Original.open(this,target!=null&&target.app.equals("com.coolapk.market")?target.url:url,layout==null?"":layout.optString("http_original"));
     }
 
     void report(String key){
@@ -1254,7 +1263,16 @@ public class Main extends ReaderActivity {
             }).setNegativeButton("取消",null));
     }
     void sources(){sources(0);}
-    void sources(int scrollTop){
+    void afterShareImport(JSONObject result){
+        int count=result.optInt("added");
+        String note=!result.optBoolean("automatic",true)?"，请在 Hub 手动刷新":
+                result.optBoolean("queued")?"，已安排验证":"，等待后台验证";
+        toast("已导入 "+count+" 个订阅"+note);
+        sourceFilter="";groupView=false;sourceRemoved();
+        sources(0,result.optJSONArray("added_ids"));
+    }
+    void sources(int scrollTop){sources(scrollTop,null);}
+    private void sources(int scrollTop,JSONArray imported){
         begin("sources");
         LinearLayout bar=header("订阅源",false);
         ((TextView)bar.getChildAt(1)).setAutoSizeTextTypeUniformWithConfiguration(
@@ -1294,14 +1312,14 @@ public class Main extends ReaderActivity {
                 return;
             }
             supportsXFilters=Boolean.TRUE.equals(obj.opt("supports_x_filters"));
-            SourceGroups groups=new SourceGroups(this,obj);
+            SourceValidation catalog=new SourceValidation(this,obj,imported,scroll,content,msg,search);
             more.setOnClickListener(v->sourceMore(true));
             tools.setVisibility(View.VISIBLE);
             if(!Hub.remoteResult(obj))Shelf.syncVisible(hub,true);
             find.setEnabled(true);
             Runnable close=()->{
                 hideKeys(field);search.setVisibility(View.GONE);tools.setVisibility(View.VISIBLE);
-                groups.render(content);scroll.scrollTo(0,0);
+                catalog.groups.render(content);scroll.scrollTo(0,0);
             };
             search.addView(action("取消",close));
             find.setOnClickListener(v->{
@@ -1314,11 +1332,12 @@ public class Main extends ReaderActivity {
                 public void beforeTextChanged(CharSequence s,int a,int b,int c){}
                 public void onTextChanged(CharSequence s,int a,int b,int c){}
                 public void afterTextChanged(Editable s){
-                    if(search.getVisibility()==View.VISIBLE)groups.find(s.toString());
+                    if(search.getVisibility()==View.VISIBLE)catalog.groups.find(s.toString());
                 }
             });
             body.removeView(msg);
-            groups.render(content);
+            body.addView(msg,body.indexOfChild(content));
+            catalog.show();
             if(scrollTop>0)scroll.post(()->scroll.scrollTo(0,scrollTop));
         },e->{msg.setText(getString(R.string.retry,Hub.message(e)));msg.setOnClickListener(v->sources());});
     }
@@ -1341,7 +1360,8 @@ public class Main extends ReaderActivity {
         }
         long last=x.optLong("last_success");
         boolean failed=SourceStatus.failed(x);
-        if(SourceStatus.waiting(x))desc.addView(text("待验证 · "+retryTime(x),13,GREEN,true));
+        if(SourceStatus.waiting(x))desc.addView(text(validationHint(x),13,GREEN,true));
+        else if(SourceStatus.awaitingContent(x))desc.addView(text("暂时没有新内容 · "+retryTime(x),13,MUTED,false));
         else desc.addView(text(x.optInt("count")+" 篇  ·  "+(last>0?
                 (failed?"上次成功 "+stamp(last):when(last)+"更新"):"尚未更新"),12,MUTED,false));
         if(failed)desc.addView(text(sourceProblem(x)+" · "+retryTime(x),12,RED,false));

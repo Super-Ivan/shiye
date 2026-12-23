@@ -73,6 +73,10 @@ final class OriginalLink {
                 uri.getRawUserInfo()!=null||(uri.getPort()!=-1&&uri.getPort()!=443))return null;
         String path=uri.getRawPath().replaceFirst("/$","");
         switch(uri.getHost().toLowerCase(Locale.ROOT)){
+            case "coolapk.com":case "www.coolapk.com":
+                if(path.matches("/feed/[1-9][0-9]{0,19}"))
+                    return new OriginalLink("com.coolapk.market","https://www.coolapk.com"+path);
+                break;
             case "weibo.com":case "www.weibo.com":
                 if(path.matches("/[1-9][0-9]{0,19}/[a-zA-Z0-9]{1,20}"))
                     return new OriginalLink(WEIBO,"https://weibo.com"+path);

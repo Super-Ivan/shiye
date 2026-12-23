@@ -91,7 +91,7 @@ class Health(unittest.TestCase):
                 f.write_text(json.dumps(dict(at=12344,used=128*1048576,limit=768*1048576)))
                 result=self.request('/admin/source-health',self.owner)
                 self.assertEqual(result['rsshub'],dict(healthy=True,memory_mb=128,limit_mb=768))
-                self.assertEqual(len(result['platforms']),7)
+                self.assertEqual(len(result['platforms']),10)
                 for row in result['platforms']:
                     self.assertNotIn('url',row)
                     self.assertNotIn('account',row)

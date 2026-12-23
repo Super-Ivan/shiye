@@ -9,10 +9,12 @@ BOARDS = {
     'bilibili': ('B 站综合热门', 'route:bilibili/popular/all/noembed'),
     '36kr': ('36氪热榜', 'route:36kr/hot-list'),
     'ithome': ('IT 之家 24 小时榜', 'route:ithome/ranking/24h'),
+    'coolapk': ('酷安热榜', 'route:coolapk/hot'),
 }
 HOSTS = {
     'weibo': 'm.weibo.cn', 'zhihu': 'www.zhihu.com', 'baidu': 'www.baidu.com',
     'bilibili': 'www.bilibili.com', '36kr': 'www.36kr.com', 'ithome': 'www.ithome.com',
+    'coolapk': 'www.coolapk.com',
 }
 ROUTES = {route: key for key, (_, route) in BOARDS.items()}
 DEFAULT_SOURCES = tuple((*BOARDS[key], 'hot') for key in ('weibo', 'zhihu', 'baidu', 'bilibili'))

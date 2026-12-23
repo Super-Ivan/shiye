@@ -1088,7 +1088,7 @@ function renderSources(rows){
 }
 function sourceKind(){
   const kind=$("#kind").value,address=$("#sourceAddress");
-  const hint={rss:"公开订阅地址",youtube:"频道 ID（UC 开头）",bili_video:"用户 UID",weibo:"用户 UID",telegram:"公开频道用户名",x:"公开用户名"};
+  const hint={rss:"公开订阅地址",youtube:"频道 ID（UC 开头）",bili_video:"用户 UID",weibo:"用户 UID",coolapk_user:"用户 UID 或用户主页链接",coolapk_topic:"话题名称或话题链接",telegram:"公开频道用户名",x:"公开用户名"};
   $("#newXFilters").hidden=!supportsXFilters||kind!=="x";
   $("#addressLabel").textContent=hint[kind];
   address.type=kind==="rss"?"url":"text";address.value="";

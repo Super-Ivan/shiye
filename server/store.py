@@ -321,7 +321,10 @@ def query(c, args, *, allowed=None):
     if args.get('q'):
         sql += " AND (instr(lower(i.title),lower(?)) OR instr(lower(coalesce(i.body,public_text(i.id,0))),lower(?)))"
         params.extend([args['q'][:100]]*2)
-    limit = min(60,max(1,int(args.get('limit',30))))
+    # 总览每榜展示五条，单榜与显式分页大小不变。
+    overview = mode == 'hot' and not args.get('source')
+    default_limit = max(30, len(hot_boards.BOARDS)*5) if overview else 30
+    limit = min(60,max(1,int(args.get('limit',default_limit))))
     if args.get('cursor'):
         cap,ts,seq = map(int,args['cursor'].split('.'))
         sql += f' AND ({order},i.seq)<(?,?)'

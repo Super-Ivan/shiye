@@ -14,6 +14,9 @@ PLATFORMS = {
     'bili_video': ('B 站视频', '公开投稿'),
     'youtube': ('YouTube', '官方订阅源，暂时故障时尝试公开视频页'),
     'weibo': ('微博', '公开主页'),
+    'coolapk_user': ('酷安用户', '公开动态'),
+    'coolapk_topic': ('酷安话题', '公开话题'),
+    'coolapk_hot': ('酷安热榜', '公开榜单'),
     'telegram': ('Telegram', '公开频道'),
     'rss': ('RSS / Atom', '直接读取订阅地址'),
 }

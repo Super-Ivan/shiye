@@ -20,8 +20,12 @@ final class SourceStatus {
     static boolean waiting(JSONObject source){
         return source.optBoolean("enabled")&&"pending".equals(source.optString("status"));
     }
+    static boolean awaitingContent(JSONObject source){
+        return source.optBoolean("enabled")&&"empty_feed".equals(source.optString("status"))&&
+                source.optInt("failures",-1)==0&&source.optLong("last_success")==0;
+    }
     static boolean failed(JSONObject source){
-        if(!source.optBoolean("enabled")||waiting(source))return false;
+        if(!source.optBoolean("enabled")||waiting(source)||awaitingContent(source))return false;
         return switch(source.optString("status")){
             case "ok","paused" -> false;
             case "timeout","rate_limited","auth_required","unavailable","invalid_feed",
@@ -35,6 +39,8 @@ final class SourceStatus {
         if(!p.reason.isEmpty()&&!"unavailable".equals(p.reason)&&!"empty_feed".equals(p.reason))
             return explain(p.reason);
         return switch(kind){
+            case "coolapk_user" -> "暂未取得酷安公开动态，请确认用户 UID 或稍后重试。";
+            case "coolapk_topic" -> "暂未取得酷安公开讨论，请确认话题名或稍后重试。";
             case "x" -> "已识别 X 账号，暂未读到公开帖子。请确认账号公开，或稍后重试。";
             case "youtube" -> "已识别频道，暂未读到公开视频。请确认频道有公开投稿。";
             case "bili_dynamic" -> "暂未取得该旧订阅的公开动态，请稍后重试。";

@@ -15,6 +15,7 @@ _total = BoundedSemaphore(3)
 _lanes = {key: BoundedSemaphore(1) for key in ('x','weibo','bili_video','telegram','youtube')}
 # 高开销路由共用一个槽，避免在小内存 NAS 同时解析大型平台页面。
 _lanes['bili_dynamic'] = _lanes['bili_video'] = _lanes['x']
+_lanes['coolapk_user'] = _lanes['coolapk_topic'] = _lanes['coolapk_hot'] = BoundedSemaphore(1)
 _lanes['rss'] = BoundedSemaphore(2)
 _stats = {key: dict(running=0, queued=0, success=0, failed=0, reused=0, last_success=0,
                     last_failure=0, last_error='', failures=0, avg_ms=0, next_retry=0)
@@ -24,6 +25,8 @@ _active = {}
 
 
 def platform(url):
+    if url == 'route:coolapk/hot':
+        return 'coolapk_hot'
     for key, (prefix, _) in feeds.CHANNELS.items():
         if url.startswith(prefix):
             return key
@@ -191,7 +194,11 @@ def rows(url, reserve, *, background=False, flags=x_sources.DEFAULT):
         return feeds.parse(feeds.download(url),url)
     def load():
         data = feeds.download(url)
-        parsed=feeds.parse(data,url)
+        # 空 RSS/Atom 是有效快照。有条目但全部无法解析时仍须报告格式错误。
+        ordinary = background and url.startswith('https://') and platform(url)=='rss'
+        parsed=feeds.parse(data,url,allow_empty_page=True) if ordinary else feeds.parse(data,url)
+        if ordinary and not parsed:
+            raise fxembed.NoUpdates()
         if background and parsed:
             import source_preview
             try:

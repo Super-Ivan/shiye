@@ -1,6 +1,7 @@
 package cn.shiye.reader;
 
 import java.net.URI;
+import java.text.Normalizer;
 import java.util.Locale;
 
 /** 本地解析公开主页。账号订阅只提交标识符，不转发分享参数。 */
@@ -10,6 +11,15 @@ final class SourceLink {
         this.kind=kind;this.value=value;this.label=label;
     }
     boolean bili(){return kind.startsWith("bili_");}
+
+    static SourceLink coolTopic(String value){
+        if(value.length()>=2&&value.startsWith("#")&&value.endsWith("#"))
+            value=value.substring(1,value.length()-1);
+        String topic=Normalizer.normalize(value,Normalizer.Form.NFC).replaceAll(" +"," ").replaceAll("^ | $","");
+        if(topic.codePointCount(0,topic.length())>60||!topic.matches("[\\p{L}\\p{N}_.+ -]+")||
+                !topic.matches(".*[\\p{L}\\p{N}].*"))return null;
+        return new SourceLink("coolapk_topic",topic,"酷安");
+    }
 
     static SourceLink parse(String input){
         String raw=input.trim();
@@ -22,6 +32,14 @@ final class SourceLink {
         String path=uri.getRawPath().replaceFirst("/$","");
         String uid="[1-9][0-9]{0,19}";
         switch(host){
+            case "coolapk.com":case "www.coolapk.com":
+                if(path.matches("/u/"+uid))return new SourceLink("coolapk_user",path.substring(3),"酷安");
+                if(path.matches("/(t|huati)/[^/]+")){
+                    String decoded=uri.getPath();
+                    if(uri.getRawPath().endsWith("/"))decoded=decoded.substring(0,decoded.length()-1);
+                    return coolTopic(decoded.substring(path.indexOf('/',1)+1));
+                }
+                break;
             case "space.bilibili.com":
             case "m.bilibili.com":
                 if(host.startsWith("m.")){
@@ -80,6 +98,7 @@ final class SourceLink {
         return result.codePointCount(0,result.length())>60?result.substring(0,result.offsetByCodePoints(0,60)):result;
     }
     String suggestedName(){
+        if(kind.startsWith("coolapk_"))return displayName(value);
         return kind.equals("rss")?label:label+" · "+value;
     }
     String[] kinds(int choice){

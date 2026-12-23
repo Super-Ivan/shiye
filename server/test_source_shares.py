@@ -1,5 +1,6 @@
 """临时家庭库和账号库。禁止任何实际下载。"""
 import unittest
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
@@ -38,12 +39,65 @@ class Shares(unittest.TestCase):
     def share(self, auth, action, status=200, **args):
         return self.request(PATH, auth, dict(action=action, **args), status=status)
 
-    def code(self):
+    def code(self, short=True, status=200):
         labels = ['私人组', '另一组']
         result = self.share(self.headers, 'inspect', labels=labels)
         self.assertEqual(result['links'], ['https://example.org/feed', 'https://x.com/alice'])
         self.assertEqual(result['skipped'], 4)
-        return self.share(self.headers, 'create', labels=labels, revision=result['revision'])['code']
+        options = {'short_code': True} if short else {}
+        response = self.share(self.headers, 'create', status, labels=labels, revision=result['revision'], **options)
+        if status == 200:
+            return response['code']
+
+    def test_coolapk_share_round_trip(self):
+        values = [('coolapk_topic','Android 玩机'),('coolapk_user','123456')]
+        with store.db(True) as c:
+            for kind,value in values:
+                url=hub.feeds.subscription(kind,value)
+                sid=c.execute("INSERT INTO sources(name,url,category) VALUES('secret',?,'subscription')",(url,)).lastrowid
+                c.execute("INSERT INTO source_options(id,label) VALUES(?,'酷安')",(sid,))
+        data = self.share(self.headers,'inspect',labels=['酷安'])
+        self.assertEqual(data['links'],['https://www.coolapk.com/t/Android%20%E7%8E%A9%E6%9C%BA','https://www.coolapk.com/u/123456'])
+        code = self.share(self.headers,'create',labels=['酷安'],short_code=True,revision=data['revision'])['code']
+        result = self.share(self.alice,'preview',code=code)
+        self.share(self.alice,'import',code=code,revision=result['revision'])
+        sources = self.request('/api/v1/sources',self.alice)['sources']
+        self.assertCountEqual([(row['kind'],row['value']) for row in sources],values)
+        self.assertCountEqual([row['name'] for row in sources],['酷安 · '+value for _,value in values])
+
+    def test_short_and_legacy_codes(self):
+        code = self.code()
+        self.assertRegex(code, '^[ABCDEFGHJKMNPQRSTUVWXYZ2-9]{8}$')
+        self.assertFalse(code.isdigit() or code.isalpha())
+        typed = ' ' + code[:4].lower() + '－ ' + code[4:].lower() + '\u3000'
+        result = self.share(self.alice, 'preview', code=typed)
+        self.assertEqual(self.request('/api/v1/sources', self.alice)['sources'], [])
+        for bad in [None, [], code[:-1], code + 'X', '分享码' + code]:
+            self.share(self.alice, 'preview', 410, code=bad)
+        imported = self.share(self.alice, 'import', code=typed, revision=result['revision'])
+        with store.use('alice'), store.db() as c:
+            self.assertEqual(imported['added_ids'], [r[0] for r in c.execute('SELECT id FROM sources ORDER BY id')])
+        with patch.object(source_shares, '_new_code', return_value='aB_-' * 8) as generate:
+            legacy = self.code(short=False)
+            generate.assert_called_once_with(False)
+        self.share(self.alice, 'preview', 410, code=legacy.lower())
+        self.share(self.alice, 'preview', code=legacy)
+        self.assertEqual(len(self.code(short=False)), 32)
+
+    def test_collision_never_overwrites(self):
+        with patch.object(source_shares, '_new_code', side_effect=['ABCD2345', 'ABCD2345', 'EFGH6789']):
+            self.assertEqual(self.code(), 'ABCD2345')
+            self.assertEqual(self.code(), 'EFGH6789')
+        with patch.object(source_shares, '_new_code', return_value='EFGH6789'):
+            self.code(status=503)
+        self.share(self.alice, 'preview', code='efgh-6789')
+        self.share(self.alice, 'preview', 410, code='abcd-2345')
+
+    def test_busy_sender_fails_closed_without_revocation(self):
+        code = self.code()
+        with patch.object(source_shares, '_catalog', side_effect=sqlite3.OperationalError('busy')):
+            self.share(self.alice, 'preview', 503, code=code)
+        self.assertEqual(len(self.share(self.alice, 'preview', code=code)['links']), 2)
 
     def test_import(self):
         self.share(None, 'inspect', 401)

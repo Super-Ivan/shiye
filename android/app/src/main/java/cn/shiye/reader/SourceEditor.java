@@ -9,9 +9,13 @@ import java.util.*;
 
 final class SourceEditor {
     // 已有动态保留编辑入口；其他订阅不提供新建或转入动态选项。
-    static final String[] KINDS={"rss","youtube","bili_video","weibo","telegram","x","bili_dynamic"};
-    static final String[] TYPES={"RSS / Atom","YouTube 频道","B 站视频","微博博主","Telegram 公开频道","X 公开账号","B 站动态"};
-    static final String[] HINTS={"HTTPS 订阅地址","频道 ID（UC 开头）","UP 主 UID","博主 UID","公开频道名","账号名","UP 主 UID"};
+    static final String[] KINDS={"rss","youtube","bili_video","weibo","telegram","x","coolapk_user","coolapk_topic","bili_dynamic"};
+    static final String[] TYPES={"RSS / Atom","YouTube 频道","B 站视频","微博博主","Telegram 公开频道","X 公开账号","酷安用户","酷安话题","B 站动态"};
+    static final String[] HINTS={"HTTPS 订阅地址","频道 ID（UC 开头）","UP 主 UID","博主 UID","公开频道名","账号名","酷安 UID 或主页链接","话题名或话题链接","UP 主 UID"};
+    static void keyboard(EditText field,String kind){
+        int input=InputType.TYPE_CLASS_TEXT|("coolapk_topic".equals(kind)?0:InputType.TYPE_TEXT_VARIATION_URI);
+        if(field.getInputType()!=input)field.setInputType(input);
+    }
     static String[] availableTypes(boolean legacy){
         return legacy?TYPES:Arrays.copyOf(TYPES,TYPES.length-1);
     }
@@ -121,6 +125,7 @@ final class SourceEditor {
                 public void onNothingSelected(AdapterView<?> p){}
                 public void onItemSelected(AdapterView<?> p,View v,int i,long id){
                     field.setText(HINTS[i]);address.setHint(HINTS[i]);
+                    keyboard(address,KINDS[i]);
                     filters.showFor(KINDS[i]);
                 }
             });
@@ -139,6 +144,12 @@ final class SourceEditor {
             String value=address.getText().toString().trim();
             if(original>=0&&value.isEmpty()){address.setError("请输入地址或账号");return;}
             SourceLink link=SourceLink.parse(value);
+            if(original>=0&&pos>=0&&KINDS[pos].startsWith("coolapk_")){
+                List<String> urls=SourceInput.links(value);
+                link=urls.isEmpty()?SourceInput.manual(KINDS[pos],value,TYPES[pos]):
+                    urls.size()==1?SourceLink.parse(urls.get(0)):null;
+                if(link==null||!KINDS[pos].equals(link.kind)){address.setError("请输入"+HINTS[pos]);return;}
+            }
             String endpoint=original>=0&&pos>0&&link!=null&&(link.kind.equals(KINDS[pos])||
                 link.bili()&&KINDS[pos].startsWith("bili_"))?link.value:value;
             boolean changed=original>=0&&(pos!=original||!endpoint.equals(x.optString("value")));

@@ -12,6 +12,23 @@ public final class SourceInputCheck {
         check(link!=null&&kind.equals(link.kind)&&value.equals(link.value));
     }
     public static void main(String[] args){
+        profile("酷安分享 https://www.coolapk.com/u/123456/?from=share。","coolapk_user","123456");
+        profile("来自酷安 https://coolapk.com/t/Android%20%E7%8E%A9%E6%9C%BA#list","coolapk_topic","Android 玩机");
+        profile("https://www.coolapk.com/t/中文C++","coolapk_topic","中文C++");
+        profile("https://www.coolapk.com/huati/中文C++/","coolapk_topic","中文C++");
+        SourceLink user=SourceInput.manual("coolapk_user","123456","酷安用户");
+        check(user.suggestedName().equals("酷安 · 123456")&&user.displayName("酷安 · 示例").equals("酷安 · 示例"));
+        SourceLink topic=SourceInput.manual("coolapk_topic","#Android  玩机#","酷安话题");
+        check(topic.value.equals("Android 玩机")&&topic.suggestedName().equals("酷安 · Android 玩机"));
+        check(SourceInput.manual("coolapk_topic","Cafe\u0301","酷安话题").value.equals("Café"));
+        check(SourceInput.manual("coolapk_topic","酷".repeat(60),"酷安话题").suggestedName().length()==60);
+        for(String bad:List.of("0","-1","001","1.1","用户"))check(SourceInput.manual("coolapk_user",bad,"酷安用户")==null);
+        for(String bad:List.of("..","+++","a/b","Android#","a?b","酷".repeat(61),"a\nb"))
+            check(SourceInput.manual("coolapk_topic",bad,"酷安话题")==null);
+        for(String bad:List.of("https://www.coolapk.com/t/%2Fbad","https://coolapk.com/t/%252Fbad",
+                "https://coolapk.com/t/../a","https://coolapk.com/t/a%0A","https://coolapk.com/u/001","https://coolapk.com/t/a%2f",
+                "https://evil.coolapk.com/u/123","https://coolapk.com/feed/123","https://coolapk.com:444/u/123"))
+            check(SourceInput.parse(bad)==null);
         profile("公开频道：https\\://t.me/weekly_sample","telegram","weekly_sample");
         profile("微博主页 https\\://weibo.com/u/1234567890\\","weibo","1234567890");
         profile("来自 X：https\\://x.com/sample_ai?s=sample。","x","sample_ai");

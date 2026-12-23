@@ -91,7 +91,11 @@ final class SourceFormCheck {
             capture(runner,"boards");
             runner.runOnMainSync(()->{
                 android.app.AlertDialog d=(android.app.AlertDialog)m.sessionDialog;
-                if(d.getListView().getCount()!=6||d.getListView().getCheckedItemCount()!=4)throw new AssertionError("board count");
+                ListView boards=d.getListView();
+                if(boards.getCount()!=7||boards.getCheckedItemCount()!=4)throw new AssertionError("board count");
+                int cool=-1;
+                for(int i=0;i<boards.getCount();i++)if("酷安热榜".equals(boards.getItemAtPosition(i)))cool=i;
+                if(cool<0||boards.isItemChecked(cool))throw new AssertionError("Coolapk board default");
                 d.getButton(-1).performClick();
             });
             settle(runner);settle(runner);
@@ -188,7 +192,9 @@ final class SourceFormCheck {
             if(pending)return verifyPending(runner,m,h);
             String[][] links={{"https://weibo.com/u/123456","微博 · 读书笔记"},{"https://x.com/example","X · 林间来信"},
                 {"https://space.bilibili.com/2345/dynamic","B站 · 光影手记"},{"https://youtube.com/@sample?si=fixture","YouTube · 旅行日记"},
-                {"https://t.me/books_sample","Telegram · 周末书单"}};
+                {"https://t.me/books_sample","Telegram · 周末书单"},
+                {"来自酷安 https://www.coolapk.com/u/123456?from=share","酷安 · 示例用户"},
+                {"https://www.coolapk.com/t/Android%20玩机","酷安 · Android 玩机"}};
             for(String[] row:links){
                 runner.runOnMainSync(()->find(m.screen,"＋ 添加订阅").performClick());
                 runner.waitForIdleSync();
@@ -208,6 +214,7 @@ final class SourceFormCheck {
                 }
                 runner.runOnMainSync(name::requestFocus);
                 if(!row[1].contentEquals(name.getText()))throw new AssertionError("preview");
+                if(row==links[6])capture(runner,"coolapk-topic");
                 if(row==links[0]){
                     capture(runner,"link");
                     runner.runOnMainSync(()->find(root,"Agent 投递").performClick());
@@ -272,6 +279,16 @@ final class SourceFormCheck {
         throw new AssertionError("missing fixture");
     }
     private static void verifySaved(android.app.Instrumentation runner,Main m,Hub h) throws Exception {
+        JSONObject user=byName(h,"酷安 · 示例用户"),topic=byName(h,"酷安 · Android 玩机");
+        if(!"酷安用户".equals(SourceGroups.type(user))||!"123456".equals(user.getString("value"))||
+                !"酷安话题".equals(SourceGroups.type(topic))||!"Android 玩机".equals(topic.getString("value")))
+            throw new AssertionError("Coolapk source identity");
+        runner.runOnMainSync(()->{
+            android.app.AlertDialog edit=SourceEditor.edit(m,topic);
+            View root=edit.getWindow().getDecorView();
+            if(find(root,"Android 玩机")==null)throw new AssertionError("Coolapk topic editor");
+            edit.dismiss();
+        });
         if(!"bili_video".equals(byName(h,"B站 · 光影手记").getString("kind")))throw new AssertionError("Bili conversion");
         JSONObject row=byName(h,"林间来信（自定义）");
         if(!row.getBoolean("include_replies")||row.getBoolean("include_reposts"))throw new AssertionError("X add");
@@ -408,13 +425,17 @@ final class SourceFormCheck {
                 !SourceGroups.failed(row))throw new AssertionError("X failure hidden");
         body.removeAllViews();
         page.sourceRow(body,row.put("status","pending").put("include_replies",false).put("include_reposts",true));
-        if(find(body,"本次可能缺少转发")==null||find(body,"待验证 · "+page.retryTime(row))==null)
+        if(find(body,"本次可能缺少转发")==null||find(body,page.validationHint(row))==null)
             throw new AssertionError("X pending hidden");
         body.removeAllViews();
         page.sourceRow(body,row.put("kind","weibo"));
         if(find(body,"本次可能缺少转发")!=null)throw new AssertionError("non X status");
     }
     static void verify(Main page){
+        SourceLink topic=SourceInput.parse("https://coolapk.com/t/玩机");
+        JSONArray samples=new JSONArray().put("一\n二").put("三").put("四").put("五");
+        if(!"酷安 · 玩机\n· 一 二\n· 三\n· 四".equals(SourceForm.previewText(topic,samples)))
+            throw new AssertionError("Coolapk samples");
         if(java.util.Arrays.asList(SourceEditor.availableTypes(false)).contains("B 站动态")||
             !java.util.Arrays.asList(SourceEditor.availableTypes(true)).contains("B 站动态"))
             throw new AssertionError("legacy Bili entry");

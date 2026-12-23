@@ -172,12 +172,12 @@ def refresh(source):
                 source_shares.complete_name(c,source["id"],source["url"],rows)
                 quota.check(c)
     except fxembed.NoUpdates:
-        # 204 表示相应时间范围内没有更新，不删除旧内容，也不将空来源标成首次成功。
+        # 空订阅快照或 204 表示相应时间范围内没有更新，不删除旧内容，也不将空来源标成首次成功。
         with db(True) as c:
             if unchanged(c):
                 c.execute("""UPDATE sources SET due=?, failures=0,
                     last_success=CASE WHEN last_success>0 THEN ? ELSE 0 END,
-                    error=CASE WHEN last_success>0 THEN '' ELSE 'pending' END
+                    error=CASE WHEN last_success>0 THEN '' ELSE 'empty_feed' END
                     WHERE id=? AND url=? AND enabled""",(now()+1800,now(),source['id'],source['url']))
     except quota.Exceeded as exc:
         # 事务回滚也会还原 due，单独推迟重试以免每分钟重复下载同一批。
@@ -218,46 +218,84 @@ def _fetch(task):
     name,row=task
     with store.use(name):
         try:
+            if row.get('_verify'):
+                # 在共享线程池等待期间用户可能已暂停、删除或编辑此来源。
+                with db() as c:
+                    if not c.execute("""SELECT 1 FROM sources WHERE id=? AND url=? AND enabled
+                            AND error='pending' AND failures=0 AND due<=?""",
+                            (row['id'],row['url'],now())).fetchone():
+                        return
             refresh(row)
         except PermissionError:
             pass  # 排队期间停用的账号不再落库。
+        except Exception as exc:
+            # 单源复检或写回失败不能提前释放整批的 running 标记。仍待验证的源留给定时扫描。
+            logging.error('source refresh failed: %s',type(exc).__name__)
 
 
-def run(force,sid=None):
-    try:
-        with db() as c:
-            if not store.original_space() and quota.info(c)['blocked']:
-                return
-            sources = c.execute("""SELECT * FROM sources WHERE enabled AND category NOT IN ('agent','knowledge') AND url NOT LIKE ? AND (? IS NULL OR id=?)
-                AND (due<=? OR (? AND failures=0))""",(notes.PREFIX+'%',sid,sid,now(),force)).fetchall()
-            prefs=x_sources.preferences(c)
-            sources=[dict(s,_x_flags=prefs.get(s['id'],x_sources.DEFAULT)) for s in sources]
-        if sources:
-            list(fetch_pool.map(_fetch,[(store.space.get(),s) for s in sources]))
-    finally:
-        with lock:
-            job_state().update(running=False,finished=now())
+def automatic_fetch():
+    return os.getenv('HUB_SCHEDULE')=='1' and __name__!='__main__'
 
 
-def run_for(name,force,sid):
-    with store.use(name):
+def _run_batch(force,sid,verify):
+    if verify and not automatic_fetch():
+        return
+    with db() as c:
+        if not store.original_space() and quota.info(c)['blocked']:
+            return
+        sources = c.execute("""SELECT * FROM sources WHERE enabled AND category NOT IN ('agent','knowledge') AND url NOT LIKE ? AND (? IS NULL OR id=?)
+            AND (due<=? OR (? AND failures=0))""",(notes.PREFIX+'%',sid,sid,now(),force)).fetchall()
+        if verify:
+            # 导入提交与定时扫描可能重叠，只补抓还没验证过的新增来源。
+            sources=[s for s in sources if s['id'] in verify and s['error']=='pending' and not s['failures']]
+        prefs=x_sources.preferences(c)
+        sources=[dict(s,_x_flags=prefs.get(s['id'],x_sources.DEFAULT),_verify=bool(verify)) for s in sources]
+    if sources:
+        list(fetch_pool.map(_fetch,[(store.space.get(),s) for s in sources]))
+
+
+def run(force,sid=None,verify=None):
+    while True:
         try:
-            run(force,sid)
+            _run_batch(force,sid,verify)
         except Exception as exc:
             logging.error('refresh failed: %s',type(exc).__name__)
+        # 取走新请求和释放运行标记共用同一把锁，避免任务收尾时漏掉导入。
+        with lock:
+            job=job_state()
+            verify=job.pop('verify',None)
+            if not verify:
+                job.update(running=False,finished=now())
+                return
+            force,sid=False,None
 
 
-def start(force=False,sid=None):
+def run_for(name,force,sid,verify=None):
+    with store.use(name):
+        run(force,sid,verify)
+
+
+def start(force=False,sid=None,*,verify=None):
     with lock:
         job=job_state()
         if job['running']:
+            if verify:
+                job.setdefault('verify',set()).update(verify)
+                return True
             return False
         if force and not manual_ready():
             return False
         if force:
             mark_manual()
         job['running']=True
-        threading.Thread(target=run_for,args=(store.space.get(),force,sid),daemon=True).start()
+        try:
+            threading.Thread(target=run_for,args=(store.space.get(),force,sid,verify),daemon=True).start()
+        except RuntimeError:
+            job['running']=False
+            if not verify:
+                raise
+            logging.warning('share verification deferred to scheduler')
+            return False
         return True
 
 
@@ -1389,11 +1427,14 @@ def describe(row, usage=None, filters=None, partial=()):
                           if error else 'ok' if row['last_success'] else 'pending')
         result['next_retry']=row['due'] if row['enabled'] and error else 0
         if row['enabled'] and error:
-            result['automatic']=os.getenv('HUB_SCHEDULE')=='1' and __name__!='__main__'
+            result['automatic']=automatic_fetch()
             if usage and usage['blocked']:
                 result['quota_blocked']=True
                 result['next_retry']=(max(row['due'],usage['reset_at'])
                     if usage['used']['fetches']>=usage['limits']['fetches'] and usage['reset_at'] else 0)
+            if result['status']=='pending':
+                # 手机时钟可能慢数秒，是否已到首次验证时间由调度端判断。
+                result['verification_due']=row['due']<=now()
     result['platform_url']=feeds.platform_url(row['url'])
     result['manual_import']=row['category']=='knowledge'
     result['can_delete']=row['category']=='subscription'
@@ -1404,10 +1445,8 @@ def describe(row, usage=None, filters=None, partial=()):
         if result['category']=='subscription':
             if url.startswith('https://'):
                 kind,value='rss',url
-            for key,(prefix,pattern) in feeds.CHANNELS.items():
-                if method!='rss' and url.startswith(prefix) and re.fullmatch(pattern,url[len(prefix):]):
-                    kind,value=key,url[len(prefix):]
-                    break
+            if method!='rss':
+                kind,value=feeds.channel(url) or (kind,value)
         result.update(kind=kind,value=value,archived=bool(result['archived']))
         if kind=='x':
             result['x_partial']=row['id'] in partial
@@ -1507,7 +1546,11 @@ def field(value,limit,optional=False):
 
 @app.post('/api/v1/subscription-share')
 def source_share():
-    return source_shares.handle(db,payload())
+    result=source_shares.handle(db,payload())
+    if isinstance(result,dict) and 'added_ids' in result:
+        result['automatic']=automatic_fetch()
+        result['queued']=result['automatic'] and bool(result['added_ids']) and start(verify=result['added_ids'])
+    return result
 
 
 @app.post('/api/v1/hot-boards')
@@ -1912,7 +1955,7 @@ def update():
 @app.get('/api/v1/sync')
 def sync():
     with lock:
-        return {k:v for k,v in job_state().items() if k!='manual'}
+        return {k:v for k,v in job_state().items() if k in ('running','finished')}
 
 
 @app.get('/api/v1/items')

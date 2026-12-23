@@ -5,9 +5,13 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.os.PersistableBundle;
 import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.*;
 import android.view.WindowManager;
 import android.widget.*;
 import java.util.ArrayList;
+import java.util.Locale;
 import org.json.*;
 
 /** 分享仅在同一个 Hub 内使用，分享码和预览不写入本地缓存。 */
@@ -58,6 +62,7 @@ final class SourceShare {
         dialog.setCancelable(false);
         for(int id:new int[]{-1,-2,-3})dialog.getButton(id).setEnabled(false);
         m.async(()->{
+            if("create".equals(action))args.put("short_code",true);
             JSONObject result=m.hub.call("subscription-share","POST",args.put("action",action),session);
             if("import".equals(action))Shelf.changed(m.hub,session,"sources",args);
             return result;
@@ -69,6 +74,7 @@ final class SourceShare {
             for(int id:new int[]{-1,-2,-3})dialog.getButton(id).setEnabled(true);
             String message=Hub.message(error);
             if(error instanceof Hub.Problem p)message=switch(p.status){
+                case 503 -> "暂时无法核对分享，请稍后重试";
                 case 410 -> "分享码无效、已过期或已撤销，请核对是否在同一台 Hub";
                 case 412 -> "订阅列表已变化，请返回重新预览";
                 case 404 -> "当前 Hub 暂不支持分享订阅";
@@ -120,8 +126,8 @@ final class SourceShare {
 
     private void enter(){
         LinearLayout form=m.box(false);m.pad(form,22,12);
-        form.addView(m.text("仅支持同一台 Hub 上的分享码。预览后再确认导入。",14,Main.MUTED,false));
-        EditText input=m.edit("粘贴分享码");
+        form.addView(m.text("仅支持同一台 Hub。8 位码不分大小写，也可粘贴旧版 32 位码。预览后再确认导入。",14,Main.MUTED,false));
+        EditText input=m.edit("输入或粘贴分享码");
         input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         input.setSaveEnabled(false);
         input.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
@@ -129,8 +135,14 @@ final class SourceShare {
         AlertDialog dialog=show(new AlertDialog.Builder(m).setTitle("用分享码导入").setView(form)
             .setNegativeButton("取消",null).setPositiveButton("预览",null));
         dialog.getButton(-1).setOnClickListener(v->{
-            String code=input.getText().toString().trim();
-            if(!code.matches("[A-Za-z0-9_-]{32}")){input.setError("请粘贴完整的 32 位分享码");return;}
+            String code=input.getText().toString().replaceAll("^[\\s\\p{Z}]+|[\\s\\p{Z}]+$","");
+            if(!code.matches("[A-Za-z0-9_-]{32}")){
+                code=code.replaceAll("[\\s\\p{Z}_‐‑–—－-]","");
+                if(!code.matches("(?i)[ABCDEFGHJKMNPQRSTUVWXYZ2-9]{8}")){
+                    input.setError("请输入 8 位分享码，或粘贴完整的旧版 32 位码");return;
+                }
+                code=code.toUpperCase(Locale.ROOT);
+            }
             JSONObject args=new JSONObject();
             try{args.put("code",code);}catch(JSONException e){return;}
             send(dialog,"preview",args,result->preview(result,args,false));
@@ -153,16 +165,20 @@ final class SourceShare {
         args.put("revision",result.getString("revision"));
         if(count>0)dialog.getButton(-1).setOnClickListener(v->send(dialog,sending?"create":"import",args,r->{
             if(sending)display(r.getString("code"));
-            else{
-                m.toast("已添加 "+r.getInt("added")+" 条订阅，等待验证");
-                m.sourceFilter="";m.sourceRemoved();m.sources();
-            }
+            else m.afterShareImport(r);
         }));
     }
 
     private void display(String code){
+        SpannableString message=new SpannableString(code+"\n\n"+(code.length()==8?"不分大小写，请用新版拾页接收。":"")
+                +"同一台 Hub 上 30 分钟内有效，重启后失效。撤销不会移除他人已导入的订阅。");
+        if(code.length()==8){
+            for(Object style:new Object[]{new TypefaceSpan("monospace"),new RelativeSizeSpan(1.5f),
+                    new ForegroundColorSpan(Main.GREEN),new StyleSpan(android.graphics.Typeface.BOLD)})
+                message.setSpan(style,0,8,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
         AlertDialog dialog=show(new AlertDialog.Builder(m).setTitle("分享码已生成")
-            .setMessage(code+"\n\n同一台 Hub 上持码用户可在 30 分钟内多次导入。Hub 重启后失效。撤销不会移除他人已导入的订阅。")
+            .setMessage(message)
             .setNegativeButton("关闭",null).setNeutralButton("撤销",null).setPositiveButton("复制分享码",null));
         dialog.getButton(-3).setOnClickListener(v->revoke(dialog));
         dialog.getButton(-1).setOnClickListener(v->{

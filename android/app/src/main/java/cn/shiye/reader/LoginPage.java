@@ -22,6 +22,7 @@ final class LoginPage {
     private CheckBox remember;
     private TextView connect,choices,changeServer,advanced;
     private boolean busy,binding,keepCertificate;
+    boolean defaultAddress;
     private int revision,importRevision=-1;
     boolean acceptsImport(){return current()&&importRevision>=0&&revision==importRevision;}
     static String draft(String raw){
@@ -38,6 +39,13 @@ final class LoginPage {
         return version==m.version&&previous.equals(hub.generation())&&!m.isFinishing()&&!m.isDestroyed();
     }
     private boolean current(){return !busy&&active();}
+    static String initialAddress(Mode mode,boolean replacing,String server,String preset,String direct){
+        if(!replacing&&server.equals(preset)&&mode!=Mode.PAIR&&!direct.isEmpty())return direct;
+        if(!replacing&&server.equals("https://127.0.0.1:18443"))return "";
+        if(server.equals(preset)&&!direct.isEmpty()&&server.endsWith(":18443"))
+            return java.net.URI.create(server).getHost();
+        return server;
+    }
     void show(){
         ScrollView scroll=new ScrollView(m);
         m.add(m.screen,scroll,Main.MATCH,0,1);
@@ -75,6 +83,7 @@ final class LoginPage {
                 transportNote.setText(http?"HTTP 不加密密码和内容，仅在可信局域网使用。":"");
                 revision++;
                 if(binding||busy)return;
+                defaultAddress=false;
                 clearSecrets();
                 if(!keepCertificate||http){
                     m.importedCertificate="";keepCertificate=false;profileChanged();
@@ -109,11 +118,9 @@ final class LoginPage {
             register.setBackground(m.round(Main.MINT,14));panel.addView(register);
         }else panel.addView(m.action("使用账号密码登录",()->changeTo(Mode.LOGIN)));
         m.profileAction=m.action("导入服务器配置",this::importProfile);
-        String initial=hub.server();
-        if(!replacing&&initial.equals("https://127.0.0.1:18443"))initial="";
-        if(initial.equals(Hub.DEFAULT)&&!BuildConfig.SHIYE_DIRECT.isEmpty()&&initial.endsWith(":18443"))
-            initial=android.net.Uri.parse(initial).getHost();
+        String initial=initialAddress(mode,replacing,hub.server(),Hub.DEFAULT,BuildConfig.SHIYE_DIRECT);
         m.setProfile(initial,replacing?hub.prefs.getString("certificate",""):"");
+        defaultAddress=true;
         m.gap(panel,10);
         LinearLayout footer=m.box(true);panel.addView(footer);
         LinearLayout extra=m.box(false);extra.setVisibility(View.GONE);
@@ -133,7 +140,7 @@ final class LoginPage {
         if(mode==Mode.LOGIN)extra.addView(m.action("使用配对码（旧版）",()->changeTo(Mode.PAIR)));
     }
     void bindAddress(String target){
-        binding=true;keepCertificate=false;
+        binding=true;keepCertificate=false;defaultAddress=false;
         try{
             address.setEnabled(!busy);address.setText(target);address.setSelection(address.length());
             profileChanged();
@@ -175,7 +182,10 @@ final class LoginPage {
     void changeTo(Mode next){
         if(!active()||busy&&mode!=Mode.REGISTER)return;
         String target=address.getText().toString(),cert=m.importedCertificate;
-        m.pair(next);m.setProfile(target,cert);m.loginRemember.setChecked(remember.isChecked());
+        m.pair(next);
+        // 旧配对只用内网预设。用户指定的地址与证书始终一起保留。
+        if(!defaultAddress)m.setProfile(target,cert);
+        m.loginRemember.setChecked(remember.isChecked());
         if(busy)m.pairMessage.setText("已取消自动登录。注册请求可能已送达，请尝试登录。");
     }
     private void presets(){

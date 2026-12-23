@@ -27,19 +27,42 @@ class Share:
 
 _active = {}
 _guard = threading.Lock()
+_alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
+
+
+def _new_code(short):
+    if not short:
+        return secrets.token_urlsafe(24)
+    while True:
+        code = ''.join(secrets.choice(_alphabet) for _ in range(8))
+        if not (code.isalpha() or code.isdigit()):
+            return code
+
+
+def _normalize(code):
+    if not isinstance(code, str) or len(code) > 128:
+        return
+    code = code.strip()
+    # 旧码区分大小写，连字符和下划线也属于码本身。
+    if re.fullmatch('[A-Za-z0-9_-]{32}', code):
+        return code
+    code = re.sub(r'[\s_‐‑–—－-]', '', code)
+    if code.isascii() and re.fullmatch(f'[{_alphabet}]{{8}}', code.upper()):
+        return code.upper()
+
+
 _builtin_rss = {url for _, url, _ in feeds.DEFAULTS if url.startswith('https://') and '?' not in url}
 _platforms = {'x': 'X', 'telegram': 'Telegram', 'youtube': 'YouTube',
-              'bili_video': 'B站', 'weibo': '微博'}
+              'bili_video': 'B站', 'weibo': '微博', 'coolapk_user': '酷安', 'coolapk_topic': '酷安'}
 _rss = re.compile(r'https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24})'
                   r'/(?:rss/?|feed/?|(?:rss|atom|index|feed)\.xml|index\.rss)?')
 
 
 def _public(url):
     # 仅按完整的受控标识重建地址。不能靠删掉查询串把私人 RSS 变成公开来源。
-    for kind in _platforms:
-        prefix, pattern = feeds.CHANNELS[kind]
-        if url.startswith(prefix) and re.fullmatch(pattern, url[len(prefix):]):
-            return kind, feeds.subscription(kind, url[len(prefix):])
+    channel = feeds.channel(url)
+    if channel and channel[0] in _platforms:
+        return channel[0], feeds.subscription(*channel)
     if url in _builtin_rss:
         return 'rss', url
     match = _rss.fullmatch(url)
@@ -87,14 +110,19 @@ def _send(db, data, owner):
             return dict(result, skipped=skipped)
         if not entries or data.get('revision') != result['revision']:
             return {'error': 'stale'}, 412
-        code = secrets.token_urlsafe(24)
         grant = ''
         if 'personal' in g:
             grant = c.execute('SELECT salt FROM mobile_grants WHERE device=?', (g.key,)).fetchone()[0]
         with _guard:
-            _revoke(owner)
-            _active[feeds.digest(code)] = Share(owner, g.key, grant, store.now() + 1800, entries)
-        return dict(code=code)
+            # 旧 App 只接收 32 位码。新 App 显式请求短码，替换前先排除与旧码碰撞。
+            for _ in range(10):
+                code = _new_code(data.get('short_code') is True)
+                key = feeds.digest(code)
+                if key not in _active:
+                    _revoke(owner)
+                    _active[key] = Share(owner, g.key, grant, store.now() + 1800, entries)
+                    return dict(code=code)
+            return {'error': 'unavailable'}, 503
 
 
 def _valid(share):
@@ -111,6 +139,9 @@ def _valid(share):
                 if not row or not mobile_access.can_manage(c, share.device, row):
                     return False
             return set(share.entries).issubset(_catalog(c)[0])
+    except sqlite3.OperationalError:
+        # 无法核实发送者权限时拒绝本次兑换，但不要把临时锁冲突当成撤销。
+        raise
     except (sqlite3.Error, ValueError):
         return False
 
@@ -136,8 +167,8 @@ def complete_name(c, sid, url, rows):
 
 def _receive(db, data):
     invalid = {'error': 'invalid_share'}, 410
-    code = data.get('code')
-    if not isinstance(code, str) or not re.fullmatch('[A-Za-z0-9_-]{32}', code):
+    code = _normalize(data.get('code'))
+    if not code:
         return invalid
     key = feeds.digest(code)
     with _guard:
@@ -147,9 +178,14 @@ def _receive(db, data):
     writing = data['action'] == 'import'
     with db(writing) as c:
         # 先拿接收库写锁再复验发送方，不在全局锁内等待 SQLite。
-        if not _valid(share):
+        try:
+            valid = _valid(share)
+        except sqlite3.OperationalError:
+            return {'error':'unavailable'}, 503
+        if not valid:
             with _guard:
-                _active.pop(key, None)
+                if _active.get(key) is share:
+                    del _active[key]
             return invalid
         with _guard:
             if _active.get(key) is not share or share.expires <= store.now():
@@ -166,19 +202,21 @@ def _receive(db, data):
         if len(existing) + len(fresh) > 100:
             return {'error': 'source_limit'}, 409
         c.execute('CREATE TABLE IF NOT EXISTS share_pending(id INTEGER PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE)')
+        added_ids = []
         for _, kind, url in fresh:
-            name = urlsplit(url).hostname if kind == 'rss' else _platforms[kind] + ' · ' + url[len(feeds.CHANNELS[kind][0]):]
+            name = urlsplit(url).hostname if kind == 'rss' else _platforms[kind] + ' · ' + feeds.channel(url)[1]
             sid = c.execute("""INSERT INTO sources(name,url,category,error,due)
                     VALUES(?,?,'subscription','pending',?)""", (name[:60], url, store.now())).lastrowid
             c.execute('INSERT INTO source_options(id,method) VALUES(?,?)', (sid, kind))
             c.execute('INSERT INTO share_pending VALUES(?)',(sid,))
+            added_ids.append(sid)
         quota.check(c)
         # 批量插入期间被撤销、被新码替换或过期，整批撤回。
         with _guard:
             if _active.get(key) is not share or share.expires <= store.now():
                 c.rollback()
                 return invalid
-        return dict(added=len(fresh))
+        return dict(added=len(fresh), added_ids=added_ids)
 
 
 def handle(db, data):

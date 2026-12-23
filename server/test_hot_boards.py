@@ -104,6 +104,18 @@ class Boards(unittest.TestCase):
         with store.db() as c:
             self.assertEqual(store.query(c,args)['boards'],all_boards[:1])
 
+    def test_overview_fits_five_per_board(self):
+        for key in hot_boards.BOARDS:
+            self.handle(key=key,enabled=True)
+        with store.db(True) as c:
+            for source in c.execute("SELECT * FROM sources WHERE category='hot' AND enabled").fetchall():
+                rows = feeds.parse(test_hub.xml().replace(b'https://example.org/a',b'https://www.coolapk.com/feed/1'),source['url'])
+                store.ingest(c,source,[dict(rows[0],native_id=str(i)) for i in range(6)])
+            result = store.query(c,dict(filter='hot'))
+            self.assertEqual(len(result['items']),5*len(hot_boards.BOARDS))
+            self.assertTrue(result['next'])
+            self.assertEqual(len(store.query(c,dict(filter='hot',limit=4))['items']),4)
+
     def test_only_explicit_catalog_and_native_order(self):
         self.assertFalse(feeds.permitted_route('route:zhihu/hot?sorted=false'))
         self.assertFalse(feeds.permitted_route('route:zhihu/hot/other'))

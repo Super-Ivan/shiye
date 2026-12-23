@@ -1,7 +1,6 @@
 """公共大正文去重。账号库仅按本库条目引用已提交的不可变内容，独立备份展开引用。"""
 from contextlib import closing
 import hashlib
-import re
 import sqlite3
 
 # 绝不根据网页标题或是否登录来推测链接是否公开。
@@ -10,9 +9,8 @@ def eligible(url):
     import hot_boards
     if url in hot_boards.ROUTES:
         return True
-    for prefix,pattern in feeds.CHANNELS.values():
-        if url.startswith(prefix) and re.fullmatch(pattern,url[len(prefix):]):
-            return True
+    if feeds.channel(url):
+        return True
     # 普通 RSS 只接受内置的公开地址，带口令、路径令牌和自定义查询均不参与。
     return any(url==address and url.startswith('https://') for _,address,_ in feeds.DEFAULTS)
 

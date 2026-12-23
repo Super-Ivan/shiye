@@ -949,6 +949,7 @@ public final class ReaderCheck extends Instrumentation {
         throw new AssertionError("saved profile missing");
     }
     private static void checkLoginRules() throws Exception {
+        LoginAddressCheck.run();
         if(!ConnectionPage.routeNotice("follow",false,Hub.AUTO,true).isEmpty())
             throw new AssertionError("normal account should not require manual sync");
         for(String state:new String[]{"pending","custom","disabled","expired","unconfigured","changed"})
@@ -1615,7 +1616,8 @@ public final class ReaderCheck extends Instrumentation {
                 finish(Activity.RESULT_OK,result);return;
             }
             if(exitCase!=null){
-                String outcome="edition".equals(exitCase)?SourceFormCheck.edition(this,routeCert,sample):"lan".equals(exitCase)?LanHttpCheck.run(this,sample):("subscriptions".equals(exitCase)||"pending".equals(exitCase))?
+                String outcome="share".equals(exitCase)?ShareFlowCheck.run(this,routeCert,sample):
+                        "edition".equals(exitCase)?SourceFormCheck.edition(this,routeCert,sample):"lan".equals(exitCase)?LanHttpCheck.run(this,sample):("subscriptions".equals(exitCase)||"pending".equals(exitCase))?
                         SourceFormCheck.integration(this,routeCert,sample,"pending".equals(exitCase)):
                         PersonalCheck.exit(this,routeCert,sample,exitCase);
                 result.putString("exit",outcome);

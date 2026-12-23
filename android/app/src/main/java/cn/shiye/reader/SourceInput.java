@@ -38,6 +38,9 @@ final class SourceInput {
     }
 
     static SourceLink manual(String kind,String raw,String label){
+        if("coolapk_topic".equals(kind))return SourceLink.coolTopic(raw);
+        if("coolapk_user".equals(kind))
+            return raw.matches("[1-9][0-9]{0,19}")?new SourceLink(kind,raw,"酷安"):null;
         boolean valid=switch(kind){
             case "x" -> raw.matches("@?[a-zA-Z0-9_]{1,15}");
             case "telegram" -> raw.matches("@?[a-zA-Z][a-zA-Z0-9_]{3,31}");

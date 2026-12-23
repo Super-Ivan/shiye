@@ -10,10 +10,11 @@ import re
 import socket
 import ssl
 import time
+import unicodedata
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
 from defusedxml import ElementTree
 
@@ -55,9 +56,29 @@ CHANNELS = {
     'bili_video': ('route:bilibili/user/video/', r'[1-9][0-9]{0,19}'),
     'bili_dynamic': ('route:bilibili/user/dynamic/', r'[1-9][0-9]{0,19}'),
     'weibo': ('route:weibo/user/', r'[1-9][0-9]{0,19}'),
+    'coolapk_user': ('route:coolapk/user/', r'[1-9][0-9]{0,19}'),
+    'coolapk_topic': ('route:coolapk/huati/', r'(?=.*[^\W_])[\w .+-]{1,60}'),
     'telegram': ('route:telegram/channel/', r'[a-zA-Z][a-zA-Z0-9_]{3,31}'),
     'x': ('route:twitter/user/', r'[a-zA-Z0-9_]{1,15}'),
 }
+
+
+def _coolapk_value(kind, value):
+    if value.startswith('https://'):
+        if re.search(r'[\\\x00-\x1f\x7f]', value):
+            raise ValueError('invalid_identifier')
+        p = urlsplit(value)
+        pattern = r'/u/([^/]+)/?' if kind == 'coolapk_user' else r'/(?:t|huati)/([^/]+)/?'
+        match = re.fullmatch(pattern, p.path)
+        if p.netloc.lower() not in ('coolapk.com', 'www.coolapk.com') or not match:
+            raise ValueError('invalid_identifier')
+        value = unquote(match[1])
+    if kind == 'coolapk_topic':
+        value = unicodedata.normalize('NFC', value).strip(' ')
+        if value.startswith('#') and value.endswith('#'):
+            value = value[1:-1].strip(' ')
+        value = re.sub(' +', ' ', value)
+    return value
 
 
 def subscription(kind, value):
@@ -66,19 +87,41 @@ def subscription(kind, value):
     if kind not in CHANNELS:
         raise ValueError('unknown_source')
     prefix, pattern = CHANNELS[kind]
+    if kind in ('coolapk_topic', 'coolapk_user'):
+        value = _coolapk_value(kind, value)
     if kind in ('telegram','x'):
         value=value.removeprefix('@').lower()
     if not re.fullmatch(pattern,value):
         raise ValueError('invalid_identifier')
-    return prefix+value
+    if kind == 'coolapk_user':
+        return prefix + value + '/dynamic'
+    return prefix + (quote(value, safe='') if kind == 'coolapk_topic' else value)
+
+
+def channel(url):
+    """反解公开标识。酷安只允许由结构化输入生成的唯一编码，拒绝二次转义与附加参数。"""
+    for kind, (prefix, pattern) in CHANNELS.items():
+        if not url.startswith(prefix):
+            continue
+        value = url[len(prefix):]
+        if kind == 'coolapk_user':
+            if not value.endswith('/dynamic'):
+                return None
+            value = value[:-len('/dynamic')]
+        elif kind == 'coolapk_topic':
+            value = unquote(value)
+        if not re.fullmatch(pattern, value):
+            return None
+        if kind == 'coolapk_topic' and subscription(kind, value) != url:
+            return None
+        return kind, value
+    return None
 
 
 def permitted_route(url):
     if not url.startswith('route:'):
         return False
-    return url in hot_boards.ROUTES or url[6:] in ROUTES or any(
-        url.startswith(prefix) and re.fullmatch(pattern,url[len(prefix):])
-        for prefix,pattern in CHANNELS.values())
+    return url in hot_boards.ROUTES or url[6:] in ROUTES or channel(url) is not None
 
 
 def platform_url(url):
@@ -88,12 +131,15 @@ def platform_url(url):
         'bili_video': 'https://space.bilibili.com/{}/video',
         'bili_dynamic': 'https://space.bilibili.com/{}/dynamic',
         'weibo': 'https://weibo.com/u/{}',
+        'coolapk_user': 'https://www.coolapk.com/u/{}',
+        'coolapk_topic': 'https://www.coolapk.com/t/{}',
         'telegram': 'https://t.me/{}',
         'x': 'https://x.com/{}',
     }
-    for kind,(prefix,pattern) in CHANNELS.items():
-        if url.startswith(prefix) and re.fullmatch(pattern,url[len(prefix):]):
-            return sites[kind].format(url[len(prefix):])
+    identity = channel(url)
+    if identity:
+        kind, value = identity
+        return sites[kind].format(quote(value, safe=''))
     return ''
 
 
@@ -361,6 +407,10 @@ def parse(data, source, *, allow_empty_page=False):
         guid = field('guid', 'id')
         fallback = '' if guid else digest(title + '\n' + field('pubDate','published'))
         native = guid or url or fallback
+        if source.startswith('route:coolapk/'):
+            if not re.fullmatch(r'https://www\.coolapk\.com/feed/[1-9][0-9]{0,19}/?', url):
+                continue
+            native = url = url.rstrip('/')
         http = ''
         if base and not url:
             url, http = rss_layout.article_link(href,base,public_url)
