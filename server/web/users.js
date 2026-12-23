@@ -221,10 +221,14 @@ window.ShiyeGrants=(()=>{
   const panel=el("grants"),form=el("grantForm"),result=el("grantResult"),config=el("grantConfig");
   const list=el("grantList"),note=el("grantNote"),create=el("grantNew"),fields=el("grantFields");
   let generation=0,timer,selected,endpoint="",connection,api;
-  let available=false,instructions="",profileText="";
+  let available=false,management=false,instructions="",profileText="";
   const actions={
     create:["创建授权","仅将投递配置交给可信助手。改密、停用或注销账号会撤销授权。"],
     rotate:["更换密钥","旧密钥立即失效。请将新配置交给助手，并核对桌面展示开关。"],
+    pause:["暂停投递","暂停接收新投递，保留历史和密钥。恢复后可继续使用原密钥。暂停期间未送达的批次需在发送端复核。"],
+    resume:["恢复投递","助手可继续使用原密钥。暂停期间未送达的批次需在发送端复核。如密钥已泄露，请撤销授权。"],
+    reauthorize:["重新授权","为原栏目签发新密钥，保留历史文章。旧密钥永久失效，请在发送端更新配置并复核未送达的批次。"],
+    reminder:["设置提醒","超过所选时间没有收到新文章，此页会显示超期提醒。"],
     revoke:["撤销授权","立即停止此任务的新投递并关闭桌面展示。已有文章保留，离线副本不会被远程删除。"],
     widget_on:["允许桌面展示","桌面组件会展示此任务的私人标题或简讯，旁人可能看到。"],
     widget_off:["关闭桌面展示","不影响接收新投递。已下载的副本可能保留至设备下次同步。"]
@@ -242,7 +246,8 @@ window.ShiyeGrants=(()=>{
   }
   function clear(){
     generation++;hide();cancel();message();
-    endpoint="";available=false;create.disabled=true;list.replaceChildren();el("grantRoutes").textContent="";
+    endpoint="";available=management=false;create.disabled=true;list.replaceChildren();el("grantRoutes").textContent="";
+    el("grantOverview").hidden=el("grantSite").hidden=true;el("grantChannels").replaceChildren();
   }
   function reset(){clear();panel.open=false;panel.hidden=true}
   function edit(action,row,section){
@@ -253,25 +258,61 @@ window.ShiyeGrants=(()=>{
     for(const input of fields.querySelectorAll("input"))input.disabled=!adding;
     el("grantTitle").textContent=adding?"新建个人栏目":row.name+" · "+row.agent+" / "+row.task;
     el("grantWarning").textContent=actions[action][1];
+    if(action==="revoke"&&management)el("grantWarning").textContent=
+      "撤销「"+row.name+"」后，当前密钥永久失效，助手无法继续投递，桌面展示关闭。历史文章和离线副本保留。若只是临时停收，建议暂停投递。";
+    el("grantReminder").hidden=action!=="reminder";
+    if(action==="reminder")el("grantHours").value=String(row.remind_hours??48);
     el("grantSubmit").textContent=actions[action][0];
     form.hidden=false;
-    el(adding?"grantName":"grantPassword").focus();
+    el(adding?"grantName":action==="reminder"?"grantHours":"grantPassword").focus();
   }
-  function render(row){
+  function render({id,name,agent,task,active,widget,state,remind_hours,article_count,last_delivery,overdue,source_enabled},site=false){
     const section=document.createElement("section"),title=document.createElement("b");
     const meta=document.createElement("small"),tools=document.createElement("div");
-    title.textContent=row.name;
-    meta.textContent=row.agent+" / "+row.task+" · "+
-      (!row.active?"已撤销":row.widget?"可在桌面显示":"桌面不显示");
+    title.textContent=name;
+    const details=[agent+" / "+task];
+    const status=management?state:active?"active":"revoked";
+    if(!site){
+      if(status==="revoked")details.push("已撤销");
+      else{
+        if(management)details.push(status==="paused"?"投递已暂停":"授权有效");
+        details.push(widget?"可在桌面显示":"桌面不显示");
+      }
+    }
+    if(management&&(site||last_delivery||article_count||!source_enabled))
+      details.push(source_enabled?"来源已启用":"来源已停用");
+    meta.textContent=details.join(" · ");
     section.append(title,meta);
-    if(row.active){
+    if(management){
+      if(overdue){
+        const warning=document.createElement("b");
+        warning.className="overdue";warning.textContent="投递超期";section.prepend(warning);
+      }
+      const stats=document.createElement("small");
+      stats.textContent=article_count+" 篇 · "+(last_delivery?
+        "上次收到 "+new Date(last_delivery*1000).toLocaleString("zh-CN",{hour12:false}):"暂无收件时间");
+      if(site||status!=="revoked")stats.textContent+=" · "+(remind_hours?remind_hours+" 小时提醒":"提醒已关闭");
+      section.append(stats);
+    }
+    if(site)return section;
+    const controls=[];
+    if(status==="active"){
+      if(management)controls.push("pause");
+      controls.push(widget?"widget_off":"widget_on");
+      if(available)controls.push("rotate");
+    }else if(status==="paused")controls.push("resume");
+    else if(status==="revoked"&&management&&available)controls.push("reauthorize");
+    if(status==="active"||status==="paused"){
+      if(management)controls.push("reminder");
+      controls.push("revoke");
+    }
+    if(controls.length){
       tools.className="sourceTools";
-      for(const action of [row.widget?"widget_off":"widget_on","rotate","revoke"]){
-        if(!available&&action==="rotate")continue;
+      for(const action of controls){
         const button=document.createElement("button");
         button.textContent=actions[action][0];
         if(action==="revoke")button.className="danger";
-        button.onclick=()=>edit(action,row,section);tools.append(button);
+        button.onclick=()=>edit(action,{id,name,agent,task,remind_hours},section);tools.append(button);
       }
       section.append(tools);
     }
@@ -295,11 +336,17 @@ window.ShiyeGrants=(()=>{
       if(id!==generation||!panel.open)return;
       endpoint=data.endpoint;
       available=data.delivery_mode!=="unavailable";
-      el("grantRoutes").textContent=!available?"当前线路无法投递，暂不能创建授权或更换密钥。已有授权仍可撤销。":
+      management=data.management===true;
+      el("grantOverview").hidden=!management;
+      if(management&&data.site_channels?.length){
+        el("grantChannels").replaceChildren(...data.site_channels.map(row=>render(row,true)));
+        el("grantSite").hidden=false;
+      }
+      el("grantRoutes").textContent=!available?"当前线路无法投递，暂不能签发新密钥。已有授权仍可撤销。":
         data.delivery_mode==="remote"||(!data.delivery_mode&&data.remote_origin)?
         "本站支持加密公网投递。请将配置私下交给可信助手。":
         "本站使用内网投递。请将配置私下交给能访问本站内网的助手。";
-      list.replaceChildren(...data.grants.map(render));
+      list.replaceChildren(...data.grants.map(row=>render(row)));
       message(data.grants.length?"":"还没有投递授权。");
       busy(false);
     }catch(e){
@@ -364,6 +411,7 @@ window.ShiyeGrants=(()=>{
     el("grantPassword").value="";
     const data=adding?{agent:el("grantAgent").value.trim(),task:el("grantTask").value.trim(),
       name:el("grantName").value.trim(),password}:{action,password};
+    if(action==="reminder")data.hours=Number(el("grantHours").value);
     if(adding&&(!data.name||![data.agent,data.task].every(value=>/^[a-z][a-z0-9_-]{0,47}$/.test(value)))){
       message("请输入栏目名称和有效的助手、任务标识。",true);return;
     }
@@ -372,11 +420,10 @@ window.ShiyeGrants=(()=>{
       const row=await api("/admin/grants"+(adding?"":"/"+encodeURIComponent(key)),data);
       if(id!==generation||!panel.open)return;
       cancel();
-      const {id:grant,agent,task,name,widget,active}=row;
-      const node=render({id:grant,agent,task,name,widget,active});
+      const node=render(row);
       section?.remove();
       list.prepend(node);message("已保存。");
-      if(adding||action==="rotate"){
+      if(adding||action==="rotate"||action==="reauthorize"){
         endpoint=row.endpoint||endpoint;
         prepareGrant(row);
         if(document.hidden){hide();message("已保存。如需新配置，请更换密钥。");return}

@@ -15,6 +15,7 @@ final class SourceGroups {
     final Map<String,List<JSONObject>> types=new TreeMap<>();
     final Set<String> readOnlyGroups=new HashSet<>();
     final String version;
+    final int agentOverdue;
     int enabled,failures;
     boolean failedOnly;
     LinearLayout area;
@@ -22,6 +23,7 @@ final class SourceGroups {
     SourceGroups(Main main,JSONObject response) throws JSONException {
         m=main;
         version=response.optString("group_version");
+        agentOverdue=response.optInt("agent_overdue");
         m.sourceLabels.clear();
         JSONArray groups=response.optJSONArray("groups");
         if(groups!=null)for(int i=0;i<groups.length();i++)m.sourceLabels.add(groups.getString(i));
@@ -60,6 +62,11 @@ final class SourceGroups {
     }
     void render(LinearLayout body){
         area=body;area.removeAllViews();
+        if(agentOverdue>0){
+            TextView alert=m.action(agentOverdue+" 个投递栏目超过提醒时间  ›",()->AgentPage.show(m));
+            alert.setTextSize(14);alert.setTextColor(Main.GREEN);
+            m.gap(body,8);body.addView(alert);
+        }
         LinearLayout tabs=m.box(true);m.pad(tabs,3,3);
         tabs.setBackground(m.round(0xffe7ebe7,12));m.gap(body,14);body.addView(tabs);
         m.fill(tabs,option("按来源",!m.groupView,()->select(false,"")));

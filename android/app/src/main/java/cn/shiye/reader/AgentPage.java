@@ -14,10 +14,12 @@ import static cn.shiye.reader.ReaderActivity.*;
 final class AgentPage extends AccountPage {
     private static final int LIFETIME=60000;
     private final List<JSONObject> entries=new ArrayList<>();
-    private LinearLayout list;
+    private final List<JSONObject> channels=new ArrayList<>();
+    private final LinearLayout list;
     private TextView create;
     private final TextView route;
-    private boolean available=true;
+    private boolean available=true,management,expanded;
+    private static final int[] HOURS={0,24,48,72,168};
 
     static void show(Main m){new AgentPage(m).load();}
     private AgentPage(Main m){
@@ -25,7 +27,7 @@ final class AgentPage extends AccountPage {
         LinearLayout intro=card("让助手把日报发到这里");
         intro.setBackground(m.round(MINT,16));
         m.gap(intro,7);
-        route=m.text("创建授权，复制给可信的 Agent。首次收到文章后，栏目会出现在订阅源里。",14,MUTED,false);
+        route=m.text("首次收到文章后，栏目会出现在订阅源里。",14,MUTED,false);
         intro.addView(route);
         details(intro,"助手只能向指定栏目投递，不能读取你的订阅和文章。");
         m.gap(body,16);
@@ -41,19 +43,29 @@ final class AgentPage extends AccountPage {
                     "请让能访问本站内网的助手投递。":"可通过公网加密投递。")+
                     "创建授权后复制给可信的助手，收到首篇文章后即可在订阅源中查看。":
                     "当前线路无法投递，暂不能创建授权或更换密钥。已有授权仍可撤销。");
+            management=Boolean.TRUE.equals(result.opt("management"));
+            channels.clear();
+            JSONArray sites=result.optJSONArray("site_channels");
+            if(management&&sites!=null)for(int i=0;i<sites.length();i++)
+                channels.add(new JSONObject(sites.getJSONObject(i),CHANNEL_FIELDS));
             entries.clear();
             for(int i=0;i<rows.length();i++)entries.add(publicRow(rows.getJSONObject(i)));
             busy=false;render();message("",false);
         },error->{
             busy=false;
+            route.setText("无法查看授权。请确认已用阅读账号登录并有管理权限。");
             message(Hub.message(error),true);
             list.addView(m.action("重新加载",this::load));
         });
     }
-    private static JSONObject publicRow(JSONObject raw) throws JSONException {
-        return new JSONObject().put("id",raw.getString("id")).put("agent",raw.getString("agent"))
-                .put("task",raw.getString("task")).put("name",raw.getString("name"))
-                .put("widget",raw.getBoolean("widget")).put("active",raw.getBoolean("active"));
+    private static final String[] CHANNEL_FIELDS={"agent","task","name","article_count",
+            "last_delivery","overdue","remind_hours","source_enabled"};
+    private JSONObject publicRow(JSONObject raw) throws JSONException {
+        String state=management?raw.getString("state"):raw.getBoolean("active")?"active":"revoked";
+        if(!"active".equals(state)&&!"paused".equals(state)&&!"revoked".equals(state))
+            throw new JSONException("invalid grant state");
+        return new JSONObject(raw,CHANNEL_FIELDS).put("id",raw.getString("id"))
+                .put("widget",raw.getBoolean("widget")).put("state",state);
     }
     private void render(){
         list.removeAllViews();
@@ -61,29 +73,80 @@ final class AgentPage extends AccountPage {
         create.setEnabled(available);
         m.gap(list,16);
         list.addView(m.text("我的授权  ·  "+hub.account(),15,MUTED,true));
+        if(management)details(list,"超期按最近收件时间估算，新授权从创建时计时。超期不一定代表任务失败。");
         int revoked=0;
         for(JSONObject row:entries){
-            if(!row.optBoolean("active")){revoked++;continue;}
-            m.gap(list,10);
-            LinearLayout panel=m.box(false);panel.setBackground(m.round(0xffffffff,16));
-            m.pad(panel,16,14);list.addView(panel);
-            panel.addView(m.text(row.optString("name"),17,INK,true));
+            if("revoked".equals(row.optString("state"))){revoked++;continue;}
+            boolean paused="paused".equals(row.optString("state"));
+            LinearLayout panel=channel(row);
             boolean visible=row.optBoolean("widget");
-            details(panel,row.optString("agent")+" / "+row.optString("task")+"  ·  "+
-                    (visible?"桌面可见":"桌面隐藏"));
             m.gap(panel,8);
-            panel.addView(m.action(visible?"关闭桌面展示":"允许桌面展示",
+            LinearLayout options=m.box(true);panel.addView(options);
+            if(!paused)m.fill(options,m.action(visible?"关闭桌面展示":"允许桌面展示",
                     ()->edit(row,visible?"widget_off":"widget_on")));
+            if(management)m.fill(options,m.action("超期提醒",()->edit(row,"reminder")));
             m.line(panel);
             LinearLayout controls=m.box(true);panel.addView(controls);
-            TextView rotate=m.action("更换密钥",()->edit(row,"rotate"));
-            rotate.setEnabled(available);m.fill(controls,rotate);
+            if(management)m.fill(controls,m.action(paused?"恢复":"暂停",()->edit(row,paused?"resume":"pause")));
+            if(!paused){
+                TextView rotate=m.action("更换密钥",()->edit(row,"rotate"));
+                rotate.setEnabled(available);m.fill(controls,rotate);
+            }
             TextView revoke=m.action("撤销授权",()->edit(row,"revoke"));
             revoke.setTextColor(RED);m.fill(controls,revoke);
         }
-        if(entries.size()==revoked)details(list,"暂无生效的授权。");
-        if(revoked>0)details(list,revoked+" 项已撤销，已收文章仍然保留。");
+        if(entries.size()==revoked)details(list,"暂无可用的个人授权。");
+        if(revoked>0){
+            if(management){
+                list.addView(m.action((expanded?"收起":"展开")+"已撤销（"+revoked+"）",()->{
+                    if(!busy){expanded=!expanded;render();}
+                }));
+                if(expanded)for(JSONObject row:entries)if("revoked".equals(row.optString("state"))){
+                    LinearLayout panel=channel(row);
+                    TextView renew=m.action("重新授权",()->edit(row,"reauthorize"));
+                    renew.setEnabled(available);panel.addView(renew);
+                }
+            }else details(list,revoked+" 项已撤销，已收文章仍然保留。");
+        }
         details(list,"更改密码、停用或注销账号会撤销个人投递授权。");
+        if(!channels.isEmpty()){
+            m.gap(list,20);
+            list.addView(m.text("站点栏目  ·  只读",15,MUTED,true));
+            details(list,"这里只显示本站收件记录与来源开关。请向管理员确认站点授权是否有效。");
+            for(JSONObject row:channels)channel(row);
+        }
+    }
+    private LinearLayout channel(JSONObject row){
+        m.gap(list,10);
+        LinearLayout panel=m.box(false);panel.setBackground(m.round(0xffffffff,16));
+        m.pad(panel,16,14);list.addView(panel);
+        panel.addView(m.text(row.optString("name"),17,INK,true));
+        details(panel,row.optString("agent")+" / "+row.optString("task"));
+        String state=row.optString("state");
+        String status=switch(state){
+            case "active" -> "生效中";
+            case "paused" -> "已暂停";
+            case "revoked" -> "已撤销";
+            default -> "";
+        };
+        if(!state.isEmpty())status+=row.optBoolean("widget")?"  ·  桌面可见":"  ·  桌面隐藏";
+        if(management){
+            String source=row.optBoolean("source_enabled")?"来源已启用":"来源已停用";
+            long last=row.optLong("last_delivery");
+            if(last>0||row.optInt("article_count")>0||state.isEmpty()||!row.optBoolean("source_enabled"))
+                status+=state.isEmpty()?source:"  ·  "+source;
+            String date=last>0?new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.CHINA)
+                    .format(new Date(last*1000L)):"暂无记录";
+            details(panel,status);
+            details(panel,row.optInt("article_count")+" 篇  ·  最近收件 "+date);
+            if(!"revoked".equals(state)){
+                int hours=row.optInt("remind_hours",48);
+                if(row.optBoolean("overdue"))panel.addView(m.text("已超期  ·  超过 "+hours+" 小时未收到投递",14,RED,true));
+                else details(panel,hours==0?"超期提醒已关闭":"提醒设置  ·  "+hours+" 小时"+
+                        ("paused".equals(state)||!row.optBoolean("source_enabled")?"（暂不提醒）":""));
+            }
+        }else details(panel,status);
+        return panel;
     }
     private void edit(JSONObject row,String action){
         if(!active()||busy)return;
@@ -93,14 +156,28 @@ final class AgentPage extends AccountPage {
             case "widget_off" -> "关闭桌面展示";
             case "revoke" -> "撤销授权";
             case "rotate" -> "更换密钥";
+            case "pause" -> "暂停投递";
+            case "resume" -> "恢复投递";
+            case "reauthorize" -> "重新授权";
+            case "reminder" -> "超期提醒";
             default -> "创建授权";
         };
         LinearLayout form=m.box(false);
-        if(!adding)form.addView(m.text(row.optString("name"),16,INK,true));
+        if(!adding){
+            form.addView(m.text(row.optString("name"),16,INK,true));
+            details(form,row.optString("agent")+" / "+row.optString("task"));
+            if(management&&"revoke".equals(action))
+                details(form,"已收 "+row.optInt("article_count")+" 篇。之后可在已撤销列表中重新授权，续接此栏目。");
+        }
         details(form,switch(action){
             case "widget_on" -> "桌面组件可能显示私人标题和简讯，旁人也能看到。";
             case "widget_off" -> "不影响投递。本机会清空组件缓存并重新加载，其他设备需等待同步。";
-            case "revoke" -> "立即停止新投递并关闭桌面展示，已有文章保留。";
+            case "revoke" -> "撤销后，此栏目的旧密钥永久失效，停止新投递并关闭桌面展示。已收文章保留。"+
+                    (management?"若只是暂时停收，建议使用暂停功能。":"");
+            case "pause" -> "暂停接收新投递，保留历史文章、桌面设置和原密钥。请同步暂停助手，暂停期间未送达的批次需在发送端复核。";
+            case "resume" -> "恢复后助手可用原密钥继续投递。请确认助手也已恢复，暂停期间未送达的批次需在发送端复核。";
+            case "reauthorize" -> "签发新密钥，续接原栏目并保留历史文章。旧密钥永久失效。请把新配置交给助手，未送达批次请在发送端复核。";
+            case "reminder" -> "超过所选时间未收到投递时，在授权页提示。仅根据收件时间估算。";
             case "rotate" -> "旧密钥立即失效，需要把新配置重新交给助手。";
             default -> "填写栏目名称即可，助手和任务标识已自动生成。新栏目默认不在桌面展示。";
         });
@@ -115,7 +192,18 @@ final class AgentPage extends AccountPage {
             form.addView(expand);form.addView(ids);ids.setVisibility(View.GONE);
             details(ids,"以小写字母开头，限 48 位，可含数字、下划线和连字符。");
         }
-        boolean sensitive=adding||"rotate".equals(action);
+        RadioGroup choices=new RadioGroup(m);
+        if("reminder".equals(action)){
+            for(int hours:HOURS){
+                RadioButton choice=new RadioButton(m);choice.setId(View.generateViewId());
+                choice.setText(hours==0?"关闭":hours+" 小时");choice.setTag(hours);
+                choice.setMinHeight(m.dp(44));choices.addView(choice);
+                if(hours==row.optInt("remind_hours",48))choices.check(choice.getId());
+            }
+            form.addView(choices);
+        }
+        boolean issuing=adding||"rotate".equals(action)||"reauthorize".equals(action);
+        boolean sensitive=issuing||"pause".equals(action)||"resume".equals(action)||"reminder".equals(action);
         EditText secret=sensitive?password(form):null;
         AlertDialog dialog=dialog(title,form,adding?"生成配置":title,"revoke".equals(action),()->{if(secret!=null)secret.setText("");});
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
@@ -133,6 +221,9 @@ final class AgentPage extends AccountPage {
                 }
             }
             if(sensitive&&secret.length()==0){secret.setError("请输入当前密码");return;}
+            View choice=choices.findViewById(choices.getCheckedRadioButtonId());
+            Integer hours=choice==null?null:(Integer)choice.getTag();
+            if("reminder".equals(action)&&hours==null){m.toast("请选择提醒间隔");return;}
             String password=sensitive?secret.getText().toString():null;
             if(sensitive)secret.setText("");
             dialog.dismiss();
@@ -142,6 +233,7 @@ final class AgentPage extends AccountPage {
                 JSONObject body=new JSONObject().put("password",password);
                 if(adding)body.put("name",heading).put("agent",sender).put("task",job);
                 else body.put("action",action);
+                if(hours!=null)body.put("hours",hours);
                 JSONObject reply=request(path,body);
                 // 即使已经离开授权页，成功收回的展示权限也要立即在本机生效。
                 if("widget_off".equals(action)||"revoke".equals(action))Shelf.hidePrivate(hub,session);
@@ -151,11 +243,14 @@ final class AgentPage extends AccountPage {
                 JSONObject saved=publicRow(result);
                 entries.remove(row);entries.add(0,saved);render();
                 message(adding?"已创建授权":title+"成功",false);
-                if(adding||"rotate".equals(action))offer(result);
+                if(issuing)offer(result);
                 else if("widget_on".equals(action))Shelf.refresh(m);
             },e->{
                 busy=false;create.setEnabled(available);
-                message(Hub.message(e),true);m.toast(Hub.message(e));
+                String error=Hub.message(e);
+                if("reauthorize".equals(action)&&e instanceof Hub.Problem p&&p.status==409)
+                    error="无法重新授权，请检查同名栏目、已有任务授权及授权数量上限。";
+                message(error,true);m.toast(error);
             });
         });
     }
@@ -229,7 +324,7 @@ final class AgentPage extends AccountPage {
                 "只把以下配置保存在 "+folder+"（仅本人可读写，Linux 文件权限 600），不要公开或转发密钥。\n"+
                 "grant.json\n"+grant+"\nhub.json\n"+config+"\n"+
                 kit+"\n按"+(legacy?"随包示例":" sample.json")+" 在配置目录生成 report.json，agent_id="+agent+"，task_id="+task+
-                "，每批使用唯一 batch_id，重试不改原批次。先用虚构内容试投并反馈回执。\n"+
+                "。先复核发送端旧队列中未送达的批次，重试不改原批次。每次新试投使用虚构内容、新的 batch_id 和新的条目 id，勿复用示例 sample-001。请反馈回执。\n"+
                 "python -B agent_sender.py "+(external?"--remote ":"")+"--personal-profile "+folder+"grant.json --hub-config "+folder+"hub.json "+
                 "--queue "+folder+"daily.sqlite --input "+folder+"report.json";
     }

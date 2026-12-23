@@ -83,16 +83,112 @@ def _initialize(c):
     return owner
 
 
-def _public(row):
-    return dict(id=row['id'],agent=row['agent'],task=row['task'],name=row['name'],
-                active=bool(row['active']),widget=bool(row['widget']))
+def _state(row):
+    # 暂停保留原密钥材料，但所有版本的接收器都只接受 active=1。
+    if row['active']:
+        return 'active'
+    return 'paused' if row['salt'] and row['key_hash'] else 'revoked'
+
+
+DEFAULT_HOURS=48
+HOURS=(0,24,48,72,168)
+
+
+def _settings(c):
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_reminders'").fetchone():
+        return {}
+    return {r['grant_id']:(r['hours'],r['started']) for r in c.execute('SELECT * FROM agent_reminders')}
+
+
+def _remind(c,gid,hours):
+    if type(hours) is not int or hours not in HOURS:
+        raise ValueError()
+    c.execute('''CREATE TABLE IF NOT EXISTS agent_reminders(
+        grant_id TEXT PRIMARY KEY REFERENCES agent_grants(id) ON DELETE CASCADE,
+        hours INTEGER NOT NULL,started INTEGER NOT NULL)''')
+    c.execute('''INSERT INTO agent_reminders VALUES(?,?,?)
+                 ON CONFLICT(grant_id) DO UPDATE SET hours=excluded.hours''',(gid,hours,store.now()))
+
+
+def _sources(c,counts=True):
+    # 只返回当前库中的 Agent 来源。last_success 由收到新批次的事务写入，重放不会刷新。
+    count="(SELECT count(*) FROM items i WHERE i.source=s.id AND i.active)" if counts else "0"
+    return {r['url']:r for r in c.execute(f"""SELECT s.name,s.url,s.enabled,s.last_success,
+            {count} article_count FROM sources s WHERE s.category='agent'""")}
+
+
+def _activity(source,hours,started=0,active=True):
+    last=source['last_success'] if source else 0
+    enabled=not source or bool(source['enabled'])
+    since=last or started
+    return dict(article_count=source['article_count'] if source else 0,last_delivery=last,
+                source_enabled=enabled,remind_hours=hours,
+                overdue=bool(active and enabled and hours and since and store.now()-since>=hours*3600))
+
+
+def _public(row,sources,settings):
+    state=_state(row)
+    hours,started=settings.get(row['id'],(DEFAULT_HOURS,0))
+    source=sources.get(PREFIX+row['id'])
+    return dict(id=row['id'],agent=row['agent'],task=row['task'],name=source['name'] if source else row['name'],
+                active=bool(row['active']),widget=bool(row['widget']),state=state,
+                **_activity(source,hours,started,state=='active'))
+
+
+def _personal(c,sources,active_only=False):
+    owner=_owner(c)
+    if not owner:
+        return []
+    settings=_settings(c)
+    sql='SELECT * FROM agent_grants WHERE owner=?'
+    if active_only:
+        sql+=' AND active=1'
+    return [_public(r,sources,settings) for r in c.execute(sql+' ORDER BY rowid DESC',(owner,))]
+
+
+def _site(sources):
+    # 站点策略/凭据在独立接收器上。仅在原库展示实际产生过的栏目，绝不反查其他账户。
+    if not store.original_space():
+        return []
+    channels=[]
+    for url,source in sources.items():
+        match=re.fullmatch(r'local:agent:(?:lan:)?([A-Za-z0-9_.-]{1,96}):([A-Za-z0-9_.-]{1,96})',url)
+        if match:
+            channels.append(dict(agent=match[1],task=match[2],name=source['name'],
+                                 **_activity(source,DEFAULT_HOURS)))
+    return sorted(channels,key=lambda r:r['last_delivery'],reverse=True)
+
+
+def overview(c,*,active_only=False):
+    if not _reader(c):
+        return dict(management=True,site_channels=[],grants=[])
+    sources=_sources(c,not active_only)
+    return dict(management=True,site_channels=_site(sources),
+                grants=_personal(c,sources,active_only))
 
 
 def list_grants(c):
-    owner=_owner(c)
-    if not owner or not _reader(c):
-        return []
-    return [_public(r) for r in c.execute('SELECT * FROM agent_grants WHERE owner=? ORDER BY rowid DESC',(owner,))]
+    return overview(c)['grants']
+
+
+def overdue_count(c):
+    view=overview(c,active_only=True)
+    return sum(row['overdue'] for row in view['grants']+view['site_channels'])
+
+
+def _result(c,gid):
+    row=c.execute('SELECT * FROM agent_grants WHERE id=?',(gid,)).fetchone()
+    return _public(row,_sources(c),_settings(c))
+
+
+def _reserve_slot(c,agent,task):
+    # 暂停占用原任务槽。旧版回切期间如发生冲突，恢复时仍需再次核对。
+    count,duplicate=c.execute("""SELECT count(*),sum(agent=? AND task=?) FROM agent_grants
+                                WHERE active=1 OR (salt<>'' AND key_hash<>'')""",(agent,task)).fetchone()
+    if duplicate:
+        raise inbox.Conflict('duplicate_grant')
+    if count>=MAX_ACTIVE:
+        raise inbox.Conflict('grant_limit')
 
 
 def _issue(c,row):
@@ -102,7 +198,7 @@ def _issue(c,row):
     salt=secrets.token_hex(32)
     key=_key(master,dict(row,salt=salt))
     c.execute('UPDATE agent_grants SET salt=?,key_hash=? WHERE id=?',(salt,store.digest(key),row['id']))
-    return dict(_public(row),key=key)
+    return dict(_result(c,row['id']),key=key)
 
 
 def create(c,agent,task,name):
@@ -110,12 +206,10 @@ def create(c,agent,task,name):
         raise ValueError()
     name=wire.string(name,60).strip()
     owner=_initialize(c)
-    if c.execute('SELECT count(*) FROM agent_grants WHERE active=1').fetchone()[0]>=MAX_ACTIVE:
-        raise inbox.Conflict('grant_limit')
-    if c.execute('SELECT 1 FROM agent_grants WHERE active=1 AND agent=? AND task=?',(agent,task)).fetchone():
-        raise inbox.Conflict('duplicate_grant')
+    _reserve_slot(c,agent,task)
     gid=secrets.token_hex(16)
     c.execute("INSERT INTO agent_grants VALUES(?,?,?,?,?,'','',0,1)",(gid,owner,agent,task,name))
+    _remind(c,gid,DEFAULT_HOURS)
     return _issue(c,c.execute('SELECT * FROM agent_grants WHERE id=?',(gid,)).fetchone())
 
 
@@ -127,23 +221,52 @@ def _desktop(c,gid,allow):
         c.execute('DELETE FROM inbox_allowed WHERE item IN ('+query+')',(PREFIX+gid,))
 
 
-def change(c,gid,action):
+def change(c,gid,action,*,hours=None):
     owner=_owner(c)
     if not owner or not _reader(c) or not isinstance(gid,str):
         raise ValueError()
-    row=c.execute('SELECT * FROM agent_grants WHERE owner=? AND id=? AND active=1',(owner,gid)).fetchone()
+    row=c.execute('SELECT * FROM agent_grants WHERE owner=? AND id=?',(owner,gid)).fetchone()
     if not row:
         raise ValueError()
-    if action=='rotate':
+    state=_state(row)
+    if action=='reauthorize':
+        if state!='revoked':
+            raise inbox.Conflict('grant_state')
+        _reserve_slot(c,row['agent'],row['task'])
+        # 复用 gid，保持来源、回执、条目和修订空间不变。绝不恢复旧密钥或桌面权限。
+        c.execute('UPDATE agent_grants SET active=1,widget=0 WHERE id=?',(gid,))
+        _remind(c,gid,_settings(c).get(gid,(DEFAULT_HOURS,0))[0])
+        c.execute('UPDATE agent_reminders SET started=? WHERE grant_id=?',(store.now(),gid))
         return _issue(c,row)
-    if action=='revoke':
+    if state=='revoked':
+        raise ValueError()
+    if action=='pause' and state=='active':
+        c.execute('UPDATE agent_grants SET active=0 WHERE id=?',(gid,))
+    elif action=='resume' and state=='paused':
+        if c.execute('SELECT 1 FROM agent_grants WHERE active=1 AND agent=? AND task=?',
+                     (row['agent'],row['task'])).fetchone():
+            raise inbox.Conflict('duplicate_grant')
+        if c.execute('SELECT count(*) FROM agent_grants WHERE active=1').fetchone()[0]>=MAX_ACTIVE:
+            raise inbox.Conflict('grant_limit')
+        master=_master()
+        if not master or not hmac.compare_digest(store.digest(_key(master,row)),row['key_hash']):
+            raise inbox.Conflict('key_unavailable')
+        c.execute('UPDATE agent_grants SET active=1 WHERE id=?',(gid,))
+    elif action=='reminder':
+        _remind(c,gid,hours)
+    elif action=='revoke':
         c.execute("UPDATE agent_grants SET active=0,salt='',key_hash='',widget=0 WHERE id=?",(gid,))
-    elif action in ('widget_on','widget_off'):
+        _desktop(c,gid,False)
+    elif action=='rotate' and state=='active':
+        return _issue(c,row)
+    elif action in ('widget_on','widget_off') and state=='active':
         c.execute('UPDATE agent_grants SET widget=? WHERE id=?',(action=='widget_on',gid))
+        _desktop(c,gid,action=='widget_on')
+    elif action in ('pause','resume'):
+        raise inbox.Conflict('grant_state')
     else:
         raise ValueError()
-    _desktop(c,gid,action=='widget_on')
-    return dict(_public(row),active=action!='revoke',widget=action=='widget_on')
+    return _result(c,gid)
 
 
 def revoke_all(c):
@@ -156,6 +279,8 @@ def revoke_all(c):
 def purge(c):
     if _exists(c):
         revoke_all(c)
+        if _settings(c):
+            c.execute('DELETE FROM agent_reminders')
         c.execute('DELETE FROM agent_grants')
         c.execute('DELETE FROM agent_owner')
 

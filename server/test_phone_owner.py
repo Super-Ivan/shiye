@@ -228,6 +228,16 @@ class PhoneOwner(unittest.TestCase):
             self.assertTrue(self.inner('grants')['grants'][0]['active'])
         self.assertTrue(self.inner(path,dict(action='widget_on'))['widget'])
         self.assertFalse(self.inner(path,dict(action='revoke'))['active'])
+        self.inner(path,dict(action='reauthorize'),400)
+        with patch.dict(os.environ,HUB_PUBLIC_DELIVERY='0'):
+            self.inner(path,dict(action='reauthorize',password=self.password),403)
+        renewed=self.inner(path,dict(action='reauthorize',password=self.password))
+        self.assertEqual(renewed['id'],created['id'])
+        self.assertNotEqual(renewed['key'],new['key'])
+        self.assertNotIn(setup.LAN,repr(renewed))
+        self.assertEqual(self.inner(path,dict(action='pause',password=self.password))['state'],'paused')
+        self.inner(path,dict(action='resume'),400)
+        self.assertEqual(self.inner(path,dict(action='resume',password=self.password))['state'],'active')
 
     @unittest.skipUnless(shutil.which('openssl'),'temporary TLS certificate')
     def test_warm_read_rechecks_and_rotates(self):

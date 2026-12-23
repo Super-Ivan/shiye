@@ -56,6 +56,31 @@ class PersonalHTTP(unittest.TestCase):
     def change(self,action):
         return self.request(self.path,self.member,dict(action=action,password=self.password))
 
+    def test_manage_requires_password_and_reminder_respects_account(self):
+        self.send()
+        for action in ('pause','resume','reauthorize','reminder'):
+            self.request(self.path,self.member,dict(action=action),status=400)
+        self.request(self.path,self.member,dict(action='pause',password='wrong'),status=400)
+        self.request(self.path,self.member,dict(action='reminder',hours=1,password=self.password),status=400)
+        self.request(self.path,self.member,dict(action='reminder',hours=24,password=self.password))
+        self.assertEqual(self.change('pause')['state'],'paused')
+        self.send(401)
+        self.change('resume')
+        self.send(200)
+        self.change('revoke')
+        self.send(401)
+        old=self.grant
+        self.grant=self.change('reauthorize')
+        self.assertEqual(self.grant['id'],old['id'])
+        self.assertNotEqual(self.grant['key'],old['key'])
+        self.assertEqual(self.grant['remind_hours'],24)
+        self.send(200)
+        with store.use('alice'),store.db(True) as c:
+            c.execute("UPDATE sources SET last_success=? WHERE category='agent'",(store.now()-86401,))
+        self.assertEqual(self.request('/api/v1/sources',self.phone)['agent_overdue'],1)
+        self.change('pause')
+        self.assertNotIn('agent_overdue',self.request('/api/v1/sources',self.phone))
+
     def test_scopes(self):
         self.request(self.grant_path,self.owner,status=403)
         self.request(self.grant_path,self.phone,status=401)
@@ -163,6 +188,20 @@ class PersonalHTTP(unittest.TestCase):
                 agent_sender.add(db,self.raw)
                 agent_sender.flush(db,'demo',self.grant['key'],transport)
                 self.assertEqual(db.execute('SELECT state FROM outbox').fetchone()[0],'sent')
+                self.change('pause')
+                next_data=dict(test_agent_grants.sample(),batch_id='next')
+                next_data['items'][0]['id']='second'
+                next_key=agent_sender.add(db,wire.encode(next_data))
+                agent_sender.flush(db,'demo',self.grant['key'],transport)
+                self.assertEqual(db.execute('SELECT state FROM outbox WHERE id=?',(next_key,)).fetchone()[0],'review')
+                self.change('revoke')
+                fresh=self.change('reauthorize')
+                profile.update(key=fresh['key'],grant=fresh['id'])
+                agent_sender.bind(db,'submit',agent_sender.personal_scope(profile,config))
+                agent_sender.requeue(db,next_key)
+                agent_sender.flush(db,'demo',profile['key'],agent_sender.personal_transport(profile,config))
+                self.assertEqual(db.execute("SELECT count(*) FROM outbox WHERE state='sent'").fetchone()[0],2)
+                self.assertEqual(self.request(self.grant_path,self.member)['grants'][0]['article_count'],2)
             finally:
                 server.shutdown()
                 t.join()

@@ -52,6 +52,123 @@ class PersonalDelivery(unittest.TestCase):
             self.assertTrue(wire.verify_receipt(grant['key'],result,data))
         return result
 
+    def test_reauthorize_reuses_source_receipt_history_and_state(self):
+        old=self.issue()
+        self.update(old,'widget_on')
+        receipt=self.deliver(old)
+        with store.use('alice'),store.db(True) as c:
+            item=c.execute('SELECT id,source FROM items').fetchone()
+            c.execute('INSERT INTO state(id,read,starred) VALUES(?,1,1)',(item['id'],))
+            c.execute("INSERT INTO source_options(id,label) VALUES(?,'日报')",(item['source'],))
+            c.execute("UPDATE sources SET name='自选名' WHERE id=?",(item['source'],))
+        self.assertEqual(self.update(old,'revoke')['state'],'revoked')
+        with self.assertRaises(ValueError):
+            self.update(old,'resume')
+        with store.use('bobby'),store.db(True) as c:
+            with self.assertRaises(ValueError):
+                grants.change(c,old['id'],'reauthorize')
+        renewed=self.update(old,'reauthorize')
+        self.assertEqual(renewed['id'],old['id'])
+        self.assertEqual(renewed['name'],'自选名')
+        self.assertNotEqual(renewed['key'],old['key'])
+        self.assertEqual((renewed['article_count'],renewed['state'],renewed['widget']),(1,'active',False))
+        self.deliver(old,status=401)
+        self.assertEqual(self.deliver(renewed,status=200)['receipt_id'],receipt['receipt_id'])
+        self.deliver(renewed,dict(sample(),title='冲突'),status=409)
+        revision=dict(sample()['items'][0],revision=2,body='修订')
+        fresh=dict(revision,id='b',revision=1)
+        result=self.deliver(renewed,dict(sample(),batch_id='next',items=[revision,fresh]))
+        self.assertEqual((result['counts']['created'],result['counts']['updated']),(1,1))
+        with store.use('alice'),store.db() as c:
+            self.assertEqual(tuple(c.execute("""SELECT i.source,i.revision,t.read,t.starred,s.name,o.label
+                FROM items i JOIN state t USING(id) JOIN sources s ON s.id=i.source
+                JOIN source_options o ON o.id=s.id WHERE i.id=?""",(item['id'],)).fetchone()),
+                (item['source'],2,1,1,'自选名','日报'))
+            self.assertEqual(c.execute('SELECT count(*) FROM inbox_reports').fetchone()[0],2)
+            self.assertEqual(c.execute('SELECT count(*) FROM inbox_members').fetchone()[0],3)
+            self.assertFalse(c.execute('SELECT 1 FROM inbox_allowed').fetchone())
+            self.assertEqual(grants.list_grants(c)[0]['article_count'],2)
+
+    def test_pause_holds_slot_and_revoke_all_invalidates_resume(self):
+        a=self.issue()
+        self.update(a,'widget_on')
+        paused=self.update(a,'pause')
+        self.assertEqual((paused['active'],paused['state'],paused['widget']),(False,'paused',True))
+        self.deliver(a,status=401)
+        with self.assertRaises(inbox.Conflict):
+            self.issue()
+        with patch.object(grants,'MAX_ACTIVE',1),self.assertRaises(inbox.Conflict):
+            self.issue(task='other')
+        with self.assertRaises(inbox.Conflict):
+            self.update(a,'reauthorize')
+        self.assertNotIn('key',self.update(a,'resume'))
+        self.deliver(a)
+        self.update(a,'pause')
+        with store.use('alice'),store.db(True) as c:
+            grants.revoke_all(c)
+            self.assertEqual(grants.list_grants(c)[0]['state'],'revoked')
+        with self.assertRaises(ValueError):
+            self.update(a,'resume')
+        self.deliver(a,status=401)
+
+    def test_reauthorization_collisions_and_old_database(self):
+        a=self.issue()
+        self.update(a,'revoke')
+        with store.use('alice'),store.db(True) as c:
+            c.execute('DROP TABLE agent_reminders')
+            self.assertEqual(grants.list_grants(c)[0]['remind_hours'],48)
+        other=self.issue()
+        with self.assertRaises(inbox.Conflict):
+            self.update(a,'reauthorize')
+        self.deliver(other)
+        self.update(other,'revoke')
+        self.issue(task='another')
+        with patch.object(grants,'MAX_ACTIVE',1),self.assertRaises(inbox.Conflict):
+            self.update(a,'reauthorize')
+        self.deliver(a,status=401)
+        def renew(_):
+            try:
+                return self.update(a,'reauthorize')
+            except inbox.Conflict:
+                return None
+        with ThreadPoolExecutor(2) as pool:
+            successful=[r for r in pool.map(renew,range(2)) if r]
+        self.assertEqual(len(successful),1)
+        self.deliver(successful[0])
+        self.deliver(a,status=401)
+
+    def test_site_only_in_primary_and_reminders_use_accepted_time(self):
+        t=store.now()
+        with patch.object(store,'now',return_value=t):
+            data=sample()
+            inbox.receive(data,{'name':'站点'},wire.validate(data))
+            inbox.receive(dict(data,task_id='weekly'),{'name':'其他'},wire.validate(data),lan_agent=True)
+            a=self.issue('main_reader')
+            self.deliver(a)
+            self.issue()
+        with store.use('main_reader'),store.db(True) as c:
+            grants.change(c,a['id'],'reminder',hours=24)
+            for value in [True,0.0,'24',12,None,[]]:
+                with self.assertRaises(ValueError):
+                    grants.change(c,a['id'],'reminder',hours=value)
+        with patch.object(store,'now',return_value=t+86400),store.use('main_reader'),store.db() as c:
+            view=grants.overview(c)
+            self.assertTrue(view['grants'][0]['overdue'])
+            self.assertEqual(len(view['site_channels']),2)
+            for site in view['site_channels']:
+                self.assertEqual((site['article_count'],site['last_delivery'],site['overdue']),(1,t,False))
+                self.assertNotIn('id',site)
+            self.assertEqual(grants.overdue_count(c),1)
+        with patch.object(store,'now',return_value=t+172801),store.use('main_reader'),store.db(True) as c:
+            self.assertEqual(grants.overdue_count(c),3)
+            grants.change(c,a['id'],'reminder',hours=0)
+            self.assertEqual(grants.overdue_count(c),2)
+            c.execute("UPDATE sources SET enabled=0 WHERE category='agent'")
+            self.assertEqual(grants.overdue_count(c),0)
+        with patch.object(store,'now',return_value=t+172801),store.use('alice'),store.db() as c:
+            self.assertFalse(grants.overview(c)['site_channels'])
+            self.assertEqual(grants.overdue_count(c),1)
+
     def test_idempotence_and_isolation(self):
         a,b=self.issue(),self.issue('bobby')
         receipt=self.deliver(a)

@@ -595,6 +595,7 @@ public final class ReaderCheck extends Instrumentation {
             if(manage){
                 checkManagement(feed,h);
                 PersonalCheck.check(this,feed,h,sample);
+                GrantUiCheck.check(this,feed,h,sample);
                 probeResult+="; personal data and grant";
             }
         }finally{runOnMainSync(()->{feed.hub=original;feed.finish();});waitForIdleSync();}

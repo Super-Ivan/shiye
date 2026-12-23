@@ -10,7 +10,7 @@ X 公开账号通过 FxEmbed 免费公共接口读取，必要时尝试 RSSHub �
 
 [架构与接口](docs/架构与接口.md) · [部署与配对](docs/部署与配对.md) · [协作与测试](docs/协作与测试.md) · [Hermes 投递](docs/Hermes投递.md)
 
-**Android 8+**　·　**0.39.1**　·　**Python / Flask / SQLite**
+**Android 8+**　·　**0.39.2**　·　**Python / Flask / SQLite**
 
 | 场景 | 动手入口 |
 | --- | --- |

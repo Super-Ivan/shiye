@@ -910,13 +910,13 @@ def personal_grants(gid=None):
         abort(403)
     if request.method in ('GET','HEAD'):
         with db() as c:
-            return dict(grants=agent_grants.list_grants(c),**_delivery())
+            return dict(**agent_grants.overview(c),**_delivery())
     return grant_response(gid,payload(),name)
 
 
 def grant_response(gid,data,name):
     config=None
-    if not gid or data.get('action')=='rotate':
+    if not gid or data.get('action') in ('rotate','reauthorize'):
         delivery=_delivery()
         if not delivery['endpoint']:
             return {'error':'delivery_unavailable'},403
@@ -938,7 +938,10 @@ def grant_response(gid,data,name):
 
 
 def edit_grant(gid,data,name):
-    if set(data)!=({'agent','task','name','password'} if not gid else {'action','password'}):
+    expected={'action','password'} if gid else {'agent','task','name','password'}
+    if gid and data.get('action')=='reminder':
+        expected.add('hours')
+    if set(data)!=expected:
         raise ValueError()
     with lock:
         if 'admin' in g and not valid_admin(g.admin):
@@ -951,7 +954,7 @@ def edit_grant(gid,data,name):
         try:
             with db(True) as c:
                 if gid:
-                    return agent_grants.change(c,gid,data['action'])
+                    return agent_grants.change(c,gid,data['action'],hours=data.get('hours'))
                 return agent_grants.create(c,data['agent'],data['task'],data['name'])
         except inbox.Conflict as exc:
             return {'error':str(exc)},409
@@ -1036,7 +1039,7 @@ def self_action(path,method,data):
         gid=path[12:] or None
         if method=='GET' and not gid and not data:
             with db() as c:
-                return dict(grants=agent_grants.list_grants(c),**_delivery())
+                return dict(**agent_grants.overview(c),**_delivery())
         if method!='POST':
             abort(403)
         if gid and set(data)=={'action'} and data['action'] in ('widget_on','widget_off','revoke'):
@@ -1518,6 +1521,11 @@ def sources():
         usage=quota.info(c)
         filters=x_sources.preferences(c)
         partial=x_sources.partial_ids(c)
+        alerts={}
+        if ('key' in g and (not personal or g.get('account_read')) and mobile_access.password_device(c,g.key)):
+            overdue=agent_grants.overdue_count(c)
+            if overdue:
+                alerts['agent_overdue']=overdue
         if g.get('account_read'):
             # 保留订阅编辑合同的版本号，受限来源仅作只读导航，不暴露投递地址。
             protected=private_groups(c)
@@ -1532,9 +1540,9 @@ def sources():
                 entries.append(entry)
             return dict(sources=entries,groups=groups,group_version=version,
                         group_ids={name:keys[name] for name in groups if name in keys},
-                        read_only_groups=sorted(protected),account_read=True,manage=True,supports_pending=True,supports_x_filters=True)
+                        read_only_groups=sorted(protected),account_read=True,manage=True,supports_pending=True,supports_x_filters=True,**alerts)
         return {'supports_pending':True,'supports_x_filters':True,'sources':[describe(r,usage,filters,partial) for r in rows if not personal or r['category']=='subscription'],
-                **({'manage':True} if personal else {}),'groups':groups,'group_version':version,
+                **alerts,**({'manage':True} if personal else {}),'groups':groups,'group_version':version,
                 'group_ids':{name:keys[name] for name in groups if name in keys}}
 
 

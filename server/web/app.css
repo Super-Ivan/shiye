@@ -135,11 +135,14 @@ dialog.pairing h2{color:#006855;letter-spacing:.1em;font:700 clamp(24px,7vw,36px
 #profileHint{margin:10px 0;color:#9a361c}
 
 #grants p{margin:8px 0 12px}
-#grants label,#grantList small{font-size:14px}
-#grantList small{display:block;letter-spacing:0;font-weight:400;color:#536965}
+#grants label,#grants section small{font-size:14px}
+#grants section small{display:block;letter-spacing:0;font-weight:400;color:#536965}
+#grants section .sourceTools{margin-top:10px}
+#grants h3{margin:18px 0 8px;font-size:17px}
+#grants .overdue{display:inline-block;border-radius:6px;background:#fff0dd;color:#95360f;font-size:14px;padding:2px 8px;margin-right:8px}
 #grantForm,#grantResult{margin:12px 0;padding:14px;border-radius:10px;background:#f6f8f4;overflow-wrap:anywhere}
 #grantResult{background:#ebf6ef}
-#grantForm input{display:block;width:100%;margin:4px 0 10px}
+#grantForm input,#grantHours{display:block;width:100%;margin:4px 0 10px}
 .grantNames{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:0 12px}
 #grantConfig{display:block;white-space:pre-wrap;user-select:all;font:14px/1.5 monospace}
 #grantNote:not([role=alert]){color:#006855}

@@ -174,7 +174,9 @@ async function api(path,data,retry=true){
     if(path.startsWith("/admin/grants")){
       if(r.status===403)throw Object.assign(Error("个人投递暂不可用。"),{status:403});
       const hint={invalid_input:"请核对助手标识、任务标识与栏目名称，或重新展开个人投递。",
-        duplicate_grant:"已有该任务的授权，请核对列表。",grant_limit:"投递授权已达上限。"}[reason.error];
+        duplicate_grant:"同一助手和任务已有授权，请核对列表，避免重复授权。",grant_limit:"投递授权已达上限。",
+        grant_state:"授权状态已变化，请重新展开个人投递并核对。",
+        key_unavailable:"暂时无法签发密钥，请联系管理员检查投递配置。"}[reason.error];
       if(hint)throw Error(hint);
     }
     if(reason.error==="quota_exceeded"){
