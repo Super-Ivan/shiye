@@ -235,7 +235,7 @@ class AccountReading(unittest.TestCase):
         self.inner(report, credential=renewed['direct_token'], expected=(401,403))
         self.assertEqual(self.lan(report)['markdown'],'## legacy')
 
-    def through_tls(self, path):
+    def through_tls(self, path, body=None):
         """模拟两端的内层 TLS，使用备用线路凭据读取跨多条 TLS 记录的内容。"""
         crt, key = self.root / 'test.crt', self.root / 'test.key'
         subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
@@ -269,8 +269,8 @@ class AccountReading(unittest.TestCase):
             except ssl.SSLWantReadError:
                 pump()
         self.assertEqual(json.loads(tls.read(2048))['origin'], BACKUP)
-        payload = dict(path='account/' + path, method='GET',
-                       credential=self.routes['backup_token'], body={})
+        payload = dict(path='account/' + path, method='GET' if body is None else 'POST',
+                       credential=self.routes['backup_token'], body={} if body is None else body)
         tls.write(login_transport.frame(payload))
         pump()
         self.assertFalse(channel)
@@ -280,6 +280,19 @@ class AccountReading(unittest.TestCase):
             self.assertTrue(chunk)
             result.extend(chunk)
         return json.loads(result)
+
+    @unittest.skipUnless(shutil.which('openssl'), 'OpenSSL required for temporary TLS certificate')
+    def test_unread_inside_connect(self):
+        page = self.through_tls('unread', {})
+        self.assertGreater(page['count'],0)
+        self.assertNotIn('url',page['items'][0])
+        self.assertNotIn('body',page['items'][0])
+        key=page['items'][0]['id']
+        marked=self.through_tls('unread',dict(action='mark',ids=[key]))
+        self.assertTrue(self.lan('items/'+key)['read'])
+        changed=self.through_tls('unread',dict(action='undo',undo=marked['undo']))
+        self.assertEqual(changed['ids'],[key])
+        self.assertFalse(self.lan('items/'+key)['read'])
 
     @unittest.skipUnless(shutil.which('openssl'), 'OpenSSL required for temporary TLS certificate')
     def test_private_report_inside_connect(self):

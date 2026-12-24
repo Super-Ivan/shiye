@@ -31,6 +31,7 @@ final class ReadingPager {
         final TextView note=m.text("",14,Main.MUTED,false);
         final ListView list=new ReadingList(m,ReadingPager.this);
         final Main.Cards adapter;
+        TextView organize;
         final ArrayList<JSONObject> rows;
         final String key;
         String next="";
@@ -43,12 +44,24 @@ final class ReadingPager {
             list.setDivider(null);list.setVerticalScrollBarEnabled(false);list.setCacheColorHint(Color.TRANSPARENT);
             adapter=m.new Cards(rows,key);
             if(adapter.hot!=null)root.addView(adapter.hot.bar,0);
+            if("unread".equals(key)){
+                organize=m.action("整理未读  ›",()->{
+                    if(m.pager==ReadingPager.this&&current==this&&session.equals(m.hub.generation()))
+                        UnreadDesk.show(m);
+                });
+                organize.setTag("unreadDesk");
+                organize.setBackground(m.round(Main.MINT,12));
+                organize.setVisibility(View.GONE);
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(Main.MATCH,Main.WRAP);
+                lp.setMargins(m.dp(16),m.dp(8),m.dp(16),0);
+                root.addView(organize,0,lp);
+            }
             list.setAdapter(adapter);m.watchBottom(list);
             m.add(root,list,Main.MATCH,0,1);
             host.addView(root,new FrameLayout.LayoutParams(-1,-1));
         }
         void attach(){
-            m.list=list;m.note=note;m.cards=adapter;m.items=rows;
+            m.list=list;m.note=note;m.cards=adapter;m.items=rows;m.unreadAction=organize;
             m.cacheKey=ReadingSections.route(key);
         }
         void restore(){
@@ -56,6 +69,7 @@ final class ReadingPager {
             if(m.hub.routesEnabled()||!m.hub.canReadLocalList())return;
             JSONObject snapshot=m.hub.cached(ReadingSections.route(key));
             if(adapter.hot!=null)snapshot=adapter.hot.prepare(snapshot);
+            if(organize!=null&&snapshot.has("unread_total"))organize.setVisibility(View.VISIBLE);
             JSONArray data=snapshot.optJSONArray("items");
             if(data==null)return;
             cached=true;

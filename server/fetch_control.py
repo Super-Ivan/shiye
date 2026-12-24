@@ -128,7 +128,7 @@ def _load(kind, load, reserve, background, metadata):
             lane.release()
 
 
-def coordinated(kind, url, load, reserve, *, preview=False, background=False):
+def coordinated(kind, url, load, reserve, *, preview=False, background=False, catalog=False):
     # 仅后台抓取的明确公开源可跨账号复用。身份、配额和预览仍独立。
     shared=background and (url in discovery_catalog.PUBLIC_RSS or
                            public_content.eligible(url.split(':',3)[-1] if url.startswith('x:') else url))
@@ -136,30 +136,53 @@ def coordinated(kind, url, load, reserve, *, preview=False, background=False):
         reserve()
         reserve=lambda:None
     key = (store.DATA, None if shared else store.space.get(), feeds.digest(url))
+    flight = (key, catalog)
     with _lock:
         while _cache and next(iter(_cache.values()))[0] <= monotonic():
             _cache.popitem(last=False)
-        if shared and key in _cache and store.space.get() in _cache[key][2]:
+        # 目录禁止跳转，只接受同策略的结果。普通订阅可单向复用目录预览。
+        cached = _cache.get(key)
+        if cached and catalog and not cached[3]:
+            cached = None
+        if shared and cached and store.space.get() in cached[2]:
             # 同一用户再次刷新需要重新核对上游，不能复用自己的旧时间线。
             del _cache[key]
-        if key in _cache:
+        elif cached:
             if shared:
-                _cache[key][2].add(store.space.get())
+                cached[2].add(store.space.get())
             _stats[kind]['reused'] += 1
-            return _cache[key][1]
-        future = _active.get(key)
+            return cached[1]
+        future = _active.get(flight)
         if future is None:
-            _active[key] = owner = Future()
+            _active[flight] = owner = Future()
+            pending = _active.get((key, True)) if shared and not catalog else None
         else:
             _stats[kind]['reused'] += 1
     if future is not None:
         return future.result(timeout=None if background else 8)
     try:
+        if pending is not None:
+            try:
+                result = pending.result()
+            except fxembed.NoUpdates:
+                raise
+            except Exception:
+                # 普通订阅已有独立在途任务，统一按原策略抓一次，不再扣配额。
+                pass
+            else:
+                with _lock:
+                    _stats[kind]['reused'] += 1
+                    cached = _cache.get(key)
+                    if cached and cached[1] is result:
+                        cached[2].add(store.space.get())
+                owner.set_result(result)
+                return result
         result = _load(kind, load, reserve, background, url.startswith(('handle:', 'short:')))
         with _lock:
             if shared or (preview and kind != 'rss'):
                 # 预览最多保留八份，每份最多 feeds.LIMIT 字节，最长 60 秒。
-                _cache[key] = (monotonic()+60, result, {store.space.get()})
+                _cache[key] = (monotonic()+60, result, {store.space.get()}, catalog)
+                _cache.move_to_end(key)
                 if len(_cache)>8:
                     _cache.popitem(last=False)
         owner.set_result(result)
@@ -169,7 +192,7 @@ def coordinated(kind, url, load, reserve, *, preview=False, background=False):
         raise
     finally:
         with _lock:
-            del _active[key]
+            del _active[flight]
 
 
 def timeline(url, reserve, flags=x_sources.DEFAULT, *, preview=False,background=False):
@@ -208,5 +231,5 @@ def rows(url, reserve, *, background=False, flags=x_sources.DEFAULT, catalog=Fal
             except (ValueError,AttributeError,TypeError):
                 pass
         return data, parsed, None
-    data, parsed, _ = coordinated(platform(url), url, load, reserve, background=background)
+    data, parsed, _ = coordinated(platform(url), url, load, reserve, background=background, catalog=catalog)
     return parsed if parsed is not None else feeds.parse(data,url)

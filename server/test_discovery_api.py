@@ -65,6 +65,8 @@ class CatalogAPI(unittest.TestCase):
         def entry(user):
             return next(r for r in self.request(PATH,user,{})['entries'] if r['id']=='sspai')
         self.assertTrue(entry(self.phone)['subscribed'])
+        self.assertEqual(entry(self.phone)['source_id'],result['id'])
+        self.assertNotIn('source_id',entry(self.headers))
         self.assertFalse(entry(self.headers)['subscribed'])
         self.assertNotIn('周末阅读',repr(entry(self.phone)))
         self.request(PATH,self.phone,self.form,status=409)

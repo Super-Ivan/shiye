@@ -39,6 +39,7 @@ final class DiscoverPage {
     }
 
     private void load(){
+        String query=search==null?"":search.getText().toString();
         panel.removeAllViews();
         TextView state=m.text("正在读取公开目录…",15,Main.MUTED,false);
         m.pad(state,4,16);panel.addView(state);
@@ -54,7 +55,7 @@ final class DiscoverPage {
                 panel.addView(m.action("重新加载",this::load));return;
             }
             panel.removeAllViews();
-            controls();filter();
+            controls();search.setText(query);
         },error->{
             state.setText(m.getString(R.string.catalog_failure,Hub.message(error)));
             panel.addView(m.action("重新加载",this::load));
@@ -209,7 +210,8 @@ final class DiscoverPage {
         boolean archived=entry.optBoolean("archived"),existing=archived||entry.optBoolean("subscribed");
         AlertDialog.Builder builder=new AlertDialog.Builder(m).setView(scroll).setNegativeButton(existing?"关闭":"取消",null);
         if(existing){
-            body.addView(m.text(archived?"已归档，可在「按来源 → 已归档」恢复":"已订阅，可在「按来源」查看",15,Main.GREEN,true));
+            if(entry.optInt("source_id")<=0)
+                body.addView(m.text(archived?"已归档，可在「按来源 → 已归档」恢复":"已订阅，可在「按来源」查看",15,Main.GREEN,true));
         }else builder.setPositiveButton("确认订阅",null);
         AlertDialog dialog=builder.create();
         dialog.setOnDismissListener(d->{
@@ -218,6 +220,10 @@ final class DiscoverPage {
         });
         m.sessionDialog=previewDialog=dialog;
         if(!existing)groups(body,dialog,entry,marker);
+        else if(entry.optInt("source_id")>0){
+            TextView jump=m.action(archived?"恢复订阅":"阅读此来源",()->openSource(dialog,entry));
+            jump.setTag("discoverOpen");jump.setBackground(m.round(Main.MINT,12));body.addView(jump);
+        }
         m.gap(body,12);m.line(body);m.gap(body,12);
         body.addView(m.text("近期标题",16,Main.INK,true));
         TextView preview=m.text("",14,Main.MUTED,false);
@@ -234,6 +240,31 @@ final class DiscoverPage {
         }
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         preview(dialog,entry.optString("id"),preview);
+    }
+
+    private void openSource(AlertDialog dialog,JSONObject entry){
+        int id=entry.optInt("source_id");
+        if(id<=0||!session.equals(m.hub.generation()))return;
+        View button=dialog.getWindow().getDecorView().findViewWithTag("discoverOpen");
+        button.setEnabled(false);
+        m.async(true,()->m.hub.call("sources","GET",null,session),result->{
+            if(!dialog.isShowing())return;
+            JSONArray sources=result.getJSONArray("sources");
+            for(int i=0;i<sources.length();i++){
+                JSONObject row=sources.getJSONObject(i);
+                if(id!=row.optInt("id")||!"subscription".equals(row.optString("category")))continue;
+                if(row.optBoolean("archived")!=entry.optBoolean("archived"))break;
+                dialog.dismiss();
+                if(row.optBoolean("archived"))SourceEditor.archive(m,row,false);
+                else if(!row.optBoolean("enabled"))SourceEditor.edit(m,row);
+                else{
+                    m.reset();m.source=id;m.sourceName=row.optString("name");
+                    m.site=PublicArchive.identify(row.optString("value"));m.tab=0;m.showFeed(false);
+                }
+                return;
+            }
+            dialog.dismiss();changed=true;load();m.toast("订阅状态已变更，已刷新目录");
+        },error->{button.setEnabled(true);if(dialog.isShowing())m.toast(Hub.message(error));});
     }
 
     private void preview(AlertDialog dialog,String id,TextView view){
@@ -315,7 +346,7 @@ final class DiscoverPage {
                 if(result.optLong("id")<=0)throw new JSONException("id");
                 changed=true;
                 if(!label.isEmpty())m.sourceLabels.add(label);
-                entry.put("subscribed",true);mark(marker,entry);
+                entry.put("subscribed",true).put("source_id",result.getInt("id"));mark(marker,entry);
                 dialog.dismiss();m.sourceRemoved();
                 m.toast(result.optBoolean("queued")?"已订阅，正在排队验证":
                         result.optBoolean("automatic")?"已订阅，等待自动验证":"已订阅，可在「按来源」查看验证状态");
@@ -323,10 +354,16 @@ final class DiscoverPage {
                 changed=true;
                 dialog.setCancelable(true);
                 for(View control:new View[]{group,input,v,dialog.getButton(-2)})control.setEnabled(true);
+                if(error instanceof Hub.Problem p&&"duplicate".equals(p.reason)){
+                    dialog.dismiss();
+                    m.toast("已在其他设备订阅，正在核对目录");
+                    load();
+                    return;
+                }
                 hint.setTextColor(Main.RED);
                 if(error instanceof Hub.Problem p&&p.status>=400&&p.status<500){
                     hint.setText(Hub.message(error));
-                    if(p.status==404||"duplicate".equals(p.reason))v.setEnabled(false);
+                    if(p.status==404)v.setEnabled(false);
                 }else hint.setText(m.getString(R.string.catalog_unconfirmed,Hub.message(error)));
             });
         }));

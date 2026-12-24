@@ -79,6 +79,7 @@ final class RoutePolicy {
 
     // 仅可通过单次端到端加密会话执行，不增加普通远程 HTTP 路由。
     static boolean accountRoute(String path,String method){
+        if("POST".equals(method))return "unread".equals(path);
         if("PATCH".equals(method))return path.matches(ITEM+"/state");
         if(!"GET".equals(method))return false;
         if(path.matches("reports/[0-9a-f]{32}"))return true;

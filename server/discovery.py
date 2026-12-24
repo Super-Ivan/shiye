@@ -98,10 +98,13 @@ def listing(c):
     entries = []
     for item, url in _catalog():
         match = 'url=? COLLATE NOCASE' if item['kind'] == 'telegram' else 'url=?'
-        row = c.execute("""SELECT coalesce(o.archived,0) FROM sources s
+        row = c.execute("""SELECT coalesce(o.archived,0),s.id FROM sources s
                            LEFT JOIN source_options o ON s.id=o.id WHERE """ + match, (url,)).fetchone()
         archived = row[0] if row else 2
-        entries.append(dict(item, subscribed=archived != 2, archived=archived == 1))
+        entry = dict(item, subscribed=archived != 2, archived=archived == 1)
+        if archived != 2:
+            entry['source_id'] = row[1]
+        entries.append(entry)
     return {'entries': entries}
 
 
@@ -119,6 +122,7 @@ class _Preview(NamedTuple):
     checked: int = 0
     status: str = 'unavailable'
     samples: tuple = ()
+    sampled: int = 0
 
     def titles(self, now):
         return self.samples if now < self.expires else ()
@@ -146,10 +150,11 @@ def _fetch(url, done):
     with _lock:
         now = monotonic()
         if samples:
-            _cache[url] = _Preview(now + 1800, now + 86400, int(time()), 'ok', samples)
+            stamp = int(time())
+            _cache[url] = _Preview(now + 1800, now + 86400, stamp, 'ok', samples, stamp)
         else:
             old = _cache.get(url, _Preview())
-            _cache[url] = _Preview(now + 300, old.expires, int(time()), 'unavailable', old.titles(now))
+            _cache[url] = _Preview(now + 300, old.expires, int(time()), 'unavailable', old.titles(now), old.sampled)
         del _running[url]
         done.set()
 
@@ -164,7 +169,8 @@ def preview(id):
         status = 'busy' if busy else cached.status
         if titles and status != 'ok':
             status = 'stale'
-        return dict(id=id, samples=list(titles), checked_at=cached.checked, status=status)
+        # 旧客户端把 checked_at 标为「上次预览」，失败时保留上次成功的标题时间。
+        return dict(id=id, samples=list(titles), checked_at=cached.sampled if titles else cached.checked, status=status)
 
     with _lock:
         now = monotonic()

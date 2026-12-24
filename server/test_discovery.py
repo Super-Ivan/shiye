@@ -47,7 +47,8 @@ class DiscoveryTest(unittest.TestCase):
                            dict(self.items[0], id='excluded', kind='x', value='sample')])
         rows = discovery.listing(a)['entries']
         self.assertEqual(len(rows), 12)
-        self.assertEqual(rows[:3], [dict(item, subscribed=i < 2, archived=i == 1)
+        self.assertEqual(rows[:3], [dict(item, subscribed=i < 2, archived=i == 1,
+                                        **({'source_id': i+1} if i<2 else {}))
                                     for i, item in enumerate(self.items[:3])])
         self.assertNotIn('private', str(rows))
         self.assertFalse(any(item['subscribed'] for item in discovery.listing(b)['entries']))
@@ -80,6 +81,15 @@ class DiscoveryTest(unittest.TestCase):
         response['samples'].clear()
         self.assertEqual(len(discovery.preview('0')['samples']), 3)
         self.assertEqual(self.download.call_count, 1)
+
+    def test_stale_preview_uses_last_successful_time(self):
+        with patch.object(discovery, 'time', return_value=10000):
+            self.assertEqual(discovery.preview('0')['checked_at'],10000)
+        self.clock.return_value=1801
+        self.download.side_effect=TimeoutError()
+        with patch.object(discovery, 'time', return_value=11801):
+            stale=discovery.preview('0')
+            self.assertEqual((stale['checked_at'],stale['status']),(10000,'stale'))
 
     def test_failure_cooldown_and_stale_expiry(self):
         self.assertEqual(discovery.preview('0')['samples'], ['Public'])

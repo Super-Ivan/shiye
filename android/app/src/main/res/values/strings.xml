@@ -19,4 +19,11 @@
     <string name="catalog_failure">暂时无法读取公开目录\n%1$s</string>
     <string name="catalog_picker">%1$s\u00a0 ▾</string>
     <string name="catalog_unconfirmed">未确认订阅，请先在「按来源」核对。%1$s</string>
+    <string name="unread_summary">%1$d 篇未读　·　筛选与整理  ›</string>
+    <string name="unread_action">筛选与整理  ›</string>
+    <string name="unread_all">共 %1$d 篇未读</string>
+    <string name="unread_scope">当前 %1$d 篇 · 全部 %2$d 篇</string>
+    <string name="unread_mark">标为已读（%1$d）</string>
+    <string name="unread_undo">已读 %1$d 篇　撤销（%2$d 秒）</string>
+    <string name="unread_source">%1$s%2$s  ·  %3$s</string>
 </resources>

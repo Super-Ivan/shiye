@@ -57,7 +57,7 @@ public class Main extends ReaderActivity {
     PersonalPage personalPage;
 
     private void closeSensitiveDialog(){
-        if(("agent".equals(page)||"personal".equals(page)||"sources".equals(page))&&sessionDialog!=null){
+        if(("agent".equals(page)||"personal".equals(page)||"sources".equals(page)||"unreadDesk".equals(page))&&sessionDialog!=null){
             sessionDialog.dismiss();sessionDialog=null;
         }
     }
@@ -93,6 +93,21 @@ public class Main extends ReaderActivity {
     boolean offline;
     private long feedNetwork=-1;
     private boolean feedRemote;
+    UnreadDesk.State unreadDesk;
+    UnreadDesk deskView;
+    private boolean fromUnreadDesk;
+    TextView unreadAction;
+    private boolean supportsUnread;
+
+    void invalidateUnread(){
+        tabPages.clear();
+        Shelf.refresh(this);
+    }
+    void openDeskItem(JSONObject row){
+        if(!"unreadDesk".equals(page))return;
+        fromUnreadDesk=true;
+        detail(row.optString("id"));
+    }
     boolean checkingCache;
     long lastCheck;
     JSONObject opened;
@@ -107,6 +122,11 @@ public class Main extends ReaderActivity {
         finally{switchingTab=false;}
     }
     void begin(String name){
+        unreadAction=null;deskView=null;
+        if(!"unreadDesk".equals(name)&&!"detail".equals(name)){
+            unreadDesk=null;
+            fromUnreadDesk=false;
+        }
         if(!"connections".equals(name))connectionExpanded=false;
         if(!"feed".equals(name))tabPages.clear();
         cancelReadTap();
@@ -264,6 +284,11 @@ public class Main extends ReaderActivity {
         long current=hub.network();
         if(current==watched)return;
         watched=current;tabPages.clear();
+        unreadDesk=null;
+        if("unreadDesk".equals(page)&&hub.paired()){
+            PublicLogin.clearReads();
+            UnreadDesk.show(this);return;
+        }
         if("feed".equals(page)&&feedNetwork!=current&&!hub.offlineNames()){
             feedComplete=false;revealNames(false);
         }
@@ -359,7 +384,12 @@ public class Main extends ReaderActivity {
         super.onRestart();
         if(!hub.paired()){checkSession();return;}
         if("pair".equals(page)||"personal".equals(page)||"agent".equals(page))return;
-        if("connections".equals(page))connections();
+        if("unreadDesk".equals(page)){
+            if(deskView!=null&&deskView.stillCurrent())return;
+            unreadDesk=null;
+            UnreadDesk.show(this);
+        }
+        else if("connections".equals(page))connections();
         else if("checks".equals(page))checks();
         else if(searchField!=null&&(feedNetwork!=hub.network()||!feedBinding.equals(hub.routeBinding()))){
             recheckSearch(hub.network());
@@ -406,8 +436,12 @@ public class Main extends ReaderActivity {
         if(page.equals("agent")){sources();return;}
         if(page.equals("connections")){home();return;}
         if(page.equals("checks")){connections();return;}
+        if(page.equals("unreadDesk")){
+            selected="";tabPages.clear();showFeed(false);return;
+        }
         if(page.equals("detail")){
             selected="";
+            if(fromUnreadDesk){fromUnreadDesk=false;UnreadDesk.show(this);return;}
             if(items.isEmpty())home();else showFeed(true);
         }else if(searching){searching=false;query="";showFeed(false);}
         else if(pager!=null&&cards.hot!=null&&cards.hot.board!=0)cards.hot.select(0);
@@ -545,6 +579,7 @@ public class Main extends ReaderActivity {
         cards.more=restore&&!cursor.isEmpty();
         nav();
         if(restore){
+            if(unreadAction!=null&&supportsUnread)unreadAction.setVisibility(View.VISIBLE);
             verifiedNames(feedComplete&&feedNetwork==hub.network()||hub.offlineNames());
             list.setSelectionFromTop(savedIndex,savedTop);
             if(items.isEmpty())load(false);
@@ -787,6 +822,12 @@ public class Main extends ReaderActivity {
         if(spot.has("id"))list.setSelectionFromTop(ReadingPager.position(items,spot),spot.optInt("top"));
     }
     void applyPage(JSONObject obj,boolean more){
+        if(!more&&unreadAction!=null){
+            int total=obj.optInt("unread_total",-1);
+            supportsUnread=total>=0;
+            unreadAction.setVisibility(supportsUnread?View.VISIBLE:View.GONE);
+            if(total>=0)unreadAction.setText(getString(R.string.unread_summary,total));
+        }
         if(cards.hot!=null&&!more)obj=cards.hot.prepare(obj);
         if(!more)items.clear();
         JSONArray array=obj.optJSONArray("items");
@@ -976,6 +1017,7 @@ public class Main extends ReaderActivity {
                 if(LocalCache.update(opened,states))updateTools(opened);
             }
             if(page.equals("feed")&&(removed||changed)){
+                if(removed&&unreadAction!=null)unreadAction.setText(R.string.unread_action);
                 cards.notifyDataSetChanged();
                 if(showingList&&removedAbove>0&&!items.isEmpty())
                     list.setSelectionFromTop(Math.min(first-removedAbove,items.size()-1),top);

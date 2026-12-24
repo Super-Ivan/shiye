@@ -42,6 +42,7 @@ import source_shares
 import device_recovery
 import agent_grants
 import discovery
+import unread
 import agent_kit
 import inbox
 import inbox_protocol as wire
@@ -1296,6 +1297,8 @@ def account_operation(path,method,body):
         match=re.fullmatch(r'(items|reports)/([a-f0-9]{32})',path)
         if match:
             return (detail if match[1]=='items' else report),(match[2],)
+    if method=='POST' and path=='unread':
+        return unread_desk,()
     if method=='PATCH':
         match=re.fullmatch(r'items/([a-f0-9]{32})/state',path)
         if match:
@@ -2048,6 +2051,8 @@ def index(args=None):
                 mobile_access.item(item)
             if 'mobile' in g:
                 return page
+        if args.get('filter')=='unread' and not any(args.get(k) for k in ('cursor','source','group','q')):
+            page['unread_total']=unread.total(c)
         if args.get('source'):
             row=c.execute('SELECT * FROM sources WHERE id=?',(int(args['source']),)).fetchone()
             if row:
@@ -2178,6 +2183,20 @@ def check_cache():
     return {'states':states}
 
 
+@app.post('/api/v1/unread')
+def unread_desk():
+    data=payload()
+    writing='action' in data
+    if 'mobile' in g or 'key' not in g:
+        abort(403)
+    if writing and not throttle.allow(store.space.get(),'unread-write',30):
+        return {'error':'rate_limited'},429
+    with db(writing) as c:
+        if writing:
+            return unread.mutate(c,g.key,data)
+        return unread.page(c,data,g.key)
+
+
 @app.post('/admin/items/<key>/state')
 @app.patch('/api/v1/items/<key>/state')
 def state(key):
@@ -2195,8 +2214,11 @@ def state(key):
         if not row:
             return {'error':'missing'},404
         c.execute('INSERT OR IGNORE INTO state(id) VALUES(?)',(key,))
-        c.execute('UPDATE state SET read=coalesce(?,read),starred=coalesce(?,starred) WHERE id=?',
-                  (data.get('read'),data.get('starred'),key))
+        # 仅修改收藏不会覆盖阅读状态的撤销权。
+        if 'read' in data:
+            c.execute('UPDATE state SET read=? WHERE id=?',(data['read'],key))
+        if 'starred' in data:
+            c.execute('UPDATE state SET starred=? WHERE id=?',(data['starred'],key))
         return expose(c.execute('SELECT * FROM state WHERE id=?',(key,)).fetchone())
 
 

@@ -89,6 +89,7 @@ final class DiscoverCheck {
         });
         ui(()->{
             if(page.sessionDialog.getButton(-1).isShown())throw new AssertionError("duplicate");
+            if(modal().findViewWithTag("discoverOpen")==null)throw new AssertionError("read shortcut");
             page.sessionDialog.dismiss();
         });
         ui(()->{
@@ -131,6 +132,19 @@ final class DiscoverCheck {
         }
         if(found!=2)throw new AssertionError("missing or duplicate subscription");
         Thread.sleep(1850);shot("groups");
+        ui(()->page.screen.findViewWithTag("discoverTab").performClick());
+        // 同账号另一窗口在目录已加载时完成订阅，此窗口不得持续显示可重复订阅。
+        hub.call("discover","POST",new JSONObject().put("action","subscribe").put("id","nasa").put("label",""));
+        ui(()->page.screen.findViewWithTag("discoverEntry:nasa").performClick());
+        ui(()->page.sessionDialog.getButton(-1).performClick());
+        ui(()->{});
+        ui(()->{
+            View row=page.screen.findViewWithTag("discoverEntry:nasa");
+            if(SourceFormCheck.find(row,"已订阅")==null)throw new AssertionError("external change");
+            page.screen.findViewWithTag("discoverEntry:sspai").performClick();
+        });
+        ui(()->modal().findViewWithTag("discoverOpen").performClick());
+        if(!"feed".equals(page.page)||page.source<=0)throw new AssertionError("open subscription");
     }
     static String run(Instrumentation runner,String cert,String sample)throws Exception{
         Hub hub=new Hub(runner.getTargetContext());

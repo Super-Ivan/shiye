@@ -692,6 +692,18 @@ final class Hub {
         if(!session.equals(generation()))throw new IOException();
         JSONObject result=LocalCache.visiblePage(path,request(server(),prefs.getString("certificate",""),path,method,data,session));
         // 网络写入成功即更新桌面，即使用户已离开编辑页、回调被丢弃。
+        if("unread".equals(path)&&data!=null&&data.has("action")){
+            // 即使用户在网络响应前离开整理页，也要使设备快照与服务器一致。
+            JSONObject marks=new JSONObject();
+            JSONArray ids=result.getJSONArray("ids");
+            boolean read="mark".equals(data.getString("action"));
+            for(int i=0;i<ids.length();i++)marks.put(ids.getString(i),new JSONObject().put("read",read));
+            LocalCache.apply(this,session,marks);
+            synchronized(Hub.class){
+                if(session.equals(generation()))prefs.edit().remove("items?filter=unread")
+                        .remove("items?filter=unread.at").remove("columnSpot.unread").apply();
+            }
+        }
         if(path.equals("discover")&&"POST".equals(method)&&data!=null&&"subscribe".equals(data.optString("action")))
             Shelf.changed(this,session,"sources",data);
         if(!path.equals("sources/resolve")&&(path.equals("sources")||path.startsWith("sources/")||path.startsWith("source-groups/"))){
