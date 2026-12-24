@@ -56,7 +56,7 @@ final class DiscoverPage {
             panel.removeAllViews();
             controls();filter();
         },error->{
-            state.setText("暂时无法读取公开目录\n"+Hub.message(error));
+            state.setText(m.getString(R.string.catalog_failure,Hub.message(error)));
             panel.addView(m.action("重新加载",this::load));
         });
     }
@@ -117,8 +117,8 @@ final class DiscoverPage {
     }
 
     private void filter(){
-        categoryButton.setText((category.isEmpty()?"全部分类":category)+"  ▾");
-        platformButton.setText((platform.isEmpty()?"全部平台":platform)+"  ▾");
+        categoryButton.setText(m.getString(R.string.catalog_picker,category.isEmpty()?"全部分类":category));
+        platformButton.setText(m.getString(R.string.catalog_picker,platform.isEmpty()?"全部平台":platform));
         String key=search.getText().toString().trim().toLowerCase(Locale.ROOT);
         rows.removeAllViews();
         int matches=0;
@@ -327,7 +327,7 @@ final class DiscoverPage {
                 if(error instanceof Hub.Problem p&&p.status>=400&&p.status<500){
                     hint.setText(Hub.message(error));
                     if(p.status==404||"duplicate".equals(p.reason))v.setEnabled(false);
-                }else hint.setText("未确认订阅，请先在「按来源」核对。"+Hub.message(error));
+                }else hint.setText(m.getString(R.string.catalog_unconfirmed,Hub.message(error)));
             });
         }));
     }

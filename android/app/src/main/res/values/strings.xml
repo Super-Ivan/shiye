@@ -16,4 +16,7 @@
     <string name="some_failed">%1$d 个更新失败  ›</string>
     <string name="subscribed">已订阅 %1$d 个来源</string>
     <string name="space_retry">无法解析个人空间。点此重试，或改用主页长链接、手动填写 UID。</string>
+    <string name="catalog_failure">暂时无法读取公开目录\n%1$s</string>
+    <string name="catalog_picker">%1$s\u00a0 ▾</string>
+    <string name="catalog_unconfirmed">未确认订阅，请先在「按来源」核对。%1$s</string>
 </resources>
