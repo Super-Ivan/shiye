@@ -28,14 +28,14 @@ final class AgentPage extends AccountPage {
         intro.setBackground(m.round(MINT,16));
         m.gap(intro,7);
         route=m.text("首次收到文章后，栏目会出现在订阅源里。",14,MUTED,false);
-        intro.addView(route);
+        route.setTag("agentRoute");intro.addView(route);
         details(intro,"助手只能向指定栏目投递，不能读取你的订阅和文章。");
         m.gap(body,16);
         body.addView(notice);
         list=m.box(false);body.addView(list);
     }
     private void load(){
-        busy=true;list.removeAllViews();message("正在读取授权…",false);
+        busy=true;route.setText("");list.removeAllViews();message("正在读取授权…",false);
         m.async(()->request("grants",null),result->{
             JSONArray rows=result.getJSONArray("grants");
             available=!"unavailable".equals(result.optString("delivery_mode"));
@@ -53,8 +53,15 @@ final class AgentPage extends AccountPage {
             busy=false;render();message("",false);
         },error->{
             busy=false;
-            route.setText("无法查看授权。请确认已用阅读账号登录并有管理权限。");
-            message(Hub.message(error),true);
+            String reason=error instanceof Hub.Problem p?switch(p.status){
+                case 401 -> "登录已失效，请重新登录阅读账号。";
+                case 403 -> "当前账号或连接没有管理投递授权的权限。";
+                case 404,405,501 -> "本站未提供投递授权接口，请核对 Hub 版本。";
+                default -> "服务暂时无法读取授权，请稍后重试。";
+            }:error instanceof JSONException?"无法识别投递授权数据，请核对 Hub 版本。":
+                    "暂时无法连接 Hub，恢复连接后可重新加载授权。";
+            route.setText(reason);
+            message(error instanceof Hub.Problem||error instanceof JSONException?"":Hub.message(error),true);
             list.addView(m.action("重新加载",this::load));
         });
     }

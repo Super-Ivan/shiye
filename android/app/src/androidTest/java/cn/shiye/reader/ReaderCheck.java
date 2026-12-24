@@ -1617,7 +1617,8 @@ public final class ReaderCheck extends Instrumentation {
                 finish(Activity.RESULT_OK,result);return;
             }
             if(exitCase!=null){
-                String outcome="desk".equals(exitCase)?UnreadCheck.run(this,routeCert,sample):
+                String outcome="first".equals(exitCase)?DiscoverCheck.first(this,routeCert,sample):
+                        "desk".equals(exitCase)?UnreadCheck.run(this,routeCert,sample):
                         "discover".equals(exitCase)?DiscoverCheck.run(this,routeCert,sample):
                         "roam".equals(exitCase)?RoamingCheck.run(this,routeCert,sample):
                         "share".equals(exitCase)?ShareFlowCheck.run(this,routeCert,sample):

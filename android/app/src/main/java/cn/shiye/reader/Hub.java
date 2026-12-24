@@ -491,6 +491,13 @@ final class Hub {
         return profile;
     }
     boolean remember(){return prefs.getBoolean("remember",false);}
+    static final class SavedExpired extends Problem {
+        final String server,user,certificate;
+        SavedExpired(String server,String user,String certificate){
+            super(401,"此设备授权已失效，请重新登录");
+            this.server=server;this.user=user;this.certificate=certificate;
+        }
+    }
     JSONObject prepareSaved(String id,String previous) throws Exception {
         if(!previous.equals(generation()))throw new IOException();
         JSONObject profile=saved.open(id);
@@ -502,7 +509,7 @@ final class Hub {
         }catch(Problem denied){
             if(denied.status==401&&!denied.remote){
                 saved.remove(id,profile.getString("savedEntry"));
-                throw new Problem(401,"该设备授权已失效，请重新登录");
+                throw new SavedExpired(target,profile.getString("account"),imported);
             }
             throw denied;
         }

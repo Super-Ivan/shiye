@@ -23,8 +23,8 @@ final class SourceGroups {
     boolean failedOnly;
     LinearLayout area;
 
-    SourceGroups(Main main,JSONObject response,Runnable updateValidation) throws JSONException {
-        m=main;this.updateValidation=updateValidation;
+    SourceGroups(Main main,JSONObject response,SourceValidation validation) throws JSONException {
+        m=main;this.updateValidation=validation::update;
         version=response.optString("group_version");
         agentOverdue=response.optInt("agent_overdue");
         m.sourceLabels.clear();
@@ -47,7 +47,7 @@ final class SourceGroups {
         }
         if(!types.containsKey(m.sourceFilter))m.sourceFilter="";
         discovery=Boolean.TRUE.equals(response.opt("supports_discovery"))&&
-                response.optBoolean("manage",!Hub.remoteResult(response))?new DiscoverPage(m,readOnlyGroups):null;
+                response.optBoolean("manage",!Hub.remoteResult(response))?new DiscoverPage(m,readOnlyGroups,validation):null;
     }
     static boolean failed(JSONObject x){return SourceStatus.failed(x);}
     static String type(JSONObject x){

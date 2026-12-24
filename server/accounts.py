@@ -6,6 +6,7 @@ from pathlib import Path
 import browser_auth as browser
 import store
 import lifecycle
+import recovery_guard
 import hot_boards
 import quota
 
@@ -33,8 +34,9 @@ def occupied():
 
 def enabled(c):
     name=store.space.get()
-    return store.original_space() or bool(c.execute(
+    active=store.original_space() or bool(c.execute(
         'SELECT 1 FROM profile WHERE username=? AND enabled=1',(name,)).fetchone())
+    return active and recovery_guard.allowed(c)
 
 
 def names(active_only=True):
@@ -64,6 +66,9 @@ def validate_primary():
     root=store.account_root()
     if root and (root/'primary.json').exists() and name==OWNER:
         raise RuntimeError('primary identity not configured')
+    if (store.DATA/'hub.sqlite').is_file():
+        with store.use(OWNER),store.db() as c:
+            recovery_guard.check_open(c)
     if name!=OWNER:
         with store.use(name):
             browser.credential()  # 启动时核对已有密码文件的身份，不输出内容。
@@ -109,6 +114,8 @@ def create(name,password,*,before_publish=None):
             c.execute('INSERT INTO profile VALUES(?,?,1)',(name,record))
             c.executemany('INSERT INTO sources(name,url,category) VALUES(?,?,?)', hot_boards.DEFAULT_SOURCES)
             quota.check(c)
+            if recovery_guard.location().is_file():
+                recovery_guard.register(c)
         path.chmod(0o600)
         # 原子发布，重名时不覆盖其他库。
         if before_publish:
@@ -129,6 +136,8 @@ def update(name,changes):
         with store.db(True) as c:
             if lifecycle.status(c):
                 raise ValueError()
+            if reset or changes['enabled']:
+                recovery_guard.check_open(c)
             if reset:
                 c.execute('UPDATE profile SET password=? WHERE username=?',(record,name))
             else:

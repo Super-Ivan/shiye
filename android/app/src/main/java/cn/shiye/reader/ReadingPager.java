@@ -71,7 +71,8 @@ final class ReadingPager {
             if(adapter.hot!=null)snapshot=adapter.hot.prepare(snapshot);
             if(organize!=null&&snapshot.has("unread_total"))organize.setVisibility(View.VISIBLE);
             JSONArray data=snapshot.optJSONArray("items");
-            if(data==null)return;
+            // 空订阅需重新确认管理权限与首次抓取进度。
+            if(data==null||data.length()==0&&"following".equals(key))return;
             cached=true;
             for(int i=0;i<data.length();i++)rows.add(data.optJSONObject(i));
             next=snapshot.isNull("next")?"":snapshot.optString("next","");

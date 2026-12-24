@@ -34,6 +34,8 @@ import snapshots
 import browser_auth as browser
 import store
 import accounts
+import identity_index
+import service_metrics
 import login_transport
 import registration
 import http_networks
@@ -94,6 +96,7 @@ def allowed_network(value):
 lan=allowed_network(os.getenv('HUB_NETWORK','127.0.0.1/32'))
 app.config['MAX_CONTENT_LENGTH'] = 8192
 init()
+identity_index.warm()
 lock = threading.Lock()
 status = dict(running=False, finished=0)
 manual = 0
@@ -129,7 +132,7 @@ def source_health():
         if not valid_admin(g.admin) or store.space.get()!=accounts.OWNER:
             return {'error':'denied'},403
     import source_health as health
-    return health.report()
+    return dict(health.report(),service=service_metrics.summary())
 
 
 @app.get('/admin/releases')
@@ -356,6 +359,7 @@ def local_reader():
 
 @app.before_request
 def auth():
+    service_metrics.begin()
     request.environ['shiye.space_token']=store.space.set(accounts.OWNER)
     if request.environ.get('shiye.mobile'):
         if request.environ.get('shiye.connect') and mobile_gateway.public_login() and request.endpoint in (
@@ -363,7 +367,7 @@ def auth():
             return
         if request.endpoint not in ('index','detail','article_image','session_info','sources','widget','state','check_cache'):
             return {'error':'denied'},403
-        for name in accounts.readers():
+        for name in mobile_access.candidates(request.environ['shiye.origin'],request.headers.get('Authorization','')):
             store.space.set(name)
             with store.db() as c:
                 if not accounts.enabled(c):
@@ -424,12 +428,17 @@ def auth():
         return {'error':'admin_required'},401
     if value.startswith('Bearer '):
         g.key = feeds.digest(value[7:])
-        for name in accounts.readers():
+        for name in identity_index.candidates('device',g.key):
             store.space.set(name)
             with store.db() as c:
                 if accounts.enabled(c) and c.execute('SELECT 1 FROM devices WHERE key=?',(g.key,)).fetchone():
                     return
     return {'error':'unauthorized'},401
+
+
+@app.after_request
+def measure_request(response):
+    return service_metrics.finish(response)
 
 
 @app.teardown_request
@@ -816,13 +825,19 @@ def manage_accounts():
                 rows.append(dict(usage=registration.usage(c),username=store.primary_user(),enabled=True,primary=True,
                                  needs_password=not browser.credential()))
         for name in accounts.members():
-            with store.use(name),store.db() as c:
-                rows.append(dict(username=name,enabled=accounts.enabled(c)))
-                if store.primary_user()!=accounts.OWNER:
-                    state=lifecycle.status(c)
-                    rows[-1].update(usage=registration.usage(c),quota=quota.info(c),
-                                    closure=dict(requested=state['requested'],expires=state['deadline'],
-                                                 purged=bool(state['purged'])) if state else None)
+            try:
+                with store.use(name),store.db() as c:
+                    row=dict(username=name,enabled=accounts.enabled(c))
+                    if store.primary_user()!=accounts.OWNER:
+                        state=lifecycle.status(c)
+                        row.update(usage=registration.usage(c),quota=quota.info(c),
+                                   closure=dict(requested=state['requested'],expires=state['deadline'],
+                                                purged=bool(state['purged'])) if state else None)
+                        if not state and not row['enabled'] and c.execute("SELECT enabled FROM profile").fetchone()[0]:
+                            row=dict(username=name,enabled=False,unavailable=True)
+                    rows.append(row)
+            except (sqlite3.Error,OSError,ValueError,RuntimeError):
+                rows.append(dict(username=name,enabled=False,unavailable=True))
         result=dict(accounts=rows)
         if store.primary_user()!=accounts.OWNER:
             result.update(registration=registration.mode(),invitations=registration.invitations())
@@ -1314,7 +1329,7 @@ def remote_request(data):
         raise ValueError()
     if path=='session' and method=='DELETE' and not body:
         # 仅在内层 TLS 中用当前线路凭据定位设备，不接收目标账号或设备编号。
-        for name in accounts.readers():
+        for name in mobile_access.candidates(request.environ['shiye.origin'],data['credential'],personal=True):
             with store.use(name),store.db(True) as c:
                 device=mobile_access.personal_device(c,request.environ['shiye.origin'],data['credential'],logout=True)
                 if device and accounts.enabled(c):
@@ -1344,7 +1359,7 @@ def remote_request(data):
         action,args=self_action,(path,method,body)
     if not action or (method=='GET' and body):
         return {'status':403,'error':'denied'}
-    for name in accounts.readers():
+    for name in mobile_access.candidates(request.environ['shiye.origin'],data['credential'],personal=True):
         with store.use(name):
             with store.db() as c:
                 device=mobile_access.personal_device(c,request.environ['shiye.origin'],data['credential'])
@@ -2040,6 +2055,15 @@ def index(args=None):
         args=request.args
     with reading_db() as c:
         page=query(c,args,allowed=g.get('mobile'))
+        if ('mobile' not in g and 'key' in g and args.get('filter')=='following' and not page['items']
+                and not any(args.get(k) for k in ('cursor','source','group','q'))):
+            rows=c.execute("""SELECT s.enabled,s.last_success,s.error,s.failures FROM sources s
+                LEFT JOIN source_options o ON o.id=s.id
+                WHERE s.category IN ('subscription','agent') AND coalesce(o.archived,0)=0""").fetchall()
+            enabled=[r for r in rows if r['enabled']]
+            page['onboarding']=dict(sources=len(rows),enabled=len(enabled),
+                pending=sum(not r['last_success'] and not r['failures'] and r['error'] in ('pending','') for r in enabled),
+                failed=sum(bool(r['failures']) for r in enabled),discovery=True)
         rss_media.advertise(c,page['items'])
         if 'mobile' not in g:
             private={r[0] for r in c.execute("SELECT id FROM sources WHERE url LIKE 'local:personal-agent:%'")}

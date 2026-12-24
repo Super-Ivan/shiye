@@ -30,6 +30,9 @@ def credential():
         return data['password']
     if store.space.get()!='admin':
         with store.db() as c:
+            import recovery_guard
+            if not recovery_guard.allowed(c):
+                return ''
             row=c.execute('SELECT password FROM profile WHERE username=? AND enabled=1',(store.space.get(),)).fetchone()
             return row[0] if row else ''
     p=store.DATA/'admin'

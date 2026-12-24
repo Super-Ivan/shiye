@@ -84,8 +84,11 @@ def db(write=False, *, creating=None):
     try:
         con.execute('pragma foreign_keys=on')
         con.execute('begin immediate' if write else 'begin')
+        import identity_index
+        publish=identity_index.watch(con) if creating is None else None
         yield con
         con.commit()
+        if publish:publish()
     finally:
         release()
         con.close()

@@ -26,4 +26,5 @@
     <string name="unread_mark">标为已读（%1$d）</string>
     <string name="unread_undo">已读 %1$d 篇　撤销（%2$d 秒）</string>
     <string name="unread_source">%1$s%2$s  ·  %3$s</string>
+    <string name="discover_read">%1$d 篇可读　·　阅读首篇  ›</string>
 </resources>

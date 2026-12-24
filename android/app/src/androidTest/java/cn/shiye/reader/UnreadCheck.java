@@ -74,7 +74,19 @@ final class UnreadCheck {
         String initial=((JSONObject)list().getItemAtPosition(0)).getString("id");
         click("unreadCheck:"+initial);
         click("unreadItem:"+initial);
-        click("unreadAll");Thread.sleep(2200);shot("selected");
+        click("unreadAll");Thread.sleep(2200);
+        click("unreadRefresh");
+        choose("unreadGroup","效率工具");
+        choose("unreadSource","少数派");
+        ui(()->{
+            if(page.sessionDialog==null||!page.sessionDialog.isShowing())throw new AssertionError("confirm selection reset");
+            page.sessionDialog.getButton(-2).performClick();
+        });
+        ui(()->{
+            TextView mark=page.screen.findViewWithTag("unreadMark");
+            if(!mark.isShown()||!mark.getText().toString().contains("3"))throw new AssertionError("preserve selection");
+        });
+        shot("selected");
         click("unreadMark");
         ui(()->page.sessionDialog.getButton(-2).performClick());check(3);
         click("unreadMark");

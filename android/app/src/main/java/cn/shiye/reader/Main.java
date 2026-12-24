@@ -530,6 +530,12 @@ public class Main extends ReaderActivity {
         add(bar,action,dp(48),dp(48),0);
         return action;
     }
+    void firstArticle(JSONObject row){
+        reset();source=row.optInt("id");sourceName=row.optString("name");
+        site=PublicArchive.identify(row.optString("value"));tab=0;
+        showFeed(false);
+        cards.openFirst=true;
+    }
     void showFeed(boolean restore){
         begin("feed");
         historyLink=null;sourceHeading=null;
@@ -658,6 +664,10 @@ public class Main extends ReaderActivity {
         }else if(items.isEmpty()&&!cursor.isEmpty()&&"unread".equals(filter())){
             // 旧版 Hub 可能整页都是热榜，保留列表底部的唯一翻页入口。
             hint("",null);
+        }else if(items.isEmpty()&&searching&&!query.isEmpty()){
+            hint(tab==1?"没有匹配的收藏":"没有匹配的内容",null);
+        }else if(items.isEmpty()&&cards.onboarding!=null){
+            hint("",null);
         }else if(items.isEmpty()&&"following".equals(filter())){
             hint("还没有订阅内容，点此查看或添加订阅源",()->{tab=2;reset();sources();});
             note.setTextColor(GREEN);
@@ -774,6 +784,11 @@ public class Main extends ReaderActivity {
             offline=false;
             sourceStatus=result.optJSONObject("source_status");
             pageHint();
+            if(cards.openFirst&&!more&&!items.isEmpty()){
+                cards.openFirst=false;
+                String key=items.get(0).optString("id");
+                if(key.matches("[a-f0-9]{32}")){detail(key);return;}
+            }
             if(!more)checkCache(false);
         },err->{
             loading=false;
@@ -829,7 +844,10 @@ public class Main extends ReaderActivity {
             if(total>=0)unreadAction.setText(getString(R.string.unread_summary,total));
         }
         if(cards.hot!=null&&!more)obj=cards.hot.prepare(obj);
-        if(!more)items.clear();
+        if(!more){
+            items.clear();
+            cards.onboarding="following".equals(filter())&&feedComplete?obj.optJSONObject("onboarding"):null;
+        }
         JSONArray array=obj.optJSONArray("items");
         HashSet<String> seen=new HashSet<>();
         if(more)for(JSONObject item:items)seen.add(item.optString("id"));
@@ -892,15 +910,23 @@ public class Main extends ReaderActivity {
         final ArrayList<JSONObject> items;
         final String kind;
         final HotBoards hot;
-        boolean more;
+        boolean more,openFirst;
         Cards(ArrayList<JSONObject> rows,String filter){
             items=rows;kind=filter;
             hot="hot".equals(filter)?new HotBoards(Main.this):null;
         }
-        public int getCount(){return items.size()+(more?1:0);}
+        JSONObject onboarding;
+        public int getCount(){return items.isEmpty()&&onboarding!=null?1:items.size()+(more?1:0);}
         public Object getItem(int i){return i<items.size()?items.get(i):null;}
         public long getItemId(int i){return i;}
         public View getView(int pos,View ignored,ViewGroup parent){
+            if(items.isEmpty()&&onboarding!=null){
+                return FirstSubscription.card(Main.this,onboarding,action->{
+                    if(!"feed".equals(page)||cards!=this)return;
+                    tab=2;reset();sourceFilter="";groupView=false;
+                    sources(0,null,false,action);
+                });
+            }
             if(pos>=items.size()){
                 TextView next=action(loading?"正在加载…":offline?"加载失败，点此重试":items.isEmpty()?"已跳过热榜，点此继续加载":"继续上滑加载",()->{
                     if(!cursor.isEmpty()&&cards==this)load(true);
@@ -1326,6 +1352,9 @@ public class Main extends ReaderActivity {
         sources(scrollTop,imported,false);
     }
     private void sources(int scrollTop,JSONArray imported,boolean openSearch){
+        sources(scrollTop,imported,openSearch,null);
+    }
+    private void sources(int scrollTop,JSONArray imported,boolean openSearch,FirstSubscription action){
         begin("sources");
         LinearLayout bar=header("订阅源",false);
         ((TextView)bar.getChildAt(1)).setAutoSizeTextTypeUniformWithConfiguration(
@@ -1394,7 +1423,10 @@ public class Main extends ReaderActivity {
             });
             body.removeView(msg);
             body.addView(msg,body.indexOfChild(content));
+            catalog.groups.discovering=action==FirstSubscription.DISCOVER&&catalog.groups.discovery!=null;
             catalog.show();
+            if(action==FirstSubscription.ADD)newSource();
+            if(action==FirstSubscription.SHARE)SourceShare.receive(this);
             if(openSearch)find.performClick();
             if(scrollTop>0)scroll.post(()->scroll.scrollTo(0,scrollTop));
         },e->{msg.setText(getString(R.string.retry,Hub.message(e)));msg.setOnClickListener(v->sources());});

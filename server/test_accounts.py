@@ -50,6 +50,28 @@ class Accounts(unittest.TestCase):
         self.assertEqual(data['account'], credentials['username'])
         return {'Authorization': 'Bearer ' + data['token']}
 
+    def test_unavailable_neighbour_and_first_subscription(self):
+        reader=self.device()
+        route='/api/v1/items?filter=following'
+        def overview():
+            return self.request(route,reader)['onboarding']
+        self.assertEqual(overview(),dict(sources=0,enabled=0,pending=0,failed=0,discovery=True))
+        self.assertNotIn('onboarding',self.request(route+'&q=test',reader))
+        self.assertNotIn('onboarding',self.request('/api/v1/items?filter=starred',reader))
+        with store.use('alice'),store.db(True) as c:
+            c.execute("INSERT INTO sources(name,url,category,error) VALUES('Topic','https://example.org/rss','subscription','pending')")
+        self.assertEqual(overview()['pending'],1)
+        with store.use('alice'),store.db(True) as c:
+            c.execute("UPDATE sources SET failures=1,error='timeout'")
+        self.assertEqual(overview()['failed'],1)
+        broken=store.member_path('aaa')
+        broken.write_bytes(b'not a database')
+        hub.identity_index.invalidate()
+        self.assertEqual(overview()['failed'],1)
+        data=self.request(ACCOUNTS,self.owner)
+        self.assertTrue(any(row.get('unavailable') for row in data['accounts']))
+        self.assertNotIn('not a database',repr(data))
+
     def test_login_and_permissions(self):
         member = self.web()
         phone = self.device()

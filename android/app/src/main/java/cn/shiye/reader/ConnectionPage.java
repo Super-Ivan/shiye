@@ -11,7 +11,7 @@ final class ConnectionPage {
     private static final String[] LABELS={"内网","IPv6 直连","Cloudflare 备用"};
     private final Main m;
     private final Hub hub;
-    private TextView status,address,device,mode,description,account,usage,notice,sync,disclosure;
+    private TextView site,status,address,device,mode,description,account,usage,notice,sync,disclosure;
     private LinearLayout details;
     private final ArrayList<View> controls=new ArrayList<>();
 
@@ -44,7 +44,9 @@ final class ConnectionPage {
         m.fill(identity,account);
         TextView change=m.action("切换账号",m::pair);
         change.setBackground(m.round(0x99ffffff,12));identity.addView(change);
-        info.addView(identity);m.gap(info,6);info.addView(status);m.gap(info,4);
+        info.addView(identity);
+        site=m.text(hub.remoteActive()?hub.routeLabel():hub.server(),14,Main.MUTED,false);
+        site.setTag("currentSite");site.setTextIsSelectable(true);info.addView(site);m.gap(info,6);info.addView(status);m.gap(info,4);
         notice=m.text("",14,Main.MUTED,false);notice.setVisibility(View.GONE);info.addView(notice);
         CheckBox remember=new CheckBox(m);
         remember.setText("记住此账号");remember.setTextColor(Main.INK);
@@ -60,7 +62,7 @@ final class ConnectionPage {
         disclosure=row(routes,"连接详情  ▾",this::toggleDetails);
         routes.addView(details);details.setVisibility(View.GONE);
         if(m.connectionExpanded)toggleDetails();
-        details.addView(address);m.gap(details,6);details.addView(device);
+        details.addView(device);
         mode=row(details,"切换线路",this::choose);controls.add(mode);
         description=m.text("",14,Main.MUTED,false);details.addView(description);
         controls.add(row(details,"重新检测",()->test(hub.preference(),false)));
@@ -85,7 +87,7 @@ final class ConnectionPage {
         update();
         // 已保存的线路可以离线查看，不必等 session 检查通过才能显示地址。
         if(hub.remoteActive())m.async(true,()->new JSONObject().put("url",hub.addresses()[hub.activeRoute()]),
-                r->address.setText(r.getString("url")),e->{});
+                r->{address.setText(r.getString("url"));site.setText(address.getText());},e->{});
         test(hub.preference(),false);
     }
     private void toggleDetails(){
@@ -187,7 +189,7 @@ final class ConnectionPage {
             long expiry=r.optLong("route_expires");
             if(expiry>0&&("follow".equals(state)||"custom".equals(state)))description.append("\n线路凭据有效至 "+Main.stamp(expiry));
             sync.setVisibility(plain||hub.publicOnly()||hub.publicLogin()&&hub.preference()!=RoutePolicy.LAN||!hub.routesDisabled()&&("disabled".equals(state)||"unconfigured".equals(state))?View.GONE:View.VISIBLE);
-            address.setText(r.getString("address"));
+            address.setText(r.getString("address"));site.setText(address.getText());
             device.setText("设备编号  "+r.getString("id"));
             usage.setText(describeQuota(r.optJSONObject("quota")));
             if(save) m.toast("已切换，账号与阅读记录保留");

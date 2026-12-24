@@ -8,6 +8,7 @@ import secrets
 import threading
 from flask import request
 import feeds
+import identity_index
 import mobile_gateway
 import store
 
@@ -163,7 +164,7 @@ _used={}
 _nonce_lock=threading.Lock()
 
 
-def _signed(c,origin,column,authorization,routes):
+def _signature(origin,authorization):
     # 网关已经限制方法、原始路径及请求体大小。签名覆盖完整目标，代理不能改写。
     if not re.fullmatch(r'Shiye1 [0-9]{10}\.[a-f0-9]{32}\.[a-f0-9]{64}',authorization):
         return None
@@ -173,6 +174,33 @@ def _signed(c,origin,column,authorization,routes):
         return None
     target=request.environ['RAW_URI']
     msg=f'{stamp}.{nonce}\n{origin}\n{request.method}\n{target}\n'.encode()+request.get_data()
+    return now,stamp,mac,msg
+
+
+def candidates(origin,authorization,*,personal=False):
+    routes=mobile_gateway.origins()
+    if not origin or origin not in routes or not isinstance(authorization,str):
+        return ()
+    kind=('direct_hash' if origin==routes[0] else 'backup_hash',binding(routes))
+    if personal:
+        token=authorization
+    elif mobile_gateway.proxy_http():
+        parts=_signature(origin,authorization)
+        return identity_index.signed_candidates(kind,parts[3],parts[2]) if parts else ()
+    elif authorization.startswith('Bearer '):
+        token=authorization[7:]
+    else:
+        return ()
+    if not re.fullmatch(r'[a-zA-Z0-9_-]{43}',token):
+        return ()
+    return identity_index.candidates(kind,feeds.digest(token))
+
+
+def _signed(c,origin,column,authorization,routes):
+    parts=_signature(origin,authorization)
+    if not parts:
+        return None
+    now,stamp,mac,msg=parts
     for row in c.execute('''SELECT g.* FROM mobile_grants g JOIN devices d ON d.key=g.device
                             WHERE g.binding=? AND g.expires>?''',(binding(routes),now)):
         key=row[column]

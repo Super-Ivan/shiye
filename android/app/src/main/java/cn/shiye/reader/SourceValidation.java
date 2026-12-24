@@ -32,7 +32,7 @@ final class SourceValidation {
                      TextView status,View search)throws JSONException{
         this.m=m;this.scroll=scroll;this.content=content;this.status=status;this.search=search;
         version=m.version;session=m.hub.generation();
-        groups=new SourceGroups(m,result,this::update);
+        groups=new SourceGroups(m,result,this);
         snapshot=result.getJSONArray("sources").toString();
         imported=added!=null&&added.length()>0;
         if(imported){
@@ -53,9 +53,21 @@ final class SourceValidation {
         update();
     }
 
-    private void update(){
+    void retry(){step=0;check();}
+
+    void restart(){
+        step=0;
+        update();
+    }
+
+    void update(){
         status.removeCallbacks(poll);
-        if(groups.discovering){status.setVisibility(View.GONE);return;}
+        if(groups.discovering){
+            status.setVisibility(View.GONE);
+            if(!reading&&step<DELAYS.length&&groups.discovery.pending())
+                status.postDelayed(poll,DELAYS[step++]);
+            return;
+        }
         int pending=0,ok=0,failed=0,empty=0;
         boolean automatic=false;
         for(JSONObject row:groups.active){
@@ -89,7 +101,7 @@ final class SourceValidation {
                 session.equals(m.hub.generation())&&!m.isDestroyed()&&!m.isFinishing();
     }
     private boolean editing(){
-        return groups.discovering||!m.hasWindowFocus()||search.getVisibility()==View.VISIBLE||
+        return !m.hasWindowFocus()||search.getVisibility()==View.VISIBLE||
                 m.sessionDialog!=null&&m.sessionDialog.isShowing();
     }
     private void check(){
@@ -99,7 +111,7 @@ final class SourceValidation {
         reading=true;
         long network=m.hub.network();
         String binding=m.hub.routeBinding();
-        m.async(()->m.hub.get("sources"),result->{
+        m.async(true,()->m.hub.call("sources","GET",null,session),result->{
             reading=false;
             if(!current())return;
             if(network!=m.hub.network()||!binding.equals(m.hub.routeBinding())||
@@ -107,11 +119,15 @@ final class SourceValidation {
                 m.sources();return;
             }
             if(editing()){update();return;}
+            if(groups.discovering){
+                groups.discovery.progress(result.getJSONArray("sources"));
+                update();return;
+            }
             // 没有状态变化时，保留当前列表、折叠状态和滚动位置。
             String rows=result.getJSONArray("sources").toString();
             if(snapshot.equals(rows)){update();return;}
             int top=scroll.getScrollY();
-            SourceGroups next=new SourceGroups(m,result,this::update);
+            SourceGroups next=new SourceGroups(m,result,this);
             next.failedOnly=groups.failedOnly&&next.failures>0;
             snapshot=rows;
             groups=next;
@@ -122,6 +138,7 @@ final class SourceValidation {
             reading=false;
             if(!current())return;
             if(error instanceof Hub.Problem problem&&problem.denied()){m.sources();return;}
+            if(groups.discovering){groups.discovery.progress(null);return;}
             status.setText("暂时无法更新验证进度，点此重试");
         });
     }

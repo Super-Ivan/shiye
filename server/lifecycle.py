@@ -4,6 +4,7 @@ import sqlite3
 
 import browser_auth as browser
 import store
+import recovery_guard
 
 GRACE=7*86400
 
@@ -38,6 +39,16 @@ def _revoke(c):
     browser.save({})
 
 
+def closure_schema(c):
+    c.execute("""CREATE TABLE IF NOT EXISTS account_closure(
+        id INTEGER PRIMARY KEY CHECK(id=1),requested INTEGER NOT NULL,
+        deadline INTEGER NOT NULL,purged INTEGER NOT NULL)""")
+    # 旧版也不能用普通改密/启用绕过注销。允许快照恢复把密码置空并停用。
+    c.execute("""CREATE TRIGGER IF NOT EXISTS closed_profile BEFORE UPDATE ON profile
+        WHEN (NEW.enabled<>0 OR NEW.password<>'') AND EXISTS(SELECT 1 FROM account_closure)
+        BEGIN SELECT RAISE(ABORT,'account closed'); END""")
+
+
 def close(username,password):
     if store.space.get()!=username:
         raise ValueError()
@@ -48,18 +59,14 @@ def close(username,password):
             raise ValueError()
         if not browser.check(password,record):
             raise PermissionError()
-        c.execute("""CREATE TABLE IF NOT EXISTS account_closure(
-            id INTEGER PRIMARY KEY CHECK(id=1),requested INTEGER NOT NULL,
-            deadline INTEGER NOT NULL,purged INTEGER NOT NULL)""")
-        # 旧版也不能用普通改密/启用绕过注销。允许快照恢复把密码置空并停用。
-        c.execute("""CREATE TRIGGER IF NOT EXISTS closed_profile BEFORE UPDATE ON profile
-            WHEN (NEW.enabled<>0 OR NEW.password<>'') AND EXISTS(SELECT 1 FROM account_closure)
-            BEGIN SELECT RAISE(ABORT,'account closed'); END""")
+        closure_schema(c)
         now=store.now()
         c.execute("INSERT INTO account_closure VALUES(1,?,?,0)",(now,now+GRACE))
         c.execute("UPDATE profile SET enabled=0,password=''")
         _revoke(c)
-        return status(c)
+        state=status(c)
+        recovery_guard.register(c,state)
+        return state
 
 
 def restore(name,new_password):
@@ -67,13 +74,16 @@ def restore(name,new_password):
     _member(name)
     record=browser.password_record(new_password,True)
     with store.use(name),store.db(True) as c:
-        if _profile(c,name)!=(0,'') or not status(c):
+        state=status(c)
+        if _profile(c,name)!=(0,'') or not state or state['purged'] or state['deadline']<=store.now():
             raise ValueError()
+        key=recovery_guard.register(c,state)
         if not c.execute("DELETE FROM account_closure WHERE id=1 AND purged=0 AND deadline>?",
                          (store.now(),)).rowcount:
             raise ValueError()
         _revoke(c)
         c.execute("UPDATE profile SET password=?,enabled=1",(record,))
+        recovery_guard.cancel(key,state)
 
 
 def _compact(name):
@@ -104,13 +114,18 @@ def purge_due(name):
                                  WHERE id=1 AND purged=0 AND deadline<=?""",(now,now)).rowcount:
                 return False
             _revoke(c)
-            import agent_grants
-            agent_grants.purge(c)
-            for table in ('inbox_members','inbox_reports','inbox_allowed','inbox_nonces',
-                          'state','items','sources','source_groups','source_group_ids'):
-                c.execute('DELETE FROM '+table)
-            for table in ('quota_fetches','quota_limits'):
-                if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
-                    c.execute('DELETE FROM '+table)
+            erase_content(c)
+            recovery_guard.register(c,status(c))
         _compact(name)
         return True
+
+
+def erase_content(c):
+    import agent_grants
+    agent_grants.purge(c)
+    for table in ('inbox_members','inbox_reports','inbox_allowed','inbox_nonces',
+                  'state','items','sources','source_groups','source_group_ids'):
+        c.execute('DELETE FROM '+table)
+    for table in ('quota_fetches','quota_limits'):
+        if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
+            c.execute('DELETE FROM '+table)

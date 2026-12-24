@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 
 import accounts
+import identity_index
 import inbox
 import inbox_protocol as wire
 import quota
@@ -293,15 +294,8 @@ def _lookup(c,gid):
 
 
 def _locate(gid):
-    # 小规模站点仅查个人库。映射缺失或冲突均拒绝，绝不写回默认库。
-    found=None
-    for user in accounts.readers():
-        with store.use(user),store.db() as c:
-            if _lookup(c,gid) is not None:
-                if found is not None:
-                    return None
-                found=user
-    return found
+    names=identity_index.candidates('grant',store.digest(gid))
+    return names[0] if names else None
 
 
 def _reserve(c,gid,nonce,now):

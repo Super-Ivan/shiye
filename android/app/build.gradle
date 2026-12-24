@@ -45,12 +45,12 @@ android {
         buildConfigField 'String', 'SHIYE_BACKUP', '"' + backup + '"'
         minSdk 26
         targetSdk 34
-        versionCode 49
-        versionName "0.41.0"
+        versionCode 50
+        versionName "0.42.0"
         testInstrumentationRunner 'cn.shiye.reader.ReaderCheck'
     }
     buildTypes.debug.applicationIdSuffix '.lab'
-    buildTypes.debug.versionNameSuffix '-lab.41'
+    buildTypes.debug.versionNameSuffix '-lab.42'
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17

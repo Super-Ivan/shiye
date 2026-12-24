@@ -92,6 +92,13 @@ class Health(unittest.TestCase):
                 result=self.request('/admin/source-health',self.owner)
                 self.assertEqual(result['rsshub'],dict(healthy=True,memory_mb=128,limit_mb=768))
                 self.assertEqual(len(result['platforms']),10)
+                service=result['service']
+                self.assertGreater(service['samples'],0)
+                self.assertIn('failed_accounts',service['index'])
+                self.assertTrue(all(type(v)==int for v in service['index'].values()))
+                self.assertNotIn('alice',repr(service))
+                self.assertNotIn('Bearer',repr(service))
+                self.assertLessEqual(service['samples'],512)
                 for row in result['platforms']:
                     self.assertNotIn('url',row)
                     self.assertNotIn('account',row)

@@ -313,7 +313,18 @@ final class LoginPage {
             remember.setEnabled(true);username.setEnabled(true);code.setEnabled(true);
             if(confirm!=null){confirm.setEnabled(true);invite.setEnabled(true);}
             address.setEnabled(true);m.pairMessage.setText(Hub.message(e));
-            if(recovery!=null&&e instanceof PublicLogin.Full full)recovery.accept(full.choices);
+            if(e instanceof Hub.SavedExpired expired&&mode==Mode.LOGIN){
+                clearSecrets();
+                m.sessionDialog=new AlertDialog.Builder(m).setTitle("需要重新登录")
+                        .setMessage(expired.server+"\n账号  "+expired.user+"\n\n此设备的授权已失效。是否填入原站点和账号？")
+                        .setNegativeButton("取消",null).setPositiveButton("填入账号",(d,i)->{
+                            if(!current())return;
+                            m.setProfile(expired.server,expired.certificate);
+                            defaultAddress=false;
+                            username.setText(expired.user);clearSecrets();code.requestFocus();
+                            m.pairMessage.setText("请核对服务器并重新输入密码");
+                        }).show();
+            }else if(recovery!=null&&e instanceof PublicLogin.Full full)recovery.accept(full.choices);
         });
     }
     private void list(){
@@ -325,8 +336,16 @@ final class LoginPage {
             String[] labels=new String[rows.length()];
             JSONObject[] records=new JSONObject[rows.length()];
             for(int i=0;i<rows.length();i++){
-                JSONObject row=records[i]=rows.getJSONObject(i);
-                labels[i]=row.optBoolean("invalid")?"本机授权无法读取":row.getString("name")+"\n"+row.getString("server");
+                records[i]=rows.getJSONObject(i);
+            }
+            java.util.Arrays.sort(records,(a,b)->{
+                int site=a.optString("server").compareToIgnoreCase(b.optString("server"));
+                return site!=0?site:Long.compare(b.optLong("last"),a.optLong("last"));
+            });
+            for(int i=0;i<records.length;i++){
+                JSONObject row=records[i];long last=row.optLong("last");
+                labels[i]=row.optBoolean("invalid")?"本机授权无法读取":row.getString("server")+"\n"+row.getString("name")+
+                        (last>0?"  ·  上次使用 "+Main.stamp(last):"  ·  切换时验证");
             }
             m.sessionDialog=new AlertDialog.Builder(m).setTitle("已记住的账号")
                     .setItems(labels,(d,i)->select(labels[i],records[i])).setNegativeButton("取消",null).show();

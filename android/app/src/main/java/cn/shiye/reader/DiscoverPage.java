@@ -21,7 +21,13 @@ final class DiscoverPage {
     private final List<JSONObject> entries=new ArrayList<>();
     boolean changed;
 
-    DiscoverPage(Main m,Set<String> locked){
+    private final SourceValidation validation;
+    private final Map<Integer,JSONObject> followed=new HashMap<>();
+    private final Map<Integer,TextView> notices=new HashMap<>();
+    private boolean interrupted;
+
+    DiscoverPage(Main m,Set<String> locked,SourceValidation validation){
+        this.validation=validation;
         this.m=m;this.locked=locked;session=m.hub.generation();
     }
 
@@ -32,6 +38,7 @@ final class DiscoverPage {
             load();
         }
         body.addView(panel);
+        if(rows!=null)validation.restart();
     }
 
     void hideKeyboard(){
@@ -54,8 +61,16 @@ final class DiscoverPage {
                 state.setText("本站还没有发布公开订阅源");
                 panel.addView(m.action("重新加载",this::load));return;
             }
+            followed.clear();
+            Set<Integer> listed=new HashSet<>();
+            for(JSONObject entry:entries)if(entry.optBoolean("subscribed"))listed.add(entry.optInt("source_id"));
+            for(JSONObject row:validation.groups.active){
+                if(listed.contains(row.optInt("id"))&&"subscription".equals(row.optString("category"))&&SourceStatus.waiting(row))
+                    followed.put(row.optInt("id"),row);
+            }
             panel.removeAllViews();
             controls();search.setText(query);
+            validation.restart();
         },error->{
             state.setText(m.getString(R.string.catalog_failure,Hub.message(error)));
             panel.addView(m.action("重新加载",this::load));
@@ -121,7 +136,7 @@ final class DiscoverPage {
         categoryButton.setText(m.getString(R.string.catalog_picker,category.isEmpty()?"全部分类":category));
         platformButton.setText(m.getString(R.string.catalog_picker,platform.isEmpty()?"全部平台":platform));
         String key=search.getText().toString().trim().toLowerCase(Locale.ROOT);
-        rows.removeAllViews();
+        rows.removeAllViews();notices.clear();
         int matches=0;
         for(JSONObject e:entries){
             if(!category.isEmpty()&&!category.equals(e.optString("category")))continue;
@@ -184,6 +199,67 @@ final class DiscoverPage {
             m.gap(card,8);card.addView(intro);
         }
         card.setOnClickListener(v->detail(e,status));rows.addView(card);
+        int id=e.optInt("source_id");
+        if(followed.containsKey(id))notice(card,e);
+    }
+
+    // 所有新订阅共用订阅页的退避计时与同一次 GET，不按卡片发请求。
+    boolean pending(){
+        if(panel==null||!panel.isAttachedToWindow())return false;
+        for(JSONObject row:followed.values()){
+            if(row==null||SourceStatus.waiting(row)&&row.optBoolean("automatic",true)&&
+                    !row.optBoolean("quota_blocked")&&row.optBoolean("verification_due",true))return true;
+        }
+        return false;
+    }
+
+    void progress(JSONArray sources){
+        interrupted=sources==null;
+        if(!interrupted)for(int i=0;i<sources.length();i++){
+            JSONObject row=sources.optJSONObject(i);
+            if(row==null||!"subscription".equals(row.optString("category")))continue;
+            int id=row.optInt("id");
+            if(followed.containsKey(id)){
+                followed.put(id,row);
+                if(!SourceStatus.waiting(row))changed=true;
+            }
+        }
+        for(Map.Entry<Integer,TextView> entry:notices.entrySet())render(entry.getKey(),entry.getValue());
+    }
+
+    private void notice(LinearLayout card,JSONObject entry){
+        int id=entry.optInt("source_id");
+        TextView status=m.text("",14,Main.GREEN,true);
+        status.setTag("discoverStatus:"+entry.optString("id"));
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        status.setGravity(Gravity.CENTER_VERTICAL);status.setMinimumHeight(m.dp(48));m.pad(status,12,10);
+        notices.put(id,status);m.gap(card,12);card.addView(status);
+        render(id,status);
+    }
+
+    private void render(int id,TextView status){
+        JSONObject row=followed.get(id);
+        boolean waiting=row==null||SourceStatus.waiting(row);
+        boolean active=row!=null&&row.optBoolean("enabled")&&!row.optBoolean("archived");
+        int count=active?row.optInt("count"):0;
+        String text;
+        if(count>0)text=m.getString(R.string.discover_read,count);
+        else if(interrupted)text="暂时无法查看进度 · 点此重试";
+        else if(row==null)text="待验证 · 查看进度";
+        else if(!active)text="订阅已变更 · 查看来源";
+        else if(waiting)text=row.optBoolean("automatic",true)&&row.optBoolean("verification_due",true)
+                &&!row.optBoolean("quota_blocked")?"待验证 · 查看进度":m.validationHint(row);
+        else if(SourceStatus.failed(row))text=Main.sourceProblem(row)+" · "+m.retryTime(row);
+        else text=row.optLong("next_retry")>0?"暂无内容 · "+m.retryTime(row):"暂无内容 · 查看进度";
+        status.setText(text);
+        status.setBackground(m.round(count>0?Main.MINT:0xfff2f5f2,12));
+        status.setTextColor(count>0?Main.GREEN:Main.MUTED);
+        status.setOnClickListener(v->{
+            if(!session.equals(m.hub.generation())||!v.isAttachedToWindow())return;
+            if(count>0)m.firstArticle(row);
+            else if(active||row==null){status.setText("正在查看进度…");validation.retry();}
+            else m.sources();
+        });
     }
 
     private volatile AlertDialog previewDialog;
@@ -348,6 +424,11 @@ final class DiscoverPage {
                 if(!label.isEmpty())m.sourceLabels.add(label);
                 entry.put("subscribed",true).put("source_id",result.getInt("id"));mark(marker,entry);
                 dialog.dismiss();m.sourceRemoved();
+                interrupted=false;
+                followed.put(result.getInt("id"),null);
+                LinearLayout card=rows.findViewWithTag("discoverEntry:"+id);
+                if(card!=null)notice(card,entry);
+                validation.restart();
                 m.toast(result.optBoolean("queued")?"已订阅，正在排队验证":
                         result.optBoolean("automatic")?"已订阅，等待自动验证":"已订阅，可在「按来源」查看验证状态");
             },error->{

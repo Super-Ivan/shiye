@@ -57,7 +57,8 @@ final class SavedAccounts {
                     String remote=profile.getJSONObject("routes").optString(route==RoutePolicy.DIRECT?"direct":"backup","");
                     if(!remote.isEmpty())server=remote;
                 }
-                row.put("name",profile.getString("account")).put("server",server);
+                row.put("name",profile.getString("account")).put("server",server)
+                        .put("last",profile.optLong("last",0));
             }catch(Exception invalid){row.put("invalid",true);}
             rows.put(row);
         }
@@ -96,6 +97,7 @@ final class SavedAccounts {
         String id=slot(pending);
         pending.put("slot",id);
         if(outgoing==null)return;
+        outgoing.put("last",System.currentTimeMillis()/1000L);
         String old=slot(outgoing);
         if(!old.equals(id))pending.put("oldSlot",old).put("oldEntry",encoded(old,outgoing));
     }

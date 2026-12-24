@@ -146,7 +146,39 @@ final class DiscoverCheck {
         ui(()->modal().findViewWithTag("discoverOpen").performClick());
         if(!"feed".equals(page.page)||page.source<=0)throw new AssertionError("open subscription");
     }
+    private void welcome()throws Exception{
+        ui(()->{page.tab=0;page.section=page.sections.visible.indexOf("following");page.showFeed(false);});
+        Thread.sleep(500);ui(()->{});shot("welcome");
+        ui(()->page.screen.findViewWithTag("onboardingDiscover").performClick());
+        ui(()->{});ui(()->page.screen.findViewWithTag("discoverEntry:sspai").performClick());
+        waitPreview();
+        ui(()->page.sessionDialog.getButton(-1).performClick());
+        boolean[] ok={false};
+        for(int i=0;i<30&&!ok[0];i++){
+            Thread.sleep(250);
+            ui(()->{
+                TextView status=page.screen.findViewWithTag("discoverStatus:sspai");
+                ok[0]=status!=null&&status.getText().toString().contains("阅读首篇");
+            });
+        }
+        if(!ok[0])throw new AssertionError("first fetch");
+        shot("inline");
+        ui(()->page.screen.findViewWithTag("discoverStatus:sspai").performClick());
+        ui(()->{});
+        if(!"detail".equals(page.page))throw new AssertionError("first article");
+        ui(page::onBackPressed);
+        ui(()->{page.tab=1;page.reset();page.searching=true;page.query="no-such-bookmark";page.showFeed(false);});
+        if(SourceFormCheck.find(page.screen,"没有匹配的收藏")==null)throw new AssertionError("search empty");
+        ui(page::connections);shot("identity");
+        if(page.screen.findViewWithTag("currentSite")==null)throw new AssertionError("site");
+    }
+    static String first(Instrumentation runner,String cert,String sample)throws Exception{
+        return runLab(runner,cert,sample,true);
+    }
     static String run(Instrumentation runner,String cert,String sample)throws Exception{
+        return runLab(runner,cert,sample,false);
+    }
+    private static String runLab(Instrumentation runner,String cert,String sample,boolean first)throws Exception{
         Hub hub=new Hub(runner.getTargetContext());
         if(hub.paired()||hub.saved.any()||cert==null||sample==null)throw new AssertionError("empty lab");
         hub.finishPair(hub.prepareLogin("https://127.0.0.1:19243","alice",sample,cert,hub.generation()));
@@ -154,6 +186,10 @@ final class DiscoverCheck {
         Main m=(Main)runner.startActivitySync(new Intent(runner.getTargetContext(),Main.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         try{
+            if(first){
+                new DiscoverCheck(runner,m).welcome();
+                return "PASS onboarding to first article, search empty and current site";
+            }
             new DiscoverCheck(runner,m).scenario(hub);
             return "PASS discovery, filters, preview, group add, duplicate guard and unavailable";
         }finally{runner.runOnMainSync(m::finish);}

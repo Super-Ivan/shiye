@@ -23,7 +23,8 @@ final class UnreadDesk {
     private JSONArray groups=new JSONArray(),sources=new JSONArray();
     private Object filter;
     private String label="",cursor="",undo="";
-    private int request,changed;
+    private volatile int request;
+    private int changed;
     private long deadline;
     private boolean loading,failed,writing;
     private ListView list;
@@ -76,7 +77,7 @@ final class UnreadDesk {
 
     private void build(){
         LinearLayout header=m.header("未读整理",true);
-        TextView refresh=m.action("刷新",this::reload);
+        TextView refresh=m.action("刷新",this::refresh);
         refresh.setTag("unreadRefresh");header.addView(refresh);
         LinearLayout filters=m.box(true);m.pad(filters,12,0);m.screen.addView(filters);
         group=picker(filters,true);m.add(filters,new Space(m),m.dp(8),1,0);
@@ -125,9 +126,19 @@ final class UnreadDesk {
                     .setItems(names,(dialog,index)->{
                         if(!active()||writing)return;
                         JSONObject choice=index==0?null:options.optJSONObject(index-1);
-                        filter=choice==null?null:choice.opt("id");
-                        label=choice==null?"":choice.optString("name");
-                        reload();
+                        Object next=choice==null?null:choice.opt("id");
+                        if(Objects.equals(next,filter))return;
+                        Runnable change=()->{
+                            if(!active()||writing)return;
+                            filter=next;
+                            label=choice==null?"":choice.optString("name");
+                            reload();
+                        };
+                        if(selected.isEmpty()){change.run();return;}
+                        m.sourceMenu(new AlertDialog.Builder(m).setTitle("切换未读范围？")
+                                .setMessage("将清除已选的 "+selected.size()+" 篇，文章仍保持未读。")
+                                .setNegativeButton("取消",null)
+                                .setPositiveButton("清除并切换",(d,i)->change.run()));
                     }));
         });
         button.setTag(byGroup?"unreadGroup":"unreadSource");
@@ -150,6 +161,81 @@ final class UnreadDesk {
         load();
     }
 
+    private JSONObject page(Object scope,String next)throws Exception{
+        JSONObject query=new JSONObject();
+        if(scope!=null)query.put(scope instanceof String?"group_id":"source",scope);
+        if(!next.isEmpty())query.put("cursor",next);
+        return m.hub.call("unread","POST",query,session);
+    }
+
+    // 先在后台读回已展开的页。全部成功后一起替换，弱网时仍能操作原列表。
+    private void refresh(){
+        if(!active()||writing||loading)return;
+        if(rows.isEmpty()){reload();return;}
+        loading=true;
+        int ticket=++request,pages=starts.size();
+        Set<String> anchors=new HashSet<>(selected);
+        anchors.add(rows.get(Math.max(0,Math.min(rows.size()-1,list.getFirstVisiblePosition()))).optString("id"));
+        Object scope=filter;
+        long started=SystemClock.elapsedRealtime();
+        CharSequence previous=count.getText();
+        count.setText("正在刷新未读…");
+        List<JSONObject> fresh=new ArrayList<>();
+        List<Integer> offsets=new ArrayList<>();
+        Set<String> ids=new HashSet<>();
+        m.async(true,()->{
+            String next="";
+            JSONObject first=null;
+            // 新文章可能把原锚点向后挤一页，最多补读这一页。
+            for(int n=0;n<pages||n==pages&&!ids.containsAll(anchors);n++){
+                if(m.version!=version||ticket!=request||!session.equals(m.hub.generation()))return null;
+                JSONObject result=page(scope,next);
+                if(first==null)first=result;
+                append(result.getJSONArray("items"),fresh,offsets,ids);
+                String following=result.isNull("next")?"":result.optString("next");
+                next=following.equals(next)?"":following;
+                if(next.isEmpty())break;
+            }
+            return first.put("next",next);
+        },result->{
+            if(ticket!=request||!active()||result==null)return;
+            if(!result.optString("next").isEmpty()&&!ids.containsAll(selected)){
+                // 已勾选的文章可能被挤到更后面，不静默丢弃，也不允许操作看不见的文章。
+                loading=false;count.setText(previous);
+                m.toast("未能核对全部勾选，已保留原列表。请先整理已选文章。");
+                return;
+            }
+            int position=Math.max(0,Math.min(rows.size()-1,list.getFirstVisiblePosition()));
+            int top=list.getChildAt(0)==null?0:list.getChildAt(0).getTop();
+            String anchor=rows.get(position).optString("id");
+            for(int i=0;i<fresh.size();i++)if(anchor.equals(fresh.get(i).optString("id"))){position=i;break;}
+            groups=result.getJSONArray("groups");sources=result.getJSONArray("sources");
+            rows.clear();rows.addAll(fresh);starts.clear();starts.addAll(offsets);
+            seen.clear();seen.addAll(ids);
+            cursor=result.optString("next");
+            if(selected.retainAll(ids))m.toast("已移除未在刷新结果中找到的勾选");
+            latest(result,started);
+            loaded(scope,result);
+            if(!rows.isEmpty())list.setSelectionFromTop(Math.min(position,rows.size()-1),top);
+        },error->{
+            if(ticket!=request||!active())return;
+            if(error instanceof Hub.Problem p&&p.denied()){
+                m.invalidateUnread();m.onBackPressed();return;
+            }
+            loading=false;count.setText(previous);
+            m.toast("刷新失败，已保留原列表和勾选");
+        });
+    }
+
+    private static void append(JSONArray items,List<JSONObject> rows,List<Integer> starts,Set<String> seen){
+        int size=rows.size();
+        for(int i=0;i<items.length();i++){
+            JSONObject row=items.optJSONObject(i);
+            if(row!=null&&!row.isNull("id")&&seen.add(row.optString("id")))rows.add(row);
+        }
+        if(rows.size()>size)starts.add(size);
+    }
+
     private void load(){
         if(!active()||loading||writing)return;
         loading=true;failed=false;more.setText("正在加载…");
@@ -157,42 +243,14 @@ final class UnreadDesk {
         Object scope=filter;
         String next=cursor;
         long started=SystemClock.elapsedRealtime();
-        m.async(true,()->{
-            JSONObject query=new JSONObject();
-            if(scope!=null)query.put(scope instanceof String?"group_id":"source",scope);
-            if(!next.isEmpty())query.put("cursor",next);
-            return m.hub.call("unread","POST",query,session);
-        },result->{
+        m.async(true,()->page(scope,next),result->{
             if(ticket!=request||!active())return;
-            if(next.isEmpty()&&result.has("latest")){
-                JSONObject latest=result.optJSONObject("latest");
-                restore.removeCallbacks(countdown);
-                undo=latest==null?"":latest.optString("undo");
-                if(latest!=null){
-                    changed=latest.optInt("changed");
-                    deadline=started+1000L*Math.min(60,latest.optInt("expires_in"));
-                }
-                countdown.run();
-            }
-            JSONArray items=result.getJSONArray("items");
+            if(next.isEmpty())latest(result,started);
             groups=result.getJSONArray("groups");sources=result.getJSONArray("sources");
-            int size=rows.size();
-            for(int i=0;i<items.length();i++){
-                JSONObject row=items.optJSONObject(i);
-                if(row!=null&&!row.isNull("id")&&seen.add(row.optString("id")))rows.add(row);
-            }
-            if(rows.size()>size)starts.add(size);
+            append(result.getJSONArray("items"),rows,starts,seen);
             String following=result.isNull("next")?"":result.optString("next");
             cursor=following.equals(next)?"":following;
-            loading=false;
-            int total=result.optInt("total");
-            count.setText(scope==null?m.getString(R.string.unread_all,total):
-                    m.getString(R.string.unread_scope,result.optInt("count"),total));
-            more.setText(!cursor.isEmpty()?"加载更多":rows.isEmpty()?"这里没有未读文章":"已显示全部未读");
-            more.setTextColor(cursor.isEmpty()?Main.MUTED:Main.GREEN);
-            more.setTextSize(14);
-            more.setEnabled(!cursor.isEmpty());
-            updateSelection();
+            loaded(scope,result);
         },error->{
             if(ticket!=request||!active())return;
             loading=false;failed=true;
@@ -200,6 +258,31 @@ final class UnreadDesk {
             more.setEnabled(true);more.setTextColor(Main.GREEN);
             more.setText(m.getString(R.string.retry,Hub.message(error)));
         });
+    }
+
+    private void latest(JSONObject result,long started){
+        if(result.has("latest")){
+            JSONObject latest=result.optJSONObject("latest");
+            restore.removeCallbacks(countdown);
+            undo=latest==null?"":latest.optString("undo");
+            if(latest!=null){
+                changed=latest.optInt("changed");
+                deadline=started+1000L*Math.min(60,latest.optInt("expires_in"));
+            }
+            countdown.run();
+        }
+    }
+
+    private void loaded(Object scope,JSONObject result){
+        loading=false;failed=false;
+        int total=result.optInt("total");
+        count.setText(scope==null?m.getString(R.string.unread_all,total):
+                m.getString(R.string.unread_scope,result.optInt("count"),total));
+        more.setText(!cursor.isEmpty()?"加载更多":rows.isEmpty()?"这里没有未读文章":"已显示全部未读");
+        more.setTextColor(cursor.isEmpty()?Main.MUTED:Main.GREEN);
+        more.setTextSize(14);
+        more.setEnabled(!cursor.isEmpty());
+        updateSelection();
     }
 
     private void updateSelection(){

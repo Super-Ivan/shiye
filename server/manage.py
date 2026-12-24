@@ -15,8 +15,9 @@ def make_code(*,with_id=False):
     return (code,issuance) if with_id else code
 
 if __name__ == '__main__':
-    init()
     task=sys.argv[1]
+    if task not in ('prepare-all','inspect-legacy','backup-guard'):
+        init()
     if task=='pair':
         print(make_code())
     elif task=='reset-admin':
@@ -61,13 +62,25 @@ if __name__ == '__main__':
     elif task=='backup-all':
         import snapshots
         print(snapshots.household())
-    elif task=='prepare-all':
+    elif task=='backup-guard':
+        import snapshots,recovery_guard
+        print(recovery_guard.export(snapshots.BACKUPS/f'guard-{now()}.sqlite'))
+    elif task in ('prepare-all','inspect-legacy'):
         import snapshots,re
-        if len(sys.argv)!=3 or not re.fullmatch('household-[0-9]+',sys.argv[2]):
-            raise SystemExit('prepare-all household-<timestamp>')
+        if len(sys.argv) not in ((3,5) if task=='prepare-all' else (3,)) or not re.fullmatch('household-[0-9]+',sys.argv[2]):
+            raise SystemExit(task+' household-<timestamp>')
+        if task=='inspect-legacy':
+            print('仅校验文件和库结构，未验证站点与注销决定，禁止直接切换。库数',
+                  snapshots.inspect_legacy(snapshots.BACKUPS/sys.argv[2]))
+            sys.exit(0)
         target=snapshots.BACKUPS/('staged-'+sys.argv[2])
-        count=snapshots.prepare(snapshots.BACKUPS/sys.argv[2],target)
+        options={}
+        if len(sys.argv)==5:
+            if not re.fullmatch('guard-[0-9]+[.]sqlite',sys.argv[3]) or not re.fullmatch('[a-f0-9]{64}',sys.argv[4]):
+                raise SystemExit('prepare-all household-<timestamp> guard-<timestamp>.sqlite <latest-sha256>')
+            options=dict(guard=snapshots.BACKUPS/sys.argv[3],expected_guard_sha256=sys.argv[4])
+        count=snapshots.prepare(snapshots.BACKUPS/sys.argv[2],target,**options)
         print('已恢复到独立目录',target.name,'库数',count,'未切换服务')
     else:
-        raise SystemExit('pair | init-admin | reset-admin | show-initial | revoke-all | backup | backup-all | prepare-all')
+        raise SystemExit('pair | init-admin | reset-admin | show-initial | revoke-all | backup | backup-all | backup-guard | inspect-legacy | prepare-all')
 

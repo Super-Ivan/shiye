@@ -292,7 +292,7 @@ function clearHealth(){
   $("#healthRows").replaceChildren();
   $("#healthNote").textContent="";
 }
-function renderHealth({rsshub,platforms,now}){
+function renderHealth({rsshub,platforms,now,service}){
   const rows=document.createDocumentFragment();
   function add(parent,tag,value="",style=""){
     const node=document.createElement(tag);
@@ -302,6 +302,14 @@ function renderHealth({rsshub,platforms,now}){
     const section=add(rows,"section");
     add(add(section,"h3",title),"span",state,style);
     return section;
+  }
+  if(service){
+    const idx=service.index, bad=idx.failed_accounts+idx.conflicts;
+    const section=row("多用户服务",bad?"需核查":"运行中",bad?"warning":"");
+    add(section,"p","定位命中 "+idx.hits+" 次 · 未命中 "+idx.misses+" 次 · 异常库 "+idx.failed_accounts+" 个 · 冲突 "+idx.conflicts+" 项");
+    add(section,"p","最近 "+service.samples+" 次 HTTP 请求 · P95 "+service.p95_ms+" ms · 限流 "+service.limited+" 次 · 服务错误 "+service.failures+" 次");
+    add(section,"p","SQLite "+service.sqlite+" · 数据盘可用 "+service.free_percent+"% · 最近成套快照 "+sourceTime(service.last_bundle));
+    if(bad)add(section,"p","异常的授权定位会被拒绝，请核对账号库和恢复记录。","warning");
   }
   const hub=row("RSSHub",rsshub.healthy?"可用":"不可用",rsshub.healthy?"":"warning");
   const mb=n=>Number.isFinite(n)?n+" MB":"未知";
@@ -457,12 +465,18 @@ $("#cancelReset").onclick=()=>{clearMemberForm();$("#memberMessage").textContent
 function renderMembers(accounts,firstLoad){
   const list=$("#memberList");
   list.textContent=accounts.length?"":"还没有阅读账号。";
-  for(const {username,enabled,primary,needs_password,usage,quota,closure} of accounts){
+  for(const {username,enabled,primary,needs_password,usage,quota,closure,unavailable} of accounts){
     const initial=primary===true&&needs_password===true;
     const box=document.createElement("section"),title=document.createElement("b"),actions=document.createElement("div");
     const edit=document.createElement("button"),toggle=document.createElement("button");
     title.textContent=username+(primary?" · 主阅读账号":"")+(initial?" · 待设密码":enabled?" · 已启用":" · 已停用");
     actions.className="sourceTools";
+    if(unavailable){
+      title.textContent=username+" · 暂不可用";
+      box.append(title);list.append(box);
+      const note=document.createElement("small");note.textContent="请核对账号库与恢复记录。核实前不能修改此账号。";
+      box.append(note);continue;
+    }
     if(closure){
       const expired=closure.purged||closure.expires*1000<=Date.now();
       title.textContent=username+(closure.purged?" · 已清理":expired?" · 已过恢复期":" · 注销中");
