@@ -161,6 +161,9 @@ public final class RoutePolicyCheck {
                 throw new AssertionError();
             }catch(Exception e){check(e==failure);}
         }
+        check(RoutePolicy.personal("discover","POST"));
+        check(!RoutePolicy.personal("discover","GET")&&!RoutePolicy.allowed("discover","POST"));
+        check(!RoutePolicy.accountRoute("discover","POST")&&!RoutePolicy.personal("discover/1","POST"));
         System.out.println("RoutePolicyCheck OK");
     }
 }

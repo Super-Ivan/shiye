@@ -187,6 +187,7 @@ async function api(path,data,retry=true){
     }
     const message={invalid_networks:"请核对私网网段及掩码，避免重复或重叠。",
       stale_networks:"网段已被其他管理员更新，请重新加载后再修改。",
+      stale_catalog:"公开目录已更新，请关闭并重新打开「管理用户」后再修改。",
       wrong_current:"当前口令不正确",new_password:"请检查新口令长度，不能与原口令相同或包含首尾空格",
       account_closed:"此账号已注销或恢复期限已过，请重新打开「管理用户」确认。",
       distinct_password:"阅读密码不能与管理密码相同。请使用独立密码。",

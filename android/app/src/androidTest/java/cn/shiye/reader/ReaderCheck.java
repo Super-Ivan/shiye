@@ -1617,7 +1617,8 @@ public final class ReaderCheck extends Instrumentation {
                 finish(Activity.RESULT_OK,result);return;
             }
             if(exitCase!=null){
-                String outcome="roam".equals(exitCase)?RoamingCheck.run(this,routeCert,sample):
+                String outcome="discover".equals(exitCase)?DiscoverCheck.run(this,routeCert,sample):
+                        "roam".equals(exitCase)?RoamingCheck.run(this,routeCert,sample):
                         "share".equals(exitCase)?ShareFlowCheck.run(this,routeCert,sample):
                         "edition".equals(exitCase)?SourceFormCheck.edition(this,routeCert,sample):"lan".equals(exitCase)?LanHttpCheck.run(this,sample):("subscriptions".equals(exitCase)||"pending".equals(exitCase))?
                         SourceFormCheck.integration(this,routeCert,sample,"pending".equals(exitCase)):

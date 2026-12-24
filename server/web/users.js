@@ -123,7 +123,67 @@ window.ShiyeUsers=(()=>{
     });
     add.onsubmit=e=>{e.preventDefault();save([...previous,byId("httpValue").value.trim()])};
   }
+  const catalog=byId("discovery"),items=byId("discoveryList"),note=byId("discoveryNote");
+  const saveCatalog=byId("discoverySave"),defaults=byId("discoveryDefault");
+  function catalogEditor(config,api){
+    if(!catalog)return;
+    items.replaceChildren();note.textContent="";
+    saveCatalog.onclick=defaults.onclick=null;
+    saveCatalog.disabled=defaults.disabled=false;
+    catalog.hidden=!config;
+    if(!config){catalog.open=false;return}
+    const {entries,ids,revision}=config,start=generation;
+    const selected=()=>Array.from(items.querySelectorAll("input:checked"),input=>input.value);
+    function changed(){
+      note.textContent="已选 "+selected().length+" / "+entries.length+"，尚未保存。";
+    }
+    function draw(order){
+      items.replaceChildren();
+      const enabled=new Set(order),all=new Map(entries.map(entry=>[entry.id,entry]));
+      for(const id of new Set([...order,...all.keys()])){
+        const entry=all.get(id);
+        if(!entry)continue;
+        const row=document.createElement("div"),label=document.createElement("label");
+        const input=document.createElement("input"),name=document.createElement("span"),meta=document.createElement("small");
+        input.type="checkbox";input.checked=enabled.has(id);input.value=id;input.onchange=changed;
+        name.textContent=entry.name;meta.textContent=entry.platform+" · "+entry.category;
+        name.append(meta);label.append(input,name);row.append(label);
+        for(const up of [true,false]){
+          const button=document.createElement("button");
+          button.type="button";button.textContent=up?"↑":"↓";
+          button.setAttribute("aria-label",(up?"上移":"下移")+entry.name);
+          button.onclick=()=>{
+            const other=up?row.previousElementSibling:row.nextElementSibling;
+            if(!other)return;
+            items.insertBefore(up?row:other,up?other:row);
+            button.focus();button.scrollIntoView({block:"nearest"});changed();
+          };
+          row.append(button);
+        }
+        items.append(row);
+      }
+    }
+    draw(ids);
+    defaults.onclick=()=>{draw(entries.map(entry=>entry.id));items.scrollTop=0;changed()};
+    saveCatalog.onclick=async()=>{
+      const next=selected();
+      if(!next.length&&!confirm("清空公开目录？所有阅读账号的「发现」将不再展示来源。已有订阅不受影响。"))return;
+      const controls=catalog.querySelectorAll("button,input");
+      for(const field of controls)field.disabled=true;
+      note.textContent="正在保存…";
+      try{
+        const saved=await api("/admin/accounts/discovery/catalog",{ids:next,revision});
+        if(start!==generation)return;
+        catalogEditor(saved,api);note.textContent="已保存，共展示 "+saved.ids.length+" 个来源。";
+      }catch(error){
+        if(start===generation)note.textContent=error.message;
+      }finally{
+        if(start===generation)for(const field of controls)field.disabled=false;
+      }
+    };
+  }
   function reset(){
+    catalogEditor();
     clearNetworks();
     generation++;
     clearTimeout(expiryTimer);hide();
@@ -148,9 +208,9 @@ window.ShiyeUsers=(()=>{
     }
   };
 
-  function render({accounts,registration,invitations=[],http_networks},{api,refresh,showError}){
+  function render({accounts,registration,invitations=[],http_networks,discovery},{api,refresh,showError}){
     const mode={closed:"已关闭自助注册",invite:"仅限邀请码注册",open:"开放注册"}[registration];
-    if(!mode){reset();networkEditor(http_networks,api);return}
+    if(!mode){reset();networkEditor(http_networks,api);catalogEditor(discovery,api);return}
     const count=accounts.filter(a=>a.enabled).length;
     overview.textContent=mode+" · "+accounts.length+" 个阅读账号，已启用 "+count+" 个";
     if(accounts.length&&accounts.every(a=>a.usage)){
@@ -162,6 +222,7 @@ window.ShiyeUsers=(()=>{
     overview.hidden=false;
     const start=++generation;
     networkEditor(http_networks,api);
+    catalogEditor(discovery,api);
     const allow=registration==="invite";
     byId("inviteCreate").hidden=!allow;
     create.disabled=false;

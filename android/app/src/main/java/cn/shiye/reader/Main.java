@@ -57,7 +57,7 @@ public class Main extends ReaderActivity {
     PersonalPage personalPage;
 
     private void closeSensitiveDialog(){
-        if(("agent".equals(page)||"personal".equals(page))&&sessionDialog!=null){
+        if(("agent".equals(page)||"personal".equals(page)||"sources".equals(page))&&sessionDialog!=null){
             sessionDialog.dismiss();sessionDialog=null;
         }
     }
@@ -189,10 +189,11 @@ public class Main extends ReaderActivity {
         int v=version;
         async(()->pageRead&&v!=version?null:job.run(),done,fail);
     }
-    void async(Job job,Done done,Failed fail){
+    void async(Job job,Done done,Failed fail){dispatch(Hub.IO,job,done,fail);}
+    void dispatch(java.util.concurrent.Executor executor,Job job,Done done,Failed fail){
         int v=version;
         String session=hub.generation();
-        hub.execute(()->{
+        hub.execute(executor,()->{
             try{
                 JSONObject result=job.run();
                 runOnUiThread(()->{
@@ -1280,6 +1281,9 @@ public class Main extends ReaderActivity {
     }
     void sources(int scrollTop){sources(scrollTop,null);}
     private void sources(int scrollTop,JSONArray imported){
+        sources(scrollTop,imported,false);
+    }
+    private void sources(int scrollTop,JSONArray imported,boolean openSearch){
         begin("sources");
         LinearLayout bar=header("订阅源",false);
         ((TextView)bar.getChildAt(1)).setAutoSizeTextTypeUniformWithConfiguration(
@@ -1331,6 +1335,10 @@ public class Main extends ReaderActivity {
             search.addView(action("取消",close));
             find.setOnClickListener(v->{
                 if(search.getVisibility()==View.VISIBLE){close.run();return;}
+                if(catalog.groups.discovering){
+                    catalog.groups.discovery.hideKeyboard();
+                    if(catalog.groups.discovery.changed){sources(0,null,true);return;}
+                }
                 scroll.scrollTo(0,0);tools.setVisibility(View.GONE);search.setVisibility(View.VISIBLE);
                 field.setText("");field.requestFocus();
                 field.post(()->getSystemService(InputMethodManager.class).showSoftInput(field,0));
@@ -1345,6 +1353,7 @@ public class Main extends ReaderActivity {
             body.removeView(msg);
             body.addView(msg,body.indexOfChild(content));
             catalog.show();
+            if(openSearch)find.performClick();
             if(scrollTop>0)scroll.post(()->scroll.scrollTo(0,scrollTop));
         },e->{msg.setText(getString(R.string.retry,Hub.message(e)));msg.setOnClickListener(v->sources());});
     }

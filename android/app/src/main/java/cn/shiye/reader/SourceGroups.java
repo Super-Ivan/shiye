@@ -16,12 +16,15 @@ final class SourceGroups {
     final Set<String> readOnlyGroups=new HashSet<>();
     final String version;
     final int agentOverdue;
+    final DiscoverPage discovery;
+    final Runnable updateValidation;
+    boolean discovering;
     int enabled,failures;
     boolean failedOnly;
     LinearLayout area;
 
-    SourceGroups(Main main,JSONObject response) throws JSONException {
-        m=main;
+    SourceGroups(Main main,JSONObject response,Runnable updateValidation) throws JSONException {
+        m=main;this.updateValidation=updateValidation;
         version=response.optString("group_version");
         agentOverdue=response.optInt("agent_overdue");
         m.sourceLabels.clear();
@@ -43,6 +46,8 @@ final class SourceGroups {
             types.computeIfAbsent(type(x),k->new ArrayList<>()).add(x);
         }
         if(!types.containsKey(m.sourceFilter))m.sourceFilter="";
+        discovery=Boolean.TRUE.equals(response.opt("supports_discovery"))&&
+                response.optBoolean("manage",!Hub.remoteResult(response))?new DiscoverPage(m,readOnlyGroups):null;
     }
     static boolean failed(JSONObject x){return SourceStatus.failed(x);}
     static String type(JSONObject x){
@@ -69,8 +74,15 @@ final class SourceGroups {
         }
         LinearLayout tabs=m.box(true);m.pad(tabs,3,3);
         tabs.setBackground(m.round(0xffe7ebe7,12));m.gap(body,14);body.addView(tabs);
-        m.fill(tabs,option("按来源",!m.groupView,()->select(false,"")));
-        m.fill(tabs,option("我的分组",m.groupView,()->select(true,"")));
+        m.fill(tabs,option("按来源",!discovering&&!m.groupView,()->select(false,"")));
+        m.fill(tabs,option("我的分组",!discovering&&m.groupView,()->select(true,"")));
+        if(discovery!=null){
+            TextView tab=option("发现",discovering,()->{
+                if(!discovering){discovering=true;updateValidation.run();render(area);}
+            });
+            tab.setTag("discoverTab");m.fill(tabs,tab);
+            if(discovering){discovery.show(body);return;}
+        }
         if(!m.groupView){
             m.gap(body,8);
             LinearLayout filters=m.box(true);body.addView(filters);
@@ -126,7 +138,13 @@ final class SourceGroups {
         body.addView(actions);
     }
     void select(boolean personal,String filter){
-        m.groupView=personal;m.sourceFilter=filter;failedOnly=false;render(area);
+        m.groupView=personal;m.sourceFilter=filter;failedOnly=false;
+        if(discovering){
+            discovery.hideKeyboard();
+            if(discovery.changed){m.sources();return;}
+            discovering=false;updateValidation.run();
+        }
+        render(area);
     }
     void find(String query){
         String key=query.trim().toLowerCase(Locale.ROOT);
@@ -167,7 +185,14 @@ final class SourceGroups {
         m.gap(area,9);area.addView(card);
         TextView title=m.text("",15,Main.GREEN,true);title.setMinHeight(m.dp(46));
         title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);
-        title.setGravity(Gravity.CENTER_VERTICAL);m.fill(bar,title);
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        // 窄屏、长组名与大字体下，操作另起一行，避免只剩一两个字的标题。
+        boolean separate=personal&&title.getPaint().measureText("▾ "+name+" · "+rows.size())+
+                m.dp(60+Math.round(184*m.getResources().getConfiguration().fontScale))>m.getResources().getDisplayMetrics().widthPixels;
+        if(separate){
+            card.addView(title);
+            bar.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+        }else m.fill(bar,title);
         if(personal){
             if(rows.stream().anyMatch(r->r.optBoolean("enabled")))
                 groupAction(bar,"整组阅读",()->{m.reset();m.source=-1;m.sourceName=name;m.tab=0;m.showFeed(false);});

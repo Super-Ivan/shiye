@@ -58,6 +58,16 @@
 </details>
 <details hidden id="accounts"><summary>管理用户</summary>
 <div id="userOverview" hidden></div>
+<details id="discovery" hidden>
+<summary>公开发现目录</summary>
+<p>所有阅读账号都能在「发现」中看到勾选的来源。用箭头调整顺序，取消勾选不会影响已有订阅。</p>
+<div id="discoveryList"></div>
+<div class="sourceTools">
+<button type="button" class="primary" id="discoverySave">保存目录</button>
+<button type="button" id="discoveryDefault">恢复默认全选</button>
+</div>
+<p id="discoveryNote" role="status"></p>
+</details>
 <details id="httpNetworks" hidden>
 <summary>HTTP 直连白名单</summary>
 <p>基础网段 <strong id="httpBase"></strong> 由部署配置保留，确保管理员仍能登录。</p>

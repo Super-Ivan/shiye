@@ -18,11 +18,14 @@ import org.json.*;
 
 final class Hub {
     static final ExecutorService IO = Executors.newSingleThreadExecutor();
+    // 目录预览只读，慢源不能阻塞确认订阅或页面切换。
+    static final ExecutorService PREVIEWS = Executors.newFixedThreadPool(2);
     // 排队及多次请求的任务始终绑定发起时的配对，防止换号后用新凭据提交旧操作。
     private static final ThreadLocal<String> jobSession=new ThreadLocal<>();
-    void execute(Runnable task){
+    void execute(Runnable task){execute(IO,task);}
+    void execute(Executor executor,Runnable task){
         String session=generation();
-        IO.execute(()->{
+        executor.execute(()->{
             if(!session.equals(generation()))return;
             jobSession.set(session);
             try{task.run();}finally{jobSession.remove();}
@@ -622,7 +625,12 @@ final class Hub {
             return new Problem(status,SourceStatus.explain(reason),false,reason,
                 Boolean.TRUE.equals(result.opt("supports_pending")));
         }
+        if(status==409&&"duplicate".equals(result.optString("error")))
+            return new Problem(status,"已订阅，请在「按来源」或「已归档」查看",false,"duplicate",false);
         String message=switch(result.optString("error")){
+            case "not_listed" -> "此来源已下架，请重新加载目录";
+            case "group_limit" -> "分组数量已达上限，请选择现有分组";
+            case "rate_limited" -> "操作频繁，请稍后再试";
             case "local_required" -> "此服务器仅在内网允许这项操作";
             case "wrong_current" -> "密码不正确，请重新输入";
             case "duplicate_grant" -> "此任务已有授权，请在列表中查看或换钥";
@@ -684,6 +692,8 @@ final class Hub {
         if(!session.equals(generation()))throw new IOException();
         JSONObject result=LocalCache.visiblePage(path,request(server(),prefs.getString("certificate",""),path,method,data,session));
         // 网络写入成功即更新桌面，即使用户已离开编辑页、回调被丢弃。
+        if(path.equals("discover")&&"POST".equals(method)&&data!=null&&"subscribe".equals(data.optString("action")))
+            Shelf.changed(this,session,"sources",data);
         if(!path.equals("sources/resolve")&&(path.equals("sources")||path.startsWith("sources/")||path.startsWith("source-groups/"))){
             // 远程目录仅在内存中使用。修改后仍要清除本机旧快照。
             if(method.equals("GET")){
@@ -898,7 +908,7 @@ final class Hub {
         conn.setUseCaches(false);
         conn.setInstanceFollowRedirects(false);
         conn.setConnectTimeout(config?1200:switching?(remote?3200:1400):4500);
-        boolean mutation=payload!=null&&(path.equals("sources")||path.equals("sources/resolve")||path.endsWith("/edit"));
+        boolean mutation=payload!=null&&(path.equals("sources")||path.equals("sources/resolve")||path.equals("discover")||path.endsWith("/edit"));
         conn.setReadTimeout(path.equals("self/profile/export")?35000:config?1800:path.contains("/images/")?15000:mutation?30000:6500);
         conn.setRequestMethod(method);
         if(payload!=null){

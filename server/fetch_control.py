@@ -9,6 +9,7 @@ import x_sources
 import fxembed
 import store
 import public_content
+import discovery_catalog
 
 _lock = Lock()
 _total = BoundedSemaphore(3)
@@ -129,7 +130,8 @@ def _load(kind, load, reserve, background, metadata):
 
 def coordinated(kind, url, load, reserve, *, preview=False, background=False):
     # 仅后台抓取的明确公开源可跨账号复用。身份、配额和预览仍独立。
-    shared=background and public_content.eligible(url.split(':',3)[-1] if url.startswith('x:') else url)
+    shared=background and (url in discovery_catalog.PUBLIC_RSS or
+                           public_content.eligible(url.split(':',3)[-1] if url.startswith('x:') else url))
     if shared:
         reserve()
         reserve=lambda:None
@@ -182,7 +184,7 @@ def timeline(url, reserve, flags=x_sources.DEFAULT, *, preview=False,background=
     return coordinated('x',key,load,reserve,preview=preview,background=background)
 
 
-def rows(url, reserve, *, background=False, flags=x_sources.DEFAULT):
+def rows(url, reserve, *, background=False, flags=x_sources.DEFAULT, catalog=False):
     if x_sources.handle(url):
         entries,title=timeline(url,reserve,flags,background=background)
         if entries and title:
@@ -193,7 +195,7 @@ def rows(url, reserve, *, background=False, flags=x_sources.DEFAULT):
         reserve()
         return feeds.parse(feeds.download(url),url)
     def load():
-        data = feeds.download(url)
+        data = feeds.download(url,redirects=0,timeout=6) if catalog else feeds.download(url)
         # 空 RSS/Atom 是有效快照。有条目但全部无法解析时仍须报告格式错误。
         ordinary = background and url.startswith('https://') and platform(url)=='rss'
         parsed=feeds.parse(data,url,allow_empty_page=True) if ordinary else feeds.parse(data,url)

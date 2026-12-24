@@ -41,6 +41,7 @@ import hot_boards
 import source_shares
 import device_recovery
 import agent_grants
+import discovery
 import agent_kit
 import inbox
 import inbox_protocol as wire
@@ -411,9 +412,9 @@ def auth():
                     abort(403)
                 if store.space.get()==accounts.OWNER and store.primary_user()!=accounts.OWNER and request.endpoint not in (
                         'manage_accounts','source_health','change_account','invitation','downloads','download','connection','logout',
-                        'change_password','revoke_browsers','change_networks'):
+                        'change_password','revoke_browsers','change_networks','change_catalog'):
                     return {'error':'management_only'},403
-                if store.space.get()!=accounts.OWNER and request.endpoint in ('manage_accounts','source_health','change_account','invitation'):
+                if store.space.get()!=accounts.OWNER and request.endpoint in ('manage_accounts','source_health','change_account','invitation','change_catalog'):
                     return {'error':'denied'},403
                 if not store.original_space() and request.endpoint in ('import_notes','withdraw_note'):
                     return {'error':'denied'},403
@@ -758,6 +759,25 @@ def can_manage_networks():
             and ipaddress.ip_address(request.remote_addr) in lan and store.space.get()==accounts.OWNER)
 
 
+def can_manage_catalog():
+    return (not request.environ.get('shiye.console') and store.space.get()==accounts.OWNER
+            and (request.is_secure or request.environ.get('shiye.web'))
+            and ipaddress.ip_address(request.remote_addr) in lan)
+
+
+@app.post('/admin/accounts/discovery/catalog')
+def change_catalog():
+    if not can_manage_catalog() or not same_site():
+        abort(403)
+    with lock:
+        if not valid_admin(g.admin):
+            abort(403)
+        result=discovery.save(payload())
+        if result is None:
+            return {'error':'stale_catalog'},409
+        return result
+
+
 @app.post('/admin/accounts/http-networks')
 def change_networks():
     if not can_manage_networks() or not same_site():
@@ -805,6 +825,8 @@ def manage_accounts():
         result=dict(accounts=rows)
         if store.primary_user()!=accounts.OWNER:
             result.update(registration=registration.mode(),invitations=registration.invitations())
+        if can_manage_catalog():
+            result['discovery']=discovery.settings()
         if can_manage_networks():
             result['http_networks']=http_networks.describe(lan)
         return result
@@ -1298,6 +1320,7 @@ def remote_request(data):
         return {'status':401,'error':'unauthorized'}
     action={('GET','sources'):sources,('POST','sources'):add,('POST','sources/resolve'):resolve_source,
             ('POST','subscription-share'):source_share,('POST','hot-boards'):boards,
+            ('POST','discover'):discover,
             ('POST','source-groups/edit'):edit_group,('POST','source-groups/rename'):rename_group}.get((method,path))
     match=re.fullmatch(r'sources/([1-9][0-9]{0,9})(/edit)?',path)
     args=()
@@ -1521,7 +1544,7 @@ def sources():
         usage=quota.info(c)
         filters=x_sources.preferences(c)
         partial=x_sources.partial_ids(c)
-        alerts={}
+        alerts={'supports_discovery':True}
         if ('key' in g and (not personal or g.get('account_read')) and mobile_access.password_device(c,g.key)):
             overdue=agent_grants.overdue_count(c)
             if overdue:
@@ -1550,6 +1573,40 @@ def field(value,limit,optional=False):
     if not isinstance(value,str) or len(value.strip())>limit or (not optional and not value.strip()) or re.search(r'[\x00-\x1f\x7f]',value):
         raise ValueError()
     return value.strip()
+
+
+@app.post('/api/v1/discover')
+def discover():
+    data=payload()
+    if not data:
+        with db() as c:
+            return discovery.listing(c)
+    key=data.get('id')
+    if not isinstance(key,str) or not re.fullmatch('[a-z0-9-]{1,48}',key):
+        raise ValueError()
+    try:
+        if set(data)=={'id'}:
+            if not throttle.allow(store.space.get(),'discover-preview',30):
+                return {'error':'rate_limited'},429
+            result=discovery.preview(key)
+            # 上游请求可能耗时数秒。交付前重新核对设备及站点目录。
+            with db():
+                discovery.entry(key)
+            return result
+        if set(data)!={'action','id','label'} or data['action']!='subscribe':
+            raise ValueError()
+        item=discovery.entry(key)
+    except KeyError:
+        return {'error':'not_listed'},404
+    if not throttle.allow(store.space.get(),'discover-subscribe',20):
+        return {'error':'rate_limited'},429
+    # 地址由目录唯一确定。复用订阅限额、分组权限、已删除来源恢复和入库后的验证队列。
+    result,status=add_source(dict(kind=item['kind'],url=item['value'],name=item['name'],
+                                  label=data['label'],pending=True),catalog_id=key)
+    if status==201:
+        result['automatic']=automatic_fetch()
+        result['queued']=result['automatic'] and start(verify=[result['id']])
+    return result,status
 
 
 @app.post('/api/v1/subscription-share')
@@ -1591,7 +1648,10 @@ def resolve_source():
 @app.post('/admin/sources')
 @app.post('/api/v1/sources')
 def add():
-    data=payload()
+    return add_source(payload())
+
+
+def add_source(data,*,catalog_id=None):
     if not all(isinstance(data.get(k),str) for k in ('name','url')):
         raise ValueError()
     name=field(data['name'],60)
@@ -1623,6 +1683,11 @@ def add():
             return {'error':'feed_unavailable','supports_pending':True,
                     'reason':fetch_control.classify(fetch_control.code_for(exc))},422
     with db(True) as c:
+        if catalog_id is not None:
+            try:
+                discovery.entry(catalog_id)
+            except KeyError:
+                return {'error':'not_listed'},404
         if not existing and c.execute('SELECT 1 FROM sources WHERE '+match,(url,)).fetchone():
             return {'error':'duplicate'},409
         groups,_,_=group_snapshot(c)

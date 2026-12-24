@@ -32,7 +32,7 @@ final class SourceValidation {
                      TextView status,View search)throws JSONException{
         this.m=m;this.scroll=scroll;this.content=content;this.status=status;this.search=search;
         version=m.version;session=m.hub.generation();
-        groups=new SourceGroups(m,result);
+        groups=new SourceGroups(m,result,this::update);
         snapshot=result.getJSONArray("sources").toString();
         imported=added!=null&&added.length()>0;
         if(imported){
@@ -55,6 +55,7 @@ final class SourceValidation {
 
     private void update(){
         status.removeCallbacks(poll);
+        if(groups.discovering){status.setVisibility(View.GONE);return;}
         int pending=0,ok=0,failed=0,empty=0;
         boolean automatic=false;
         for(JSONObject row:groups.active){
@@ -88,7 +89,7 @@ final class SourceValidation {
                 session.equals(m.hub.generation())&&!m.isDestroyed()&&!m.isFinishing();
     }
     private boolean editing(){
-        return !m.hasWindowFocus()||search.getVisibility()==View.VISIBLE||
+        return groups.discovering||!m.hasWindowFocus()||search.getVisibility()==View.VISIBLE||
                 m.sessionDialog!=null&&m.sessionDialog.isShowing();
     }
     private void check(){
@@ -110,7 +111,7 @@ final class SourceValidation {
             String rows=result.getJSONArray("sources").toString();
             if(snapshot.equals(rows)){update();return;}
             int top=scroll.getScrollY();
-            SourceGroups next=new SourceGroups(m,result);
+            SourceGroups next=new SourceGroups(m,result,this::update);
             next.failedOnly=groups.failedOnly&&next.failures>0;
             snapshot=rows;
             groups=next;
