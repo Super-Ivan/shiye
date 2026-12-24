@@ -111,11 +111,11 @@ def mutate(c, device, data):
             raise ValueError()
         rows=c.execute('SELECT i.id'+_UNREAD+' AND i.id IN ('+','.join('?' for _ in ids)+')',ids)
         keys=[row[0] for row in rows]
-        _prepare(c)
-        # 每台设备只保留最近一次。事务提交前不允许新旧操作混在一起。
-        c.execute('DELETE FROM unread_undo WHERE device=?',(device,))
+        # 重复提交或其他设备已处理全部条目时，不覆盖上次真正有改动的撤销记录。
         if not keys:
             return dict(changed=0,undo='',expires_in=0,ids=[])
+        _prepare(c)
+        c.execute('DELETE FROM unread_undo WHERE device=?',(device,))
         token=secrets.token_hex(16)
         expires=store.now()+TTL
         c.executemany("""INSERT INTO state(id,read) VALUES(?,1)
