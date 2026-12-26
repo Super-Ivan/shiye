@@ -25,16 +25,20 @@ final class SourceGroups {
 
     SourceGroups(Main main,JSONObject response,SourceValidation validation) throws JSONException {
         m=main;this.updateValidation=validation::update;
-        version=response.optString("group_version");
+        // 旧 Hub 的远程版本只覆盖订阅，不能据此提交整个混合组。
+        String accountVersion=response.optString("account_group_version");
+        boolean fullAccount=response.optBoolean("account_read")&&!accountVersion.isEmpty();
+        version=fullAccount?accountVersion:response.optString("group_version");
         agentOverdue=response.optInt("agent_overdue");
         m.sourceLabels.clear();
         JSONArray groups=response.optJSONArray("groups");
         if(groups!=null)for(int i=0;i<groups.length();i++)m.sourceLabels.add(groups.getString(i));
         JSONArray locked=response.optJSONArray("read_only_groups");
-        if(locked!=null)for(int i=0;i<locked.length();i++)readOnlyGroups.add(locked.getString(i));
+        if(!fullAccount&&locked!=null)for(int i=0;i<locked.length();i++)readOnlyGroups.add(locked.getString(i));
         JSONArray rows=response.getJSONArray("sources");
         for(int i=0;i<rows.length();i++){
             JSONObject x=rows.getJSONObject(i);
+            if(fullAccount)x.remove("read_only");
             if(!x.optString("label").isEmpty()){
                 m.sourceLabels.add(x.optString("label"));
                 if(x.optBoolean("read_only"))readOnlyGroups.add(x.optString("label"));
@@ -197,14 +201,15 @@ final class SourceGroups {
             if(rows.stream().anyMatch(r->r.optBoolean("enabled")))
                 groupAction(bar,"整组阅读",()->{m.reset();m.source=-1;m.sourceName=name;m.tab=0;m.showFeed(false);});
             if(!readOnlyGroups.contains(name)){
-                if(!rows.isEmpty())groupAction(bar,"分享",()->SourceShare.group(m,name));
+                if(rows.stream().anyMatch(r->r.optBoolean("enabled")&&"subscription".equals(r.optString("category"))))
+                    groupAction(bar,"分享",()->SourceShare.group(m,name));
                 groupAction(bar,"编辑",()->edit(name));
             }
         }
         card.addView(bar);
         LinearLayout list=m.box(false);card.addView(list);
         m.line(list);
-        if(personal&&readOnlyGroups.contains(name))list.addView(m.text("此分组请在内网编辑",13,Main.MUTED,false));
+        if(personal&&readOnlyGroups.contains(name))list.addView(m.text("当前授权或 Hub 版本不支持编辑此分组",13,Main.MUTED,false));
         else if(rows.isEmpty())list.addView(m.action("选择订阅源",()->edit(name)));
         for(JSONObject row:rows)m.sourceRow(list,row);
         if(!rows.isEmpty())list.removeViewAt(list.getChildCount()-1);
@@ -258,7 +263,7 @@ final class SourceGroups {
         dialog.getButton(-1).setOnClickListener(v->{
             String name=label.getText().toString().trim();
             if(name.isEmpty()||name.codePointCount(0,name.length())>30){label.setError("请填写 1～30 字的名称");return;}
-            if(readOnlyGroups.contains(name)){label.setError("此分组请在内网编辑");return;}
+            if(readOnlyGroups.contains(name)){label.setError("当前授权或 Hub 版本不支持编辑此分组");return;}
             if(!name.equals(old)&&m.sourceLabels.contains(name)){
                 if(create){label.setError("已存在同名分组");return;}
                 confirm("合并到「"+name+"」？","原组所有成员都会移入目标组，本次勾选调整不生效。","合并",

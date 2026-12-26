@@ -143,7 +143,7 @@ public final class ReaderCheck extends Instrumentation {
     private String routeCert,publicOrigin,expectedLan,probeUser;
     private boolean inspectPublic;
     private boolean routeProbe;
-    private boolean accounts;
+    private boolean accounts,mixedDelivery;
     private boolean register,manage;
     private String invite;
     private String sample;
@@ -165,6 +165,7 @@ public final class ReaderCheck extends Instrumentation {
         expectedLan=args==null?"":args.getString("expectedLan","");
         probeUser=args==null?"alice":args.getString("probeUser","alice");
         inspectPublic=args!=null&&"1".equals(args.getString("inspectPublic"));
+        mixedDelivery=args!=null&&"1".equals(args.getString("mixedDelivery"));
         register=args!=null&&"1".equals(args.getString("register"));
         manage=register&&"1".equals(args.getString("manage"));
         invite=register?args.getString("invite",""):"";
@@ -450,6 +451,21 @@ public final class ReaderCheck extends Instrumentation {
         };
         Hub h=new Hub(isolated);
         try{
+            if(accounts&&mixedDelivery){
+                if(!"cn.shiye.reader.lab".equals(getTargetContext().getPackageName())||routeCert==null)
+                    throw new AssertionError("lab required");
+                h.finishPair(h.prepareLogin("https://127.0.0.1:19243","reader_fixture",sample,routeCert,h.generation()));
+                h.disableRoutes();
+                SampleFeed demo=(SampleFeed)startActivitySync(new Intent(getTargetContext(),Main.class)
+                        .putExtra("swipe",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                Hub original=demo.hub;
+                try{
+                    runOnMainSync(()->demo.hub=h);
+                    GrantUiCheck.mixed(this,demo,h);
+                    probeResult+="; mixed deliveries";
+                }finally{runOnMainSync(()->{demo.hub=original;demo.finish();});waitForIdleSync();}
+                return;
+            }
             if(register){
                 if(sample==null||sample.length()<16||publicOrigin.isEmpty()&&routeCert==null)
                     throw new AssertionError("missing registration fixture");
@@ -710,8 +726,9 @@ public final class ReaderCheck extends Instrumentation {
         if(!id.equals(star.getString("id"))||!star.getBoolean("read")||!star.getBoolean("starred"))
             throw new AssertionError("agent status");
         JSONObject widget=encryptedRead(credential,"widget/highlights?mode=picks",null,transport);
-        if(widget.getInt("widget_policy")!=2||widget.getJSONArray("items").toString().contains("DailyFixture"))
-            throw new AssertionError("private widget");
+        if(widget.getInt("widget_policy")!=2||!widget.getJSONArray("items").toString().contains("DailyFixture"))
+            throw new AssertionError("new delivery not eligible for widget");
+        if(catalog.optString("account_group_version").isEmpty())throw new AssertionError("missing group capability");
         String rss=encryptedRead(credential,"items?filter=all&q=Sample",null,transport)
                 .getJSONArray("items").getJSONObject(0).getString("id");
         JSONObject large=encryptedRead(credential,"items/"+rss,null,transport);

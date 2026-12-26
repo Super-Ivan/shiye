@@ -277,10 +277,23 @@ FIELDS = """i.id,i.source,s.name source_name,i.native_id,i.title,substr(coalesce
             i.kind,s.category,i.url,i.image,i.published,i.collected,i.revision,
             coalesce(t.read,0) read,coalesce(t.starred,0) starred"""
 JOIN = ' FROM items i JOIN sources s ON s.id=i.source LEFT JOIN state t ON t.id=i.id WHERE i.active=1 '
-# 保留旧任务的桌面规则。个人 Agent 只有收件人明确允许的条目才进入组件。
+# 个人授权按收件人的偏好维护条目白名单，站点旧 writer 的逐条标记不控制桌面。
 WIDGET = """s.enabled=1 AND s.url NOT LIKE 'local:manual:%'
             AND (s.url NOT LIKE 'local:personal-agent:%' OR EXISTS(
             SELECT 1 FROM inbox_allowed a WHERE a.item=i.id))"""
+
+
+def has_site_settings(c):
+    return bool(c.execute("""SELECT 1 FROM sqlite_master WHERE type='table'
+                             AND name='site_delivery_settings'""").fetchone())
+
+
+def widget_criteria(c):
+    # 老成员库和未保存过站点设置的库不必为只读请求迁移。
+    if not has_site_settings(c):
+        return WIDGET
+    return WIDGET+""" AND NOT EXISTS(SELECT 1 FROM site_delivery_settings d
+                                     WHERE d.source=s.id AND d.widget=0)"""
 
 
 def expose(row):

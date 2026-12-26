@@ -61,13 +61,15 @@ final class PersonalCheck {
             m.sessionDialog.dismiss();
         });
         JSONObject row=only(h,session);
-        if(!row.getBoolean("active")||row.getBoolean("widget"))throw new AssertionError("new grant scope");
+        if(!row.getBoolean("active")||!row.getBoolean("widget"))throw new AssertionError("new grant scope");
         verify(runner,m,sample,"更换密钥");
         ui(runner,()->{
             if(m.sessionDialog==null||!m.sessionDialog.isShowing())throw new AssertionError("missing rotation");
             m.sessionDialog.dismiss();
         });
         if(!row.getString("id").equals(only(h,session).getString("id")))throw new AssertionError("grant identity");
+        verify(runner,m,sample,"关闭桌面展示");
+        if(only(h,session).getBoolean("widget"))throw new AssertionError("hide widget");
         verify(runner,m,sample,"允许桌面展示");
         if(!only(h,session).getBoolean("widget"))throw new AssertionError("grant widget");
         verify(runner,m,sample,"撤销授权");
@@ -103,6 +105,7 @@ final class PersonalCheck {
     }
     private static void verify(Instrumentation runner,Main m,String sample,String action) throws Exception {
         ui(runner,()->{
+            require(m.screen,"更多").performClick();
             require(m.screen,action).performClick();
             AlertDialog dialog=m.sessionDialog;
             if("更换密钥".equals(action))((EditText)require(dialog.getWindow().getDecorView(),"当前密码")).setText(sample);

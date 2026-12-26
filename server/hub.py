@@ -980,7 +980,7 @@ def personal_grants(gid=None):
         abort(403)
     if request.method in ('GET','HEAD'):
         with db() as c:
-            return dict(**agent_grants.overview(c),**_delivery())
+            return dict(**agent_grants.overview(c),delivery_controls=True,**_delivery())
     return grant_response(gid,payload(),name)
 
 
@@ -1083,12 +1083,47 @@ def personal_action():
     return response
 
 
+def site_view(source_id,data):
+    # 只有原阅读账号可调整本站收件偏好，绝不触碰站点任务、来源地址或发送密钥。
+    name=store.space.get()
+    if name==accounts.OWNER or not store.original_space():
+        abort(403)
+    action=data.get('action')
+    if set(data)!=({'action','hours'} if action=='reminder' else {'action'}):
+        raise ValueError()
+    if not throttle.allow(name,'grants',20):
+        return {'error':'slow_down'},429
+    with db(True) as c:
+        if 'key' in g and not mobile_access.password_device(c,g.key):
+            abort(403)
+        return agent_grants.change_site(c,source_id,action,hours=data.get('hours'))
+
+
+@app.post('/admin/site-channels/<int:source_id>')
+def web_site_preferences(source_id):
+    data=payload()
+    password=data.pop('password',None)
+    name=store.space.get()
+    if not store.original_space() or name==accounts.OWNER:
+        abort(403)
+    with lock:
+        if not valid_admin(g.admin):
+            abort(401)
+        if limited(name):
+            return {'error':'slow_down'},429
+        if not isinstance(password,str) or not browser.check(password,browser.credential()):
+            limited(name,True)
+            return {'error':'wrong_current'},400
+    return site_view(source_id,data)
+
+
 @app.get('/api/v1/self/profile')
 @app.post('/api/v1/self/profile/close')
 @app.post('/api/v1/self/profile/export')
 @app.get('/api/v1/self/grants')
 @app.post('/api/v1/self/grants')
 @app.post('/api/v1/self/grants/<gid>')
+@app.post('/api/v1/self/site-channels/<gid>')
 def phone_self(gid=None):
     if ((not request.is_secure and not request.environ.get('shiye.lan_app')) or request.environ.get('shiye.web') or request.query_string
             or not local_reader()):
@@ -1105,11 +1140,14 @@ def self_action(path,method,data):
             return {'error':'login_required'},403
     if path=='self/profile' and method=='GET' and not data:
         return my_profile()
+    site=re.fullmatch('self/site-channels/([1-9][0-9]{0,9})',path)
+    if site and method=='POST':
+        return site_view(int(site[1]),data)
     if path=='self/grants' or re.fullmatch('self/grants/[a-f0-9]{32}',path):
         gid=path[12:] or None
         if method=='GET' and not gid and not data:
             with db() as c:
-                return dict(**agent_grants.overview(c),**_delivery())
+                return dict(**agent_grants.overview(c),delivery_controls=True,**_delivery())
         if method!='POST':
             abort(403)
         if gid and set(data)=={'action'} and data['action'] in ('widget_on','widget_off','revoke'):
@@ -1330,8 +1368,17 @@ def public_connect():
     return login_transport.exchange(request.environ['shiye.origin'],payload(),remote_request)
 
 
+def source_operation(path,method):
+    if method=='POST' and path in ('sources','discover','source-groups/edit'):
+        return {'sources':add,'discover':discover,'source-groups/edit':edit_group}[path],()
+    match=re.fullmatch(r'sources/([1-9][0-9]{0,9})(/edit)?',path)
+    if match and method==('POST' if match[2] else 'PATCH'):
+        return (edit_source if match[2] else toggle),(int(match[1]),)
+    return None,()
+
+
 def account_operation(path,method,body):
-    """只选择当前账号的阅读动作。不转发 HTTP、请求头或客户端指定的身份。"""
+    """只选择当前账号的阅读和来源管理动作。不转发 HTTP、请求头或客户端指定的身份。"""
     route,sep,raw=path.partition('?')
     if sep and (not raw or '?' in raw or '#' in raw or not mobile_gateway.valid_query('/api/v1/'+route,raw)):
         return None,()
@@ -1350,7 +1397,7 @@ def account_operation(path,method,body):
         match=re.fullmatch(r'items/([a-f0-9]{32})/state',path)
         if match:
             return state,(match[1],)
-    return None,()
+    return source_operation(path,method)
 
 
 def remote_request(data):
@@ -1368,21 +1415,18 @@ def remote_request(data):
                     if c.execute('DELETE FROM devices WHERE key=?',(device,)).rowcount==1:
                         return {'ok':True}
         return {'status':401,'error':'unauthorized'}
-    action={('GET','sources'):sources,('POST','sources'):add,('POST','sources/resolve'):resolve_source,
+    action={('GET','sources'):sources,('POST','sources/resolve'):resolve_source,
             ('POST','subscription-share'):source_share,('POST','hot-boards'):boards,
-            ('POST','discover'):discover,
-            ('POST','source-groups/edit'):edit_group,('POST','source-groups/rename'):rename_group}.get((method,path))
-    match=re.fullmatch(r'sources/([1-9][0-9]{0,9})(/edit)?',path)
+            ('POST','source-groups/rename'):rename_group}.get((method,path))
     args=()
-    if match and method==('POST' if match[2] else 'PATCH'):
-        action=edit_source if match[2] else toggle
-        args=(int(match[1]),)
     account_read=path.startswith('account/')
     if account_read:
         try:
             action,args=account_operation(path[len('account/'):],method,body)
         except (ValueError,UnicodeError):
             return {'status':400,'error':'invalid_input'}
+    elif not action:
+        action,args=source_operation(path,method)
     # 手机个人操作复用可信内层 TLS，不转发到管理路由。站点可分别关闭。
     if path.startswith('self/'):
         policy=os.getenv('HUB_MOBILE_SELF','off')
@@ -1535,18 +1579,23 @@ def private_groups(c):
         JOIN sources s ON s.id=o.id WHERE o.label<>'' AND s.category IS NOT 'subscription'""")}
 
 
+def subscriptions_only():
+    # 旧版内层请求只提交订阅成员，不允许覆盖含其他来源的分组。
+    return 'personal' in g and not g.get('account_read')
+
+
 def check_personal_groups(c,*labels):
-    if 'personal' in g and private_groups(c).intersection(labels):
+    if subscriptions_only() and private_groups(c).intersection(labels):
         abort(403)
 
 
-def group_snapshot(c):
+def group_snapshot(c,*,legacy=False):
     groups=[r[0] for r in c.execute("""SELECT label FROM source_groups
                UNION SELECT label FROM source_options WHERE label<>'' ORDER BY label""")]
     members=[tuple(r) for r in c.execute("""SELECT s.id,coalesce(o.label,''),coalesce(o.version,0),
         coalesce(o.archived,0) FROM sources s LEFT JOIN source_options o ON s.id=o.id
         WHERE coalesce(o.archived,0)<>2 ORDER BY s.id""")]
-    if has_request_context() and 'personal' in g:
+    if legacy or (has_request_context() and subscriptions_only()):
         editable={row[0] for row in c.execute("SELECT id FROM sources WHERE category='subscription'")}
         members=[m for m in members if m[0] in editable]
         hidden=private_groups(c)-{m[1] for m in members}
@@ -1596,13 +1645,14 @@ def sources():
         partial=x_sources.partial_ids(c)
         alerts={'supports_discovery':True}
         if ('key' in g and (not personal or g.get('account_read')) and mobile_access.password_device(c,g.key)):
+            alerts['account_group_version']=version
             overdue=agent_grants.overdue_count(c)
             if overdue:
                 alerts['agent_overdue']=overdue
         if g.get('account_read'):
-            # 保留订阅编辑合同的版本号，受限来源仅作只读导航，不暴露投递地址。
+            # 旧 App 仅识别订阅版本和只读标记。新版显式使用全成员版本和 account/ 写入口。
+            _,_,legacy_version=group_snapshot(c,legacy=True)
             protected=private_groups(c)
-            groups=sorted(set(groups)|protected)
             entries=[]
             for row in rows:
                 entry=describe(row,usage,filters,partial)
@@ -1611,7 +1661,7 @@ def sources():
                         entry.pop(field_name,None)
                     entry['read_only']=True
                 entries.append(entry)
-            return dict(sources=entries,groups=groups,group_version=version,
+            return dict(sources=entries,groups=groups,group_version=legacy_version,
                         group_ids={name:keys[name] for name in groups if name in keys},
                         read_only_groups=sorted(protected),account_read=True,manage=True,supports_pending=True,supports_x_filters=True,**alerts)
         return {'supports_pending':True,'supports_x_filters':True,'sources':[describe(r,usage,filters,partial) for r in rows if not personal or r['category']=='subscription'],
@@ -1878,7 +1928,7 @@ def edit_source(sid):
         raise ValueError()
     with db() as c:
         row=c.execute('SELECT * FROM sources WHERE id=? AND id NOT IN (SELECT id FROM source_options WHERE archived=2)',(sid,)).fetchone()
-        if not row or ('personal' in g and row['category']!='subscription'):
+        if not row or (subscriptions_only() and row['category']!='subscription'):
             return {'error':'missing'},404
         old=row['url']
         previous=x_sources.preferences(c).get(sid,x_sources.DEFAULT)
@@ -1890,7 +1940,7 @@ def edit_source(sid):
                 return {'error':'video_only'},400
             if kind in ('telegram','x') and url.lower()==old.lower():
                 url=old
-        elif 'url' in data or 'kind' in data:
+        elif set(data)!={'name','label','version'}:
             raise ValueError()
         match='url=? COLLATE NOCASE' if kind in ('telegram','x') else 'url=?'
         if c.execute('SELECT 1 FROM sources WHERE id<>? AND '+match,(sid,url)).fetchone():
@@ -1943,14 +1993,15 @@ def toggle(sid):
     if not isinstance(enabled,bool) or not isinstance(archive,bool) or (enabled and archive):
         raise ValueError()
     with db(True) as c:
-        if 'personal' in g and not c.execute("SELECT 1 FROM sources WHERE id=? AND category='subscription'",(sid,)).fetchone():
+        if subscriptions_only() and not c.execute("SELECT 1 FROM sources WHERE id=? AND category='subscription'",(sid,)).fetchone():
             return {'error':'missing'},404
         if not c.execute('''UPDATE sources SET enabled=?,due=CASE WHEN failures>0 THEN due ELSE 0 END
                 WHERE id=? AND id NOT IN (SELECT id FROM source_options WHERE archived=2)''',(enabled,sid)).rowcount:
             return {'error':'missing'},404
-        if enabled or archive:
-            c.execute('''INSERT INTO source_options(id,archived) VALUES(?,?)
-                ON CONFLICT(id) DO UPDATE SET archived=excluded.archived,version=version+1''',(sid,archive))
+        # 暂停也使在途编辑失效。重复暂停不能把已归档来源移回活动列表。
+        c.execute('''INSERT INTO source_options(id,archived,version) VALUES(?,?,1)
+            ON CONFLICT(id) DO UPDATE SET archived=CASE WHEN ? THEN excluded.archived ELSE archived END,
+            version=version+1''',(sid,archive,enabled or archive))
         if enabled:
             quota.check(c)
     return {'enabled':enabled}
@@ -2228,7 +2279,7 @@ def check_cache():
     with reading_db() as c:
         marks=','.join('?' for _ in states)
         rows=c.execute("""SELECT i.id,i.source,i.revision,coalesce(t.read,0) read,
-            coalesce(t.starred,0) starred, ("""+store.WIDGET+") widget "+JOIN+" AND i.id IN ("+marks+')',tuple(states))
+            coalesce(t.starred,0) starred, ("""+store.widget_criteria(c)+") widget "+JOIN+" AND i.id IN ("+marks+')',tuple(states))
         for row in rows:
             if 'mobile' in g and row['source'] not in g.mobile:
                 continue
@@ -2292,7 +2343,7 @@ def widget(args=None):
     order = 'rank,published DESC,seq DESC' if mode=='picks' else 'published DESC,seq DESC'
     with reading_db() as c:
         meta={}
-        criteria=store.WIDGET
+        criteria=store.widget_criteria(c)
         params=[]
         if 'mobile' in g:
             criteria+=' AND s.id IN ('+','.join('?' for _ in g.mobile)+')'

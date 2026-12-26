@@ -63,7 +63,15 @@ public final class RoutePolicyCheck {
             check(!RoutePolicy.personal("account/"+name,"GET"));
         for(String method:new String[]{"POST","PATCH","DELETE","HEAD"})
             check(!RoutePolicy.personal("account/"+report,method));
-        check(!RoutePolicy.personal("account/sources","POST"));
+        for(String path:new String[]{"sources","sources/12/edit","source-groups/edit","discover"}){
+            check(RoutePolicy.personal("account/"+path,"POST"));
+            check(!RoutePolicy.allowed("account/"+path,"POST"));
+        }
+        check(RoutePolicy.personal("account/sources/1","PATCH"));
+        check(RoutePolicy.personal("self/site-channels/10","POST"));
+        for(String route:new String[]{"self/site-channels/0","self/site-channels/-1","self/site-channels/1?x=1",
+                "account/source-groups/rename","account/admin/accounts","account/sources/1","account/../sources"})
+            check(!RoutePolicy.personal(route,"POST"));
         check(!RoutePolicy.personal("account/session","DELETE"));
         String stamp="1710000000."+"0".repeat(32);
         check(RoutePolicy.proof(A,stamp,V6,"GET","items?q=x",new byte[0]).equals(

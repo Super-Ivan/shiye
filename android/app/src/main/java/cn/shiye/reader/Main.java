@@ -109,7 +109,7 @@ public class Main extends ReaderActivity {
     private boolean feedRemote;
     UnreadDesk.State unreadDesk;
     UnreadDesk deskView;
-    private boolean fromUnreadDesk;
+    private boolean fromUnreadDesk,fromDelivery;
     TextView unreadAction;
     private boolean supportsUnread;
 
@@ -439,7 +439,7 @@ public class Main extends ReaderActivity {
         if(key!=null&&key.matches("[a-f0-9]{32}")) detail(key);else home();
     }
     void reset(){
-        site=null;
+        site=null;fromDelivery=false;
         if(pager!=null)pager.remember();
         selected="";source=0;query="";searching=false;items.clear();savedIndex=savedTop=0;
     }
@@ -459,6 +459,7 @@ public class Main extends ReaderActivity {
             if(items.isEmpty())home();else showFeed(true);
         }else if(searching){searching=false;query="";showFeed(false);}
         else if(pager!=null&&cards.hot!=null&&cards.hot.board!=0)cards.hot.select(0);
+        else if(source!=0&&fromDelivery){tab=2;reset();AgentPage.show(this);}
         else if(source!=0){tab=2;reset();home();}
         else if(tab!=0){tab=0;reset();home();}
         else if(!isTaskRoot())finishAffinity();
@@ -1426,7 +1427,7 @@ public class Main extends ReaderActivity {
         async(()->hub.get("sources"),obj->{
             if(Hub.remoteResult(obj)&&!obj.optBoolean("manage")){
                 find.setVisibility(View.GONE);
-                msg.setText(hub.routeLabel()+(hub.prefs.getBoolean("followAll",false)?" · 仅普通订阅":" · 自定义范围")+"，管理请连接内网");
+                msg.setText(hub.routeLabel()+(hub.prefs.getBoolean("followAll",false)?" · 仅普通订阅":" · 自定义范围")+"；当前设备仅可阅读，请使用完整账号登录后管理");
                 JSONArray visible=obj.getJSONArray("sources");
                 for(int i=0;i<visible.length();i++){
                     JSONObject row=visible.getJSONObject(i);
@@ -1478,6 +1479,35 @@ public class Main extends ReaderActivity {
     }
     static String sourceProblem(JSONObject x){
         return SourceStatus.explain(x.optString("status",x.optString("error")));
+    }
+    void readDelivery(String sourceId){deliverySource(sourceId,false);}
+    void editDelivery(String sourceId){deliverySource(sourceId,true);}
+    private void deliverySource(String sourceId,boolean edit){
+        if(!"agent".equals(page)||!sourceId.matches("[1-9][0-9]{0,9}"))return;
+        // 操作前重读当前账号的目录，不能凭过期卡片授予编辑权限。
+        async(true,()->hub.get("sources"),catalog->{
+            if(!Hub.completeRead(catalog)){toast("当前设备无法管理此投递，请使用完整账号登录");return;}
+            JSONArray rows=catalog.getJSONArray("sources");
+            for(int i=0;i<rows.length();i++){
+                JSONObject row=rows.getJSONObject(i);
+                if(!"agent".equals(row.optString("category"))||!sourceId.equals(row.optString("id")))continue;
+                if(edit){
+                    if(!row.has("version")||row.optBoolean("read_only")&&catalog.optString("account_group_version").isEmpty()){
+                        toast("此站点暂不支持编辑该来源，请更新 Hub");return;
+                    }
+                    sourceLabels.clear();
+                    JSONArray groups=catalog.optJSONArray("groups");
+                    if(groups!=null)for(int n=0;n<groups.length();n++)sourceLabels.add(groups.getString(n));
+                    sessionDialog=SourceEditor.edit(this,row);
+                }else if(!row.optBoolean("enabled")){
+                    toast("请先在订阅源中启用该栏目");
+                }else{
+                    reset();fromDelivery=true;source=row.getInt("id");sourceName=row.optString("name");tab=0;showFeed(false);
+                }
+                return;
+            }
+            toast("未找到该投递来源，请重新加载");
+        },error->toast(Hub.message(error)));
     }
     void sourceRow(LinearLayout body,JSONObject x){
         LinearLayout row=box(true),desc=box(false);pad(row,0,10);

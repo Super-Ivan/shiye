@@ -115,7 +115,7 @@ def _remind(c,gid,hours):
 def _sources(c,counts=True):
     # 只返回当前库中的 Agent 来源。last_success 由收到新批次的事务写入，重放不会刷新。
     count="(SELECT count(*) FROM items i WHERE i.source=s.id AND i.active)" if counts else "0"
-    return {r['url']:r for r in c.execute(f"""SELECT s.name,s.url,s.enabled,s.last_success,
+    return {r['url']:r for r in c.execute(f"""SELECT s.id,s.name,s.url,s.enabled,s.last_success,
             {count} article_count FROM sources s WHERE s.category='agent'""")}
 
 
@@ -123,7 +123,8 @@ def _activity(source,hours,started=0,active=True):
     last=source['last_success'] if source else 0
     enabled=not source or bool(source['enabled'])
     since=last or started
-    return dict(article_count=source['article_count'] if source else 0,last_delivery=last,
+    return dict(source_id=source['id'] if source else None,
+                article_count=source['article_count'] if source else 0,last_delivery=last,
                 source_enabled=enabled,remind_hours=hours,
                 overdue=bool(active and enabled and hours and since and store.now()-since>=hours*3600))
 
@@ -133,7 +134,7 @@ def _public(row,sources,settings):
     hours,started=settings.get(row['id'],(DEFAULT_HOURS,0))
     source=sources.get(PREFIX+row['id'])
     return dict(id=row['id'],agent=row['agent'],task=row['task'],name=source['name'] if source else row['name'],
-                active=bool(row['active']),widget=bool(row['widget']),state=state,
+                active=bool(row['active']),widget=state!='revoked' and bool(row['widget']),state=state,
                 **_activity(source,hours,started,state=='active'))
 
 
@@ -148,16 +149,21 @@ def _personal(c,sources,active_only=False):
     return [_public(r,sources,settings) for r in c.execute(sql+' ORDER BY rowid DESC',(owner,))]
 
 
-def _site(sources):
+def _site(c,sources):
     # 站点策略/凭据在独立接收器上。仅在原库展示实际产生过的栏目，绝不反查其他账户。
     if not store.original_space():
         return []
+    settings={sid:(bool(widget),hours) for sid,widget,hours in
+              c.execute('SELECT source,widget,hours FROM site_delivery_settings')} if store.has_site_settings(c) else {}
     channels=[]
     for url,source in sources.items():
         match=re.fullmatch(r'local:agent:(?:lan:)?([A-Za-z0-9_.-]{1,96}):([A-Za-z0-9_.-]{1,96})',url)
         if match:
+            widget,hours=settings.get(source['id'],(True,DEFAULT_HOURS))
+            enabled=bool(source['enabled'])
             channels.append(dict(agent=match[1],task=match[2],name=source['name'],
-                                 **_activity(source,DEFAULT_HOURS)))
+                                 active=enabled,state='active' if enabled else 'disabled',widget=widget,
+                                 **_activity(source,hours)))
     return sorted(channels,key=lambda r:r['last_delivery'],reverse=True)
 
 
@@ -165,8 +171,31 @@ def overview(c,*,active_only=False):
     if not _reader(c):
         return dict(management=True,site_channels=[],grants=[])
     sources=_sources(c,not active_only)
-    return dict(management=True,site_channels=_site(sources),
+    return dict(management=True,site_channels=_site(c,sources),
                 grants=_personal(c,sources,active_only))
+
+
+def change_site(c,source_id,action,*,hours=None):
+    """仅保存原库收件人的偏好，不改变独立接收器的任务和逐条写入。"""
+    if type(source_id) is not int or source_id<=0 or not store.original_space() or not _reader(c):
+        raise ValueError()
+    sources=_sources(c)
+    row=next((r for r in _site(c,sources) if r['source_id']==source_id),None)
+    if not row:
+        raise ValueError()
+    if action=='reminder' and type(hours) is int and hours in HOURS:
+        row['remind_hours']=hours
+    elif action in ('widget_on','widget_off') and hours is None:
+        row['widget']=action=='widget_on'
+    else:
+        raise ValueError()
+    c.execute('''CREATE TABLE IF NOT EXISTS site_delivery_settings(
+        source INTEGER PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
+        widget INTEGER NOT NULL,hours INTEGER NOT NULL)''')
+    c.execute('''INSERT INTO site_delivery_settings(source,widget,hours) VALUES(?,?,?)
+                 ON CONFLICT(source) DO UPDATE SET widget=excluded.widget,hours=excluded.hours''',
+              (source_id,row['widget'],row['remind_hours']))
+    return next(r for r in _site(c,sources) if r['source_id']==source_id)
 
 
 def list_grants(c):
@@ -210,7 +239,7 @@ def create(c,agent,task,name):
     owner=_initialize(c)
     _reserve_slot(c,agent,task)
     gid=secrets.token_hex(16)
-    c.execute("INSERT INTO agent_grants VALUES(?,?,?,?,?,'','',0,1)",(gid,owner,agent,task,name))
+    c.execute("INSERT INTO agent_grants VALUES(?,?,?,?,?,'','',1,1)",(gid,owner,agent,task,name))
     _remind(c,gid,DEFAULT_HOURS)
     return _issue(c,c.execute('SELECT * FROM agent_grants WHERE id=?',(gid,)).fetchone())
 
@@ -235,8 +264,9 @@ def change(c,gid,action,*,hours=None):
         if state!='revoked':
             raise inbox.Conflict('grant_state')
         _reserve_slot(c,row['agent'],row['task'])
-        # 复用 gid，保持来源、回执、条目和修订空间不变。绝不恢复旧密钥或桌面权限。
-        c.execute('UPDATE agent_grants SET active=1,widget=0 WHERE id=?',(gid,))
+        # 旧版默认隐藏与主动隐藏无法区分，原样保留。只恢复偏好，不复用密钥。
+        c.execute('UPDATE agent_grants SET active=1 WHERE id=?',(gid,))
+        _desktop(c,gid,row['widget'])
         _remind(c,gid,_settings(c).get(gid,(DEFAULT_HOURS,0))[0])
         c.execute('UPDATE agent_reminders SET started=? WHERE grant_id=?',(store.now(),gid))
         return _issue(c,row)
@@ -257,11 +287,11 @@ def change(c,gid,action,*,hours=None):
     elif action=='reminder':
         _remind(c,gid,hours)
     elif action=='revoke':
-        c.execute("UPDATE agent_grants SET active=0,salt='',key_hash='',widget=0 WHERE id=?",(gid,))
+        c.execute("UPDATE agent_grants SET active=0,salt='',key_hash='' WHERE id=?",(gid,))
         _desktop(c,gid,False)
     elif action=='rotate' and state=='active':
         return _issue(c,row)
-    elif action in ('widget_on','widget_off') and state=='active':
+    elif action in ('widget_on','widget_off') and state in ('active','paused'):
         c.execute('UPDATE agent_grants SET widget=? WHERE id=?',(action=='widget_on',gid))
         _desktop(c,gid,action=='widget_on')
     elif action in ('pause','resume'):
@@ -279,6 +309,8 @@ def revoke_all(c):
 
 
 def purge(c):
+    if store.has_site_settings(c):
+        c.execute('DELETE FROM site_delivery_settings')
     if _exists(c):
         revoke_all(c)
         if _settings(c):

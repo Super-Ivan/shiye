@@ -173,8 +173,9 @@ class Split(unittest.TestCase):
         temp=call('sources','POST',name='public',kind='x',url='sample',pending=True,include_reposts=True)
         uri='sources/'+str(temp['id'])+'/edit'
         edit=dict(name='public',label='',version=0,kind='x',url='sample',include_replies=True,include_reposts=False)
-        self.assertEqual(call('account/'+uri,'POST',**edit)['status'],403)
-        self.assertEqual(call(uri,'POST',**edit)['version'],1)
+        self.assertEqual(call('account/'+uri,'POST',**edit)['version'],1)
+        self.assertEqual(call(uri,'POST',**edit)['status'],412)
+        self.assertEqual(call(uri,'POST',**dict(edit,version=1))['version'],2)
         source=next(s for s in call()['sources'] if s['id']==temp['id'])
         self.assertTrue(source['include_replies'])
         self.assertFalse(source['include_reposts'])

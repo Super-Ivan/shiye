@@ -131,12 +131,12 @@
 </fieldset>
 </template>
 <p id="sourceMessage" role="status"></p><div id="sourceRows"></div></details>
-<details hidden id="grants"><summary>个人投递 · Agent</summary>
+<details hidden id="grants"><summary>Agent 投递</summary>
 <p>每个任务单独授权。助手只能向指定栏目投递，不能读取你的订阅和文章。首次投递成功后，栏目会出现在订阅源里。</p>
 <p id="grantRoutes"></p>
 <div id="grantOverview" hidden>
 <p>按最后收到文章的时间估算超期。超期不代表助手调度失败。</p>
-<h3>个人授权</h3>
+<h3>我的投递</h3>
 </div>
 <button type="button" id="grantNew" disabled>新建投递授权</button>
 <form id="grantForm" method="post" autocomplete="off" hidden>
@@ -147,7 +147,7 @@
 <label>助手标识<input id="grantAgent" placeholder="bookbot" maxlength="48" required spellcheck="false" autocapitalize="none" aria-describedby="grantHint"></label>
 <label>任务标识<input id="grantTask" placeholder="daily" maxlength="48" required spellcheck="false" autocapitalize="none" aria-describedby="grantHint"></label>
 </div>
-<p id="grantHint">标识以小写字母开头，限 48 位，可含数字、下划线或连字符。新授权默认不在桌面组件展示。</p>
+<p id="grantHint">标识以小写字母开头，限 48 位，可含数字、下划线或连字符。新授权默认允许桌面组件展示，可在栏目中关闭。</p>
 </div>
 <p id="grantWarning"></p>
 <label id="grantReminder" hidden>未收到新文章时提醒

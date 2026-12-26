@@ -164,7 +164,7 @@ final class SourceEditor {
                     if(original>=0)payload.put("kind",KINDS[pos]).put("url",endpoint);
                     options.write(payload);
                     return m.hub.call("sources/"+x.getInt("id")+"/edit","POST",payload);
-                },r->{d.dismiss();m.sources();m.toast("订阅已更新");},e->{
+                },r->{d.dismiss();if("agent".equals(m.page))AgentPage.show(m);else m.sources();m.toast("订阅已更新");},e->{
                     d.setCancelable(true);for(View v:controls)v.setEnabled(true);
                     help.setTextColor(Main.RED);help.setText(Hub.message(e));
                 });

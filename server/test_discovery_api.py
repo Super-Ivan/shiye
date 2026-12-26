@@ -155,13 +155,14 @@ class RemoteCatalog(unittest.TestCase):
                     environ_overrides={'shiye.origin':reading.DIRECT,'shiye.connect':True}):
                 return hub.remote_request(dict(path=path,method='POST',credential=credential,body=body))
         self.assertEqual(call(self.user['token'],{})['status'],401)
-        self.assertEqual(call(self.first,{},'account/discover')['status'],403)
+        self.assertTrue(call(self.first,{},'account/discover')['entries'])
         self.assertTrue(call(self.first,{})['entries'])
         self.assertEqual(call(self.first,dict(action='subscribe',id='sspai',label='专栏'))['status'],403)
         with patch.object(hub,'automatic_fetch',return_value=False):
-            self.assertTrue(call(self.first,dict(action='subscribe',id='sspai',label='weekend'))['pending'])
+            self.assertTrue(call(self.first,dict(action='subscribe',id='sspai',label='专栏'),'account/discover')['pending'])
         with store.use(reading.USER),store.db(True) as c:
             device=store.digest(self.user['token'])
             mobile_access.authorize(c,device,[2])
             restricted=mobile_access.config(c,device,self.user['token'])
         self.assertEqual(call(restricted['direct_token'],{})['status'],401)
+        self.assertEqual(call(restricted['direct_token'],{},'account/discover')['status'],401)

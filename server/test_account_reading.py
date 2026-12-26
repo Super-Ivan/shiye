@@ -93,14 +93,50 @@ class AccountReading(unittest.TestCase):
                              environ_overrides={'gunicorn.socket': Listener(8444)},
                              headers={'Authorization':auth}, data=raw, content_type='application/json')
 
-    def inner(self, path, method='GET', body=None, *, origin=DIRECT, credential=None, expected=(200,)):
-        data = dict(path='account/' + path, method=method, body={} if body is None else body,
+    def inner(self, path, method='GET', body=None, *, origin=DIRECT, credential=None, expected=(200,), legacy=False):
+        data = dict(path=path if legacy else 'account/' + path, method=method, body={} if body is None else body,
                     credential=credential or self.first)
         with hub.app.test_request_context('/api/v1/connect', method='POST',
                                           environ_overrides={'shiye.origin':origin, 'shiye.connect':True}):
             reply = hub.remote_request(data)
         self.assertIn(reply.get('status', 200), expected, path)
         return reply
+
+    def test_delivery_preferences_across_routes(self):
+        self.enterContext(patch.dict(os.environ,HUB_MOBILE_SELF='all'))
+        sid=self.legacy['source']
+        listing=self.inner('self/grants',legacy=True)
+        self.assertTrue(listing['delivery_controls'])
+        site,=listing['site_channels']
+        self.assertEqual((site['source_id'],site['widget']),(sid,True))
+        self.assertNotIn('key',site)
+        self.assertNotIn('url',site)
+        personal,=listing['grants']
+        self.assertTrue(personal['widget'])
+        self.assertEqual(personal['source_id'],self.personal['source'])
+        path='self/site-channels/'+str(sid)
+        for body in ({'action':'rotate'},{'action':'widget_on','hours':1},{'action':'reminder','hours':True}):
+            self.inner(path,'POST',body,legacy=True,expected=(400,))
+        self.inner('self/site-channels/'+str(self.personal['source']),'POST',{'action':'widget_off'},legacy=True,expected=(400,))
+        self.inner(path,'POST',dict(action='widget_off'),legacy=True)
+        for mode in ('latest','picks'):
+            reply=self.inner('widget/highlights?mode='+mode,origin=BACKUP,credential=self.routes['backup_token'])
+            self.assertNotIn(self.legacy['id'],[r['id'] for r in reply['items']])
+            self.assertIn(self.personal['id'],[r['id'] for r in reply['items']])
+        self.assertEqual(self.inner('items/'+self.legacy['id'])['id'],self.legacy['id'])
+        web='/admin/site-channels/'+str(sid)
+        self.assertEqual(self.api.post(web,base_url=LAN,headers=self.sender,json=dict(action='widget_on')).status_code,400)
+        reply=self.api.post(web,base_url=LAN,headers=self.sender,json=dict(action='reminder',hours=24,password=self.password))
+        self.assertEqual(reply.status_code,200)
+        self.assertEqual((reply.json['remind_hours'],reply.json['widget']),(24,False))
+        local=self.api.post('/api/v1/'+path,base_url=LAN,headers={'Authorization':'Bearer '+self.user['token']},
+                            json=dict(action='widget_on'))
+        self.assertEqual(local.status_code,200)
+        self.assertTrue(local.json['widget'])
+        self.assertEqual(self.inner('self/grants',legacy=True)['site_channels'][0]['remind_hours'],24)
+        with patch.dict(os.environ,HUB_MOBILE_SELF='data'):
+            self.inner(path,'POST',dict(action='widget_off'),legacy=True,expected=(403,))
+        self.assertIn(self.legacy['id'],[r['id'] for r in self.lan('widget/highlights?mode=latest')['items']])
 
     def test_same_account_both_domains(self):
         self.assertTrue(self.routes['account_read'])
@@ -140,6 +176,79 @@ class AccountReading(unittest.TestCase):
             self.assertNotIn('native_id', detail)
             self.assertNotIn('image', detail)
             self.assertEqual(detail['body'], self.lan(path)['body'])
+
+    def test_account_group_members_and_legacy_clients(self):
+        catalog = self.inner('sources')
+        version = catalog['account_group_version']
+        self.assertEqual(version, self.lan('sources')['group_version'])
+        self.assertEqual(version, self.lan('sources')['account_group_version'])
+        self.assertNotIn('account_group_version', self.inner('sources', legacy=True))
+        self.assertNotIn('account_group_version', self.signed('sources').json)
+        self.assertEqual(catalog['group_version'], self.inner('sources', legacy=True)['group_version'])
+        self.assertIn('专栏', catalog['read_only_groups'])
+        hot = next(s['id'] for s in catalog['sources'] if s['category']=='hot')
+        personal, site = self.personal['source'], self.legacy['source']
+        members = [personal, site, hot, 2]
+        endpoint = 'source-groups/edit'
+        save = dict(action='save', before='专栏', after='混合', members=members, version=version)
+        self.inner(endpoint, 'POST', save, origin=BACKUP, credential=self.routes['backup_token'])
+        self.assertEqual(self.inner('sources')['group_ids']['混合'], self.group)
+        self.inner(endpoint, 'POST', save, expected=(412,))
+        catalog = self.inner('sources')
+        old = dict(action='save', before='混合', after='混合', members=[2], version=catalog['group_version'])
+        self.inner(endpoint, 'POST', old, legacy=True, expected=(403,))
+        self.inner(endpoint, 'POST', old, expected=(412,))
+        self.assertEqual({s['id'] for s in self.lan('sources')['sources'] if s['label']=='混合'}, set(members))
+        self.inner('sources', 'POST', dict(name='公开', url='https://example.org/feed',
+                                           label='混合', pending=True))
+        share = self.inner('subscription-share', 'POST', dict(action='inspect', labels=['混合']), legacy=True)
+        self.assertIn('https://example.org/feed', share['links'])
+        self.assertNotIn('local:', repr(share))
+        self.assertNotIn('混合', repr(share))
+        self.assertLessEqual(len(share['links']), 2)
+        def change(action, before, after, **extra):
+            data = dict(action=action, before=before, after=after,
+                        version=self.inner('sources')['account_group_version'], **extra)
+            return self.inner(endpoint, 'POST', data)
+        change('create', '', '目标', members=[])
+        change('merge', '混合', '目标')
+        self.assertEqual(change('delete', '目标', '')['changed'], 5)
+        self.assertEqual(self.inner('sources')['groups'], [])
+        self.assertEqual(self.inner('items/'+self.personal['id'])['body'], 'body individual')
+
+    def test_fixed_source_metadata_and_archival(self):
+        sid = self.personal['source']
+        path = 'sources/'+str(sid)
+        def source():
+            return next(s for s in self.inner('sources')['sources'] if s['id']==sid)
+        def credentials():
+            with store.use(USER), store.db() as c:
+                return (c.execute('SELECT url FROM sources WHERE id=?',(sid,)).fetchone()[0],
+                        [tuple(r) for r in c.execute('SELECT * FROM agent_grants')])
+        before = credentials()
+        self.assertEqual(source()['kind'], 'fixed')
+        edit = dict(name='新名称', label='专栏', version=source()['version'])
+        self.inner(path+'/edit', 'POST', edit, legacy=True, expected=(404,))
+        for field in ('kind','url','key'):
+            self.inner(path+'/edit', 'POST', {**edit,field:'test'}, expected=(400,))
+        self.inner(path+'/edit', 'POST', dict(delete=True, version=edit['version']), expected=(404,))
+        self.inner(path+'/edit', 'POST', edit)
+        self.inner(path+'/edit', 'POST', edit, expected=(412,))
+        self.assertEqual(source()['name'],'新名称')
+        self.inner(path,'PATCH',dict(enabled=False), legacy=True, expected=(404,))
+        previous=source()['version']
+        self.inner(path,'PATCH',dict(enabled=False))
+        self.inner(path+'/edit','POST',dict(edit,version=previous),expected=(412,))
+        self.inner(path,'PATCH',dict(enabled=False,archived=True))
+        self.inner(path,'PATCH',dict(enabled=False))
+        self.assertTrue(source()['archived'])
+        data = dict(action='save', before='专栏', after='新组', members=[sid],
+                    version=self.inner('sources')['account_group_version'])
+        self.inner('source-groups/edit','POST',data,expected=(400,))
+        self.inner('source-groups/edit','POST',dict(data,members=[]))
+        self.inner(path,'PATCH',dict(enabled=True))
+        self.assertEqual(source()['label'],'新组')
+        self.assertEqual(before,credentials())
 
     def test_complete_reports_and_favorites(self):
         for entry in (self.legacy, self.personal):
@@ -195,6 +304,11 @@ class AccountReading(unittest.TestCase):
         with hub.app.test_request_context():
             second = hub.reader_login(dict(username='other', password=self.password), True)
         credential = second['routes']['direct_token']
+        with patch.dict(os.environ,HUB_MOBILE_SELF='all'):
+            self.assertEqual(self.inner('self/grants',credential=credential,legacy=True)['site_channels'],[])
+            self.inner('self/site-channels/'+str(self.legacy['source']),'POST',{'action':'widget_off'},
+                       credential=credential,legacy=True,expected=(403,))
+            self.assertTrue(self.inner('self/grants',legacy=True)['site_channels'][0]['widget'])
         self.assertEqual(self.inner('items', credential=credential)['items'][0]['id'], item['id'])
         self.assertEqual(self.inner('reports/' + item['report'], credential=credential)['markdown'], '## second')
         self.inner('reports/' + item['report'], expected=(404,))
@@ -223,6 +337,9 @@ class AccountReading(unittest.TestCase):
         for config in (paired,custom):
             self.assertFalse(config.get('account_read'))
             self.inner(report, credential=config['direct_token'], expected=(401,403))
+            self.inner('sources/'+str(self.personal['source']), 'PATCH', {'enabled':False},
+                       credential=config['direct_token'], expected=(401,403))
+            self.inner('source-groups/edit','POST',{},credential=config['direct_token'],expected=(401,403))
         self.inner(report, expected=(401,403))
         with store.use(USER), store.db(True) as c:
             mobile_access.follow(c, original)
@@ -280,6 +397,14 @@ class AccountReading(unittest.TestCase):
             self.assertTrue(chunk)
             result.extend(chunk)
         return json.loads(result)
+
+    @unittest.skipUnless(shutil.which('openssl'), 'OpenSSL required for temporary TLS certificate')
+    def test_mixed_group_inside_connect(self):
+        catalog=self.through_tls('sources')
+        payload=dict(action='save',before='专栏',after='混合',version=catalog['account_group_version'],
+                     members=[self.personal['source'],self.legacy['source'],2])
+        self.assertEqual(self.through_tls('source-groups/edit',payload)['changed'],3)
+        self.assertEqual(self.lan('sources')['group_ids']['混合'],self.group)
 
     @unittest.skipUnless(shutil.which('openssl'), 'OpenSSL required for temporary TLS certificate')
     def test_unread_inside_connect(self):

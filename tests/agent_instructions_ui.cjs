@@ -3,7 +3,7 @@ const {chromium}=require("playwright");
 const assert=require("node:assert/strict");
 const path=require("node:path");
 
-async function verify(browser,mode,origin,broken=false,management=false){
+async function verify(browser,mode,origin,broken=false,management=false,unified=false){
   const page=await browser.newPage({viewport:{width:320,height:850},serviceWorkers:"block"});
   page.setDefaultTimeout(3000);
   const errors=[];
@@ -15,6 +15,7 @@ async function verify(browser,mode,origin,broken=false,management=false){
   const changes=[];
   const stats={article_count:7,last_delivery:1700000000,overdue:true,remind_hours:48,source_enabled:true};
   const site={...stats,name:"站点 <x>",agent:"site",task:"daily",source_enabled:false,overdue:false};
+  if(unified)Object.assign(site,{source_id:7,widget:true,last_delivery:1700000010});
   if(management)Object.assign(grant,stats,{state:"active",name:"个人 <x>"});
   const plain=origin.startsWith("http://");
   const connection={format:"shiye-1",origin,certificate:plain?"":"QUJD",sha256:plain?"":"2".repeat(64),
@@ -30,9 +31,16 @@ async function verify(browser,mode,origin,broken=false,management=false){
     }});
     const base={delivery_mode:mode,endpoint:origin+"/inbox/v1/submit"};
     if(file==="admin/grants"){
-      if(management)return route.fulfill({json:{...base,management,grants:[grant],site_channels:[site]}});
+      if(management)return route.fulfill({json:{...base,management,delivery_controls:unified,grants:[grant],site_channels:[site]}});
       return route.fulfill({json:req.method()==="GET"?{...base,grants:[grant]}:
         {...base,...grant,key:"3".repeat(64),connection,kit_sha256:broken?"bad":"4".repeat(64)}});
+    }
+    if(file==="admin/site-channels/7"&&unified){
+      const data=req.postDataJSON();
+      changes.push(data);
+      if(data.action==="widget_off")site.widget=false;
+      if(data.action==="reminder")site.remind_hours=data.hours;
+      return route.fulfill({json:site});
     }
     if(file==="admin/grants/"+grant.id&&management){
       const data=req.postDataJSON();
@@ -57,7 +65,7 @@ async function verify(browser,mode,origin,broken=false,management=false){
     if(management){
       const rows=page.locator("#grantList"),siteRows=page.locator("#grantChannels");
       assert.match(await rows.textContent(),/投递超期.*个人 <x>.*来源已启用.*7 篇.*2023.*48 小时提醒/);
-      assert.match(await siteRows.textContent(),/站点 <x>.*来源已停用/);
+      if(!unified)assert.match(await siteRows.textContent(),/站点 <x>.*来源已停用/);
       assert.equal(await page.locator("#grantSite button,#grants x").count(),0);
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       async function submit(action,hours){
@@ -66,6 +74,20 @@ async function verify(browser,mode,origin,broken=false,management=false){
         await page.waitForFunction(()=>!document.getElementById("grantSubmit").disabled);
         assert.equal(await page.inputValue("#grantPassword"),"");
         assert.deepEqual(changes.at(-1),{action,password:"fixture",...(hours===undefined?{}:{hours})});
+      }
+      if(unified){
+        const card=rows.locator("section").first();
+        assert.match(await card.textContent(),/站点 <x>.*来源已停用/);
+        assert.deepEqual(await card.locator("button").allTextContents(),["关闭桌面展示","设置提醒"]);
+        await card.getByText("关闭桌面展示").click();
+        await submit("widget_off");
+        assert.match(await card.textContent(),/桌面不显示/);
+        await card.getByText("设置提醒").click();
+        await page.selectOption("#grantHours","24");
+        await submit("reminder",24);
+        assert.match(await card.textContent(),/24 小时提醒/);
+        assert.equal(await page.locator("#grantConfig").textContent(),"");
+        return;
       }
       const edit=text=>rows.getByText(text,{exact:true}).click();
       await edit("暂停投递");
@@ -156,6 +178,7 @@ async function verify(browser,mode,origin,broken=false,management=false){
   const browser=await chromium.launch();
   try{
     await verify(browser,"lan","https://192.168.1.2:18443",false,true);
+    await verify(browser,"lan","https://192.168.1.2:18443",false,true,true);
     for(const [mode,origin,broken] of [
       ["remote","https://cloud.example.org"],["lan","https://192.168.1.2:18443"],
       ["lan","http://10.0.0.2:18443"],[undefined,"https://192.168.1.2:18443"],

@@ -71,7 +71,8 @@ class PersonalDelivery(unittest.TestCase):
         self.assertEqual(renewed['id'],old['id'])
         self.assertEqual(renewed['name'],'自选名')
         self.assertNotEqual(renewed['key'],old['key'])
-        self.assertEqual((renewed['article_count'],renewed['state'],renewed['widget']),(1,'active',False))
+        self.assertEqual((renewed['article_count'],renewed['state'],renewed['widget']),(1,'active',True))
+        self.assertEqual(renewed['source_id'],item['source'])
         self.deliver(old,status=401)
         self.assertEqual(self.deliver(renewed,status=200)['receipt_id'],receipt['receipt_id'])
         self.deliver(renewed,dict(sample(),title='冲突'),status=409)
@@ -86,7 +87,7 @@ class PersonalDelivery(unittest.TestCase):
                 (item['source'],2,1,1,'自选名','日报'))
             self.assertEqual(c.execute('SELECT count(*) FROM inbox_reports').fetchone()[0],2)
             self.assertEqual(c.execute('SELECT count(*) FROM inbox_members').fetchone()[0],3)
-            self.assertFalse(c.execute('SELECT 1 FROM inbox_allowed').fetchone())
+            self.assertEqual(c.execute('SELECT count(*) FROM inbox_allowed').fetchone()[0],2)
             self.assertEqual(grants.list_grants(c)[0]['article_count'],2)
 
     def test_pause_holds_slot_and_revoke_all_invalidates_resume(self):
@@ -94,6 +95,8 @@ class PersonalDelivery(unittest.TestCase):
         self.update(a,'widget_on')
         paused=self.update(a,'pause')
         self.assertEqual((paused['active'],paused['state'],paused['widget']),(False,'paused',True))
+        self.assertFalse(self.update(a,'widget_off')['widget'])
+        self.assertEqual(self.update(a,'widget_on')['state'],'paused')
         self.deliver(a,status=401)
         with self.assertRaises(inbox.Conflict):
             self.issue()
@@ -110,6 +113,31 @@ class PersonalDelivery(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.update(a,'resume')
         self.deliver(a,status=401)
+
+    def test_desktop_preferences_and_revocation(self):
+        a=self.issue()
+        self.assertTrue(a['widget'])
+        self.assertIsNone(a['source_id'])
+        self.deliver(a)
+        def visible():
+            with store.use('alice'),store.db() as c:
+                return bool(c.execute('SELECT 1 '+store.JOIN+' AND '+store.widget_criteria(c)).fetchone())
+        self.assertTrue(visible())
+        self.update(a,'pause')
+        self.assertTrue(visible())
+        self.assertFalse(self.update(a,'revoke')['widget'])
+        self.assertFalse(visible())
+        self.update(a,'reauthorize')
+        self.assertTrue(visible())
+        self.update(a,'widget_off')
+        self.update(a,'revoke')
+        self.assertFalse(self.update(a,'reauthorize')['widget'])
+        self.assertFalse(visible())
+        self.update(a,'widget_on')
+        with store.use('alice'),store.db(True) as c:
+            grants.revoke_all(c)
+        self.assertFalse(self.update(a,'reauthorize')['widget'])
+        self.assertFalse(visible())
 
     def test_reauthorization_collisions_and_old_database(self):
         a=self.issue()
@@ -193,11 +221,55 @@ class PersonalDelivery(unittest.TestCase):
                 items.add(key)
                 self.assertEqual(version,rev)
                 reports.add(c.execute('SELECT id FROM inbox_reports WHERE batch=?',('batch',)).fetchone()[0])
-                self.assertFalse(c.execute('SELECT 1 FROM inbox_allowed').fetchone())
+                self.assertTrue(c.execute('SELECT 1 FROM inbox_allowed').fetchone())
                 self.assertNotIn('key',grants.list_grants(c)[0])
         self.assertEqual((len(reports),len(items)),(2,2))
         with store.db() as c:
             self.assertFalse(c.execute('SELECT 1 FROM inbox_reports').fetchone())
+
+    def test_site_preferences_survive_writer_revisions_and_do_not_affect_personal(self):
+        data=sample()
+        policy=dict(name='我的日报',widget=True)
+        receipt,status=inbox.receive(data,policy,wire.validate(data))
+        self.assertEqual(status,201)
+        self.deliver(self.issue('main_reader'))
+        def visible(c):
+            return {r[0] for r in c.execute('SELECT s.id '+store.JOIN+' AND '+store.widget_criteria(c))}
+        with store.use('main_reader'),store.db(True) as c:
+            c.execute('PRAGMA query_only=ON')
+            view=grants.overview(c)
+            site,=view['site_channels']
+            sid=site['source_id']
+            personal=view['grants'][0]['source_id']
+            self.assertEqual((site['widget'],site['state'],site['remind_hours']),(True,'active',48))
+            self.assertEqual(visible(c),{sid,personal})
+            self.assertFalse(store.has_site_settings(c))
+            c.execute('PRAGMA query_only=OFF')
+            for bad in (True,str(sid),personal,0,-1):
+                with self.assertRaises(ValueError):
+                    grants.change_site(c,bad,'widget_off')
+            for action,hours in [('revoke',None),('widget_off',24),('reminder',False),('reminder',1)]:
+                with self.assertRaises(ValueError):
+                    grants.change_site(c,sid,action,hours=hours)
+            grants.change_site(c,sid,'reminder',hours=0)
+            self.assertEqual(grants.change_site(c,sid,'widget_off')['remind_hours'],0)
+            self.assertEqual(visible(c),{personal})
+        for name in ('admin','alice'):
+            with store.use(name),store.db(True) as c,self.assertRaises(ValueError):
+                grants.change_site(c,sid,'widget_on')
+        self.assertEqual(inbox.receive(data,policy,wire.validate(data)),(receipt,200))
+        update=dict(data,batch_id='revision',items=[dict(data['items'][0],revision=2,body='新内容')])
+        self.assertEqual(inbox.receive(update,policy,wire.validate(update))[1],201)
+        with store.use('main_reader'),store.db(True) as c:
+            self.assertEqual(visible(c),{personal})
+            with patch.object(store,'now',return_value=site['last_delivery']+200000):
+                self.assertFalse(grants.overview(c)['site_channels'][0]['overdue'])
+                self.assertTrue(grants.change_site(c,sid,'reminder',hours=24)['overdue'])
+            self.assertEqual(visible(c),{personal})
+            self.assertEqual(grants.change_site(c,sid,'widget_on')['remind_hours'],24)
+            self.assertEqual(visible(c),{sid,personal})
+            grants.purge(c)
+            self.assertFalse(c.execute('SELECT 1 FROM site_delivery_settings').fetchone())
 
     def test_rotate_replay_and_desktop(self):
         a=self.issue()
@@ -221,7 +293,7 @@ class PersonalDelivery(unittest.TestCase):
         self.deliver(again)
         with store.use('alice'),store.db() as c:
             self.assertEqual(c.execute('SELECT count(*) FROM items').fetchone()[0],2)
-            self.assertFalse(c.execute('SELECT 1 FROM inbox_allowed').fetchone())
+            self.assertEqual(c.execute('SELECT count(*) FROM inbox_allowed').fetchone()[0],1)
 
     def test_primary_does_not_share_secret_or_receipts(self):
         legacy=inbox.receive(sample(),{'name':'原任务'},wire.validate(sample()))

@@ -89,12 +89,16 @@ final class RoutePolicy {
     boolean accountRequest(String path,String method){
         return accountRead&&accountRoute(path,method);
     }
+    static boolean catalogWrite(String path,String method){
+        return ("POST".equals(method)&&path.matches("source-groups/edit|sources|sources/[1-9][0-9]{0,9}/edit|discover"))
+                ||("PATCH".equals(method)&&path.matches("sources/[1-9][0-9]{0,9}"));
+    }
     static boolean personal(String path,String method){
         if(path.startsWith("self/")){
             if(method.equals("GET"))return path.equals("self/profile")||path.equals("self/grants");
-            return method.equals("POST")&&path.matches("self/(profile/(export|close)|grants(/[a-f0-9]{32})?)");
+            return method.equals("POST")&&path.matches("self/(profile/(export|close)|grants(/[a-f0-9]{32})?|site-channels/[1-9][0-9]{0,9})");
         }
-        if(path.startsWith("account/"))return accountRoute(path.substring(8),method);
+        if(path.startsWith("account/"))return accountRoute(path.substring(8),method)||catalogWrite(path.substring(8),method);
         return ("session".equals(path)&&"DELETE".equals(method))
                 ||("sources".equals(path)&&("GET".equals(method)||"POST".equals(method)))
                 ||("PATCH".equals(method)&&path.matches("sources/[1-9][0-9]{0,9}"))

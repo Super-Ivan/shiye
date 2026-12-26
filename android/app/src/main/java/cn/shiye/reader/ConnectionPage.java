@@ -144,7 +144,7 @@ final class ConnectionPage {
         if(localOnly)return "此设备仅用内网。可在连接详情恢复自动切换。";
         if("disabled".equals(state))return "此设备的远程访问已关闭，请在网页核对设备权限。";
         if("unconfigured".equals(state))return "此服务器未配置公网入口。";
-        if("changed".equals(state))return "服务器线路已变更，请在内网核对设备权限并更新配置。";
+        if("changed".equals(state))return "服务器线路已变更，请重新登录或更新连接配置。";
         if("expired".equals(state))return "线路凭据已过期，请重新登录或在内网更新连接配置。";
         if("custom".equals(state))return "远程仅能阅读为此设备选定的订阅。";
         if("pending".equals(state))return "尚未取得远程授权，请核对设备权限或用阅读账号登录。";

@@ -640,7 +640,7 @@ final class Hub {
             case "not_listed" -> "此来源已下架，请重新加载目录";
             case "group_limit" -> "分组数量已达上限，请选择现有分组";
             case "rate_limited" -> "操作频繁，请稍后再试";
-            case "local_required" -> "此服务器仅在内网允许这项操作";
+            case "local_required" -> "站点未开放这项个人操作，请联系管理员核对站点设置";
             case "wrong_current" -> "密码不正确，请重新输入";
             case "duplicate_grant" -> "此任务已有授权，请在列表中查看或换钥";
             case "grant_limit" -> "可用授权已满，请先撤销不用的授权";
@@ -735,8 +735,14 @@ final class Hub {
         String text=new String(reply.bytes,StandardCharsets.UTF_8);
         if("session".equals(path)&&"DELETE".equals(method)&&!Boolean.TRUE.equals(new JSONObject(text).opt("ok")))
             throw new Problem(0,"服务器未确认退出");
-        if(!reply.remote)return new JSONObject(text);
-        RemoteResult result=new RemoteResult(text,reply.personal&&RoutePolicy.accountRoute(path,method));
+        JSONObject result=reply.remote?new RemoteResult(text,reply.personal&&RoutePolicy.accountRoute(path,method)):new JSONObject(text);
+        if(path.equals("sources")&&method.equals("GET")&&completeRead(result)){
+            synchronized(Hub.class){
+                if(session.equals(generation()))prefs.edit().putBoolean("accountCatalog",
+                        !result.optString("account_group_version").isEmpty()).apply();
+            }
+        }
+        if(!reply.remote)return result;
         // 普通远程阅读响应不能授予编辑权限。
         if(!reply.personal&&path.equals("sources"))result.remove("manage");
         return result;
@@ -824,13 +830,13 @@ final class Hub {
         int mode=checking?candidate.optInt("preferredRoute",AUTO):probe==null?preference():probe;
         int login=checking?candidate.optInt("loginRoute",RoutePolicy.LAN):loginRoute();
         if(switching||probe!=null){
-            if(mode<AUTO||mode>last)throw new Problem(0,"请连接内网同步远程授权");
+            if(mode<AUTO||mode>last)throw new Problem(0,"该线路未配置，请重新登录或更新连接配置");
             if(mode!=AUTO)first=last=mode;
             else first=RoutePolicy.automatic(login,probe==null?first:RoutePolicy.LAN,last,
                     last!=RoutePolicy.LAN&&login==RoutePolicy.LAN&&publicNetwork(target));
         }else if(!iv.isEmpty()&&login!=RoutePolicy.LAN&&mode!=RoutePolicy.LAN){
             // 仅限内网的接口不得隐式绕回未选中的家庭地址。
-            throw new Problem(403,"此操作需要手动切换到内网",true);
+            throw new Problem(403,"当前连接不支持此操作，请检查账号授权和站点配置",true);
         }
         if(publicSite){
             if(last<RoutePolicy.DIRECT)throw new Problem(403,"此站点不提供该操作",true);
@@ -847,7 +853,8 @@ final class Hub {
                     if(path.startsWith("items?")||path.equals("sources")||path.equals("session")&&!checking)allowLocalList(session,false);
                     RoutePolicy policy=checking?savedRoutes:decryptRoutes(target,session,iv);
                     // 注销只撤销当前线路凭据所属设备。旧式 Bearer 线路不发送此类请求。
-                    accountRequest=policy.accountRequest(path,method);
+                    accountRequest=policy.accountRequest(path,method)||
+                            (policy.accountRead&&prefs.getBoolean("accountCatalog",false)&&RoutePolicy.catalogWrite(path,method));
                     manage=accountRequest||personal&&(logout?policy.signed:policy.manage);
                     if(!accountRequest&&path.startsWith("items?")&&path.contains("&group="))
                         throw new Problem(403,"请登录阅读账号后阅读此分组",true);
@@ -856,7 +863,7 @@ final class Hub {
                     if(!manage&&path.startsWith("self/"))
                         throw new Problem(403,"请使用阅读账号登录并核对设备权限",true);
                     if(!manage&&!RoutePolicy.allowed(path,method))
-                        throw new Problem(403,"此设备只可远程阅读，管理订阅请连接内网");
+                        throw new Problem(403,"当前设备只有阅读权限，请使用有管理权限的账号登录");
                     signed=policy.signed;
                     boolean direct=attempt.route==RoutePolicy.DIRECT;
                     endpoint=direct?policy.direct:policy.backup;
@@ -949,7 +956,7 @@ final class Hub {
         }
         int status=conn.getResponseCode();
         if(status<200 || status>=300){
-            if(config&&status!=401)throw new Problem(status,"无法获取远程阅读配置，请连接内网后重试");
+            if(config&&status!=401)throw new Problem(status,"无法获取线路配置，请核对站点设置或重新登录");
             if(remote&&(status==401||status==403||status==404||status==410||status==412))
                 throw new Problem(status,switch(status){
                     case 401 -> "当前线路授权无效或已过期，请重新登录或在内网更新配置";

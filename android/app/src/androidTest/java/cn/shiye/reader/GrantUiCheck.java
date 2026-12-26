@@ -38,7 +38,7 @@ final class GrantUiCheck {
             offer.dismiss();
         });
         JSONObject active=verify(h.call("self/grants","GET",null,session),"active");
-        if(!id.equals(active.getString("id"))||active.getBoolean("widget")||active.getInt("remind_hours")!=48)
+        if(!id.equals(active.getString("id"))||!active.getBoolean("widget")||active.getInt("remind_hours")!=48)
             throw new AssertionError("reauthorized defaults");
         submit(runner,m,sample,"超期提醒");
         capture(runner,m,"settings");
@@ -48,11 +48,50 @@ final class GrantUiCheck {
         submit(runner,m,sample,"恢复");
         verify(h.call("self/grants","GET",null,session),"active");
         ui(runner,()->{
+            press(m.screen,"更多");
             press(m.screen,"撤销授权");
             m.sessionDialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
         });
         verify(h.call("self/grants","GET",null,session),"revoked");
         ui(runner,()->{m.tab=0;m.home();});
+    }
+
+    static void mixed(Instrumentation runner,Main m,Hub h)throws Exception{
+        JSONObject view=h.get("self/grants");
+        if(!view.getBoolean("delivery_controls")||view.getJSONArray("site_channels").length()!=2||
+                view.getJSONArray("grants").length()!=2)throw new AssertionError("missing channels");
+        ui(runner,()->AgentPage.show(m));
+        ui(runner,()->{
+            for(String title:new String[]{"Hermes · 选题","Hermes · AI 项目发现","TeleAgent · 每日选题","TeleAgent · AI 项目发现"})
+                if(SourceFormCheck.find(m.screen,title)==null)throw new AssertionError("unified list "+title);
+        });
+        capture(runner,m,"mixed");
+        ui(runner,()->{
+            View site=(View)SourceFormCheck.find(m.screen,"Hermes · 选题").getParent();
+            press(site,"更多");
+            if(SourceFormCheck.find(site,"撤销授权")!=null||SourceFormCheck.find(site,"更换密钥")!=null)
+                throw new AssertionError("site credentials");
+        });
+        capture(runner,m,"site");
+        ui(runner,()->{
+            View site=(View)SourceFormCheck.find(m.screen,"Hermes · 选题").getParent();
+            press(site,"关闭桌面展示");
+            m.sessionDialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        });
+        org.json.JSONArray sites=h.get("self/grants").getJSONArray("site_channels");
+        for(int i=0;i<sites.length();i++){
+            JSONObject r=sites.getJSONObject(i);
+            if(r.getBoolean("widget")==r.getString("name").equals("Hermes · 选题"))throw new AssertionError("wrong site preference");
+        }
+        ui(runner,()->{
+            View site=(View)SourceFormCheck.find(m.screen,"Hermes · 选题").getParent();
+            press(site,"更多");
+            press(site,"编辑来源");
+        });
+        ui(runner,()->{
+            if(m.sessionDialog==null||!m.sessionDialog.isShowing())throw new AssertionError("source editor");
+            m.sessionDialog.dismiss();
+        });
     }
 
     private static JSONObject verify(JSONObject data,String state) throws Exception {
@@ -65,6 +104,7 @@ final class GrantUiCheck {
     }
     private static void submit(Instrumentation runner,Main m,String sample,String label) throws Exception {
         ui(runner,()->{
+            if(!"重新授权".equals(label))press(m.screen,"更多");
             press(m.screen,label);
             AlertDialog dialog=m.sessionDialog;
             View root=dialog.getWindow().getDecorView();

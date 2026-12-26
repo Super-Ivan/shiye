@@ -114,6 +114,8 @@ class PersonalHTTP(unittest.TestCase):
                 self.assertEqual([r['id'] for r in reply['items']],[item['id']] if yes else [])
             status=self.request(api+'cache/check',self.phone,dict(ids=[item['id']]))
             self.assertEqual(status['states'][item['id']]['widget'],yes)
+        visible(True)
+        self.change('widget_off')
         visible(False)
         self.change('widget_on')
         visible(True)
