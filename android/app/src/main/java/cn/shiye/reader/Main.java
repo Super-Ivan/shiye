@@ -53,6 +53,20 @@ public class Main extends ReaderActivity {
     private final TabPages tabPages=new TabPages();
     private String activeSession;
     private boolean changingSession;
+    private String layoutProbeSession="",layoutProbeBinding="";
+    private long layoutProbeNetwork=-1,layoutProbeTime;
+    private int layoutProbeMode;
+    private boolean checkPendingLayout(){
+        if(!hub.prefs.contains(ReadingSections.DRAFT))return false;
+        String session=hub.generation(),binding=hub.routeBinding();
+        long network=hub.network(),now=android.os.SystemClock.elapsedRealtime();
+        int mode=hub.preference();
+        if(layoutProbeSession.equals(session)&&layoutProbeBinding.equals(binding)&&
+                layoutProbeNetwork==network&&layoutProbeMode==mode&&now-layoutProbeTime<60000)return false;
+        layoutProbeSession=session;layoutProbeBinding=binding;layoutProbeNetwork=network;
+        layoutProbeMode=mode;layoutProbeTime=now;
+        return true;
+    }
     private LoginPage loginPage;
     PersonalPage personalPage;
 
@@ -591,6 +605,15 @@ public class Main extends ReaderActivity {
             if(items.isEmpty())load(false);
             else if(offline)offlineHint();
             else pageHint();
+        }else if(pager!=null&&checkPendingLayout()){
+            // 仅切回带布局的账号时核对一次。失败仍可阅读，目录恢复后再合并。
+            loading=true;
+            async(true,()->hub.get("sources"),catalog->{
+                loading=false;
+                if(hub.prefs.contains(ReadingSections.PREF)){
+                    sections=null;section=0;showFeed(false);
+                }else load(false);
+            },error->{loading=false;load(false);});
         }else if(switchingTab&&restoreTab()){
             // 下拉或双击仍会跳过短时复用并刷新。
         }else if(pager!=null&&pager.resumeColumn()){

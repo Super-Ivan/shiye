@@ -131,7 +131,9 @@ final class ConnectionPage {
         }
         int value=hub.preference();
         mode.setText("切换线路   ·   "+(value==Hub.AUTO?"自动选择":LABELS[value]));
-        String automatic=hub.publicLogin()?"自动使用此账号的公网线路。需要内网时请手动切换。":
+        String automatic=hub.publicLogin()?(hub.publicOnly()?"自动使用此账号的公网线路。":
+                hub.loginRoute()==RoutePolicy.BACKUP?"从备用入口登录，自动模式优先使用备用线路。可手动检测 IPv6 直连。":
+                "从直连入口登录，自动模式优先使用 IPv6 直连。"):
                 "优先使用已连接的内网地址，不可达时尝试此 Hub 的公网线路。";
         description.setText(value==Hub.AUTO?automatic:"已固定线路。选择「自动选择」可恢复自动切换。");
         if(hub.publicLogin()&&value!=RoutePolicy.LAN)sync.setVisibility(View.GONE);
@@ -196,7 +198,9 @@ final class ConnectionPage {
         },e->{
             busy(false);update();status.setTextColor(Main.RED);
             status.setText(save?"未切换，已保留原设置":"连接暂不可用");
-            explain(Hub.message(e));
+            if(choice==RoutePolicy.DIRECT&&!hub.publicOnly()&&e instanceof java.net.UnknownHostException)
+                explain("当前网络无法解析直连域名，请检查 DNS，或改用自动选择。");
+            else explain(Hub.message(e));
             usage.setText("用量暂不可用，请重新检测。");
         });
     }

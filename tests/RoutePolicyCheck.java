@@ -99,7 +99,11 @@ public final class RoutePolicyCheck {
         try{
             RoutePolicy.requireDirect(new InetAddress[]{good,InetAddress.getByAddress(new byte[]{(byte)192,0,2,1})});
             throw new AssertionError();
-        }catch(NoRouteToHostException expected){}
+        }catch(RoutePolicy.DirectDns expected){check(RoutePolicy.unreachable(expected));}
+        try{
+            RoutePolicy.requireDirect(new InetAddress[]{InetAddress.getByAddress(new byte[]{28,0,0,1})});
+            throw new AssertionError("IPv4 alias used for IPv6");
+        }catch(RoutePolicy.DirectDns expected){check(RoutePolicy.unreachable(expected));}
         for(byte[] ip:new byte[][]{new byte[4],new byte[16],{(byte)192,0,2,1},
                 {(byte)0xfe,(byte)0x80,0,0,0,0,0,0,0,0,0,0,0,0,0,1},
                 {(byte)0xfd,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1},

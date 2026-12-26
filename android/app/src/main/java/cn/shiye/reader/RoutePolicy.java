@@ -119,10 +119,11 @@ final class RoutePolicy {
                 (b[2]==0&&b[3]==0||b[2]==0x0d&&b[3]==(byte)0xb8)));
     }
 
+    static final class DirectDns extends NoRouteToHostException {}
     static void requireDirect(InetAddress[] addresses) throws NoRouteToHostException {
         // 直连域名应只有 AAAA 记录。双栈手机若解析到 IPv4，不向该主机发起 TCP。
-        if(addresses.length==0)throw new NoRouteToHostException();
-        for(InetAddress address:addresses)if(!publicV6(address))throw new NoRouteToHostException();
+        if(addresses.length==0)throw new DirectDns();
+        for(InetAddress address:addresses)if(!publicV6(address))throw new DirectDns();
     }
 
     static boolean unreachable(Throwable error){

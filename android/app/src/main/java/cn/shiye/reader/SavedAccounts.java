@@ -96,9 +96,25 @@ final class SavedAccounts {
     void stage(JSONObject pending,JSONObject outgoing) throws Exception {
         String id=slot(pending);
         pending.put("slot",id);
+        String old=outgoing==null?"":slot(outgoing);
+        JSONObject candidate=null;
+        if(id.equals(old))candidate=outgoing;
+        else if(hub.cached(KEY).has(id)){
+            try{
+                candidate=open(id);
+                pending.put("layoutEntry",candidate.getString("savedEntry"));
+            }catch(Exception invalid){ /* 失效的旧记录不能阻止重新登录。 */ }
+        }
+        boolean trusted=candidate!=null&&(!Hub.privateHttp(pending.getString("origin"))||
+                !pending.optString("lanSite").isEmpty()&&pending.optString("lanSite").equals(candidate.optString("lanSite")));
+        JSONObject layout=trusted?candidate.optJSONObject(ReadingSections.DRAFT):null;
+        if(layout==null&&outgoing!=null&&pending.getString("account").equals(outgoing.getString("account"))){
+            JSONObject active=outgoing.optJSONObject(ReadingSections.DRAFT);
+            if(active!=null)layout=ReadingSections.draft(active,true);
+        }
+        if(layout!=null)pending.put(ReadingSections.DRAFT,layout);
         if(outgoing==null)return;
         outgoing.put("last",System.currentTimeMillis()/1000L);
-        String old=slot(outgoing);
         if(!old.equals(id))pending.put("oldSlot",old).put("oldEntry",encoded(old,outgoing));
     }
     void apply(SharedPreferences.Editor editor,JSONObject pending) throws Exception {
@@ -108,6 +124,11 @@ final class SavedAccounts {
             if(!pending.getString("savedEntry").equals(accounts.optString(id)))throw new IOException();
             accounts.remove(id);
         }
+        JSONObject layout=pending.optJSONObject(ReadingSections.DRAFT);
+        if(layout!=null&&pending.optBoolean("remember")&&
+                (pending.has("savedId")||!pending.has("layoutEntry")||
+                 pending.optString("layoutEntry").equals(accounts.optString(pending.getString("slot")))))
+            editor.putString(ReadingSections.DRAFT,layout.toString());
         accounts.remove(pending.getString("slot"));
         if(pending.has("oldSlot"))accounts.put(pending.getString("oldSlot"),pending.getString("oldEntry"));
         editor.putString(KEY,accounts.toString());

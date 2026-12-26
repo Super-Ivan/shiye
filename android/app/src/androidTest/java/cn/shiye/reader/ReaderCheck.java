@@ -832,6 +832,11 @@ public final class ReaderCheck extends Instrumentation {
                 throw new AssertionError("LAN and public state differ");
         }
         String previous=h.generation();
+        ReadingSections first=new ReadingSections(h);
+        first.visible.clear();
+        first.visible.add("hot");
+        first.aliases.put("hot","AliceForgotten");
+        first.save(h);
         String[] keys={"article.marker","items?filter=following","shelf.picks","position.marker","columnSpot.following","groupNames","mode.1"};
         for(String key:keys)h.prefs.edit().putString(key,"alice-fixture").apply();
         Intent oldClick=new Intent().setData(Shelf.widgetUri(h.ctx,"open","1")).putExtra("item","marker")
@@ -890,7 +895,28 @@ public final class ReaderCheck extends Instrumentation {
         for(String key:keys)if(h.prefs.contains(key))throw new AssertionError("stale cache "+key);
         if(h.prefs.getAll().toString().contains(secret))throw new AssertionError("password stored");
         String bob=h.generation();
-        if(h.prefs.getString("savedAccounts","").contains("alice"))throw new AssertionError("plaintext profile");
+        if(h.prefs.getString("savedAccounts","").contains("alice")||h.prefs.getAll().toString().contains("AliceForgotten"))
+            throw new AssertionError("plaintext profile or layout");
+        JSONObject catalog=editSectionGroup(h,h.get("sources"),"","BobGroup");
+        catalog=editSectionGroup(h,catalog,"","ReplaceMe");
+        JSONObject ids=catalog.getJSONObject("group_ids");
+        String keep="g-"+ids.getString("BobGroup"),drop="g-"+ids.getString("ReplaceMe");
+        ReadingSections sections=new ReadingSections(h);
+        if(sections.aliases.containsValue("AliceForgotten"))throw new AssertionError("alice layout in bob");
+        sections.setGroups(ids);
+        sections.visible.clear();
+        sections.visible.addAll(java.util.Arrays.asList("all",keep,drop,"unread"));
+        sections.aliases.put(keep,"BobAlias");
+        sections.aliases.put(drop,"OldAlias");
+        sections.save(h);
+        catalog=editSectionGroup(h,catalog,"ReplaceMe","");
+        catalog=editSectionGroup(h,catalog,"","ReplaceMe");
+        if(drop.equals("g-"+catalog.getJSONObject("group_ids").getString("ReplaceMe")))
+            throw new AssertionError("recreated group reused id");
+        // 不再拉目录，留到切回账号后用新名称验证恢复。
+        h.call("source-groups/edit","POST",new JSONObject().put("version",catalog.getString("group_version"))
+                .put("action","save").put("before","BobGroup").put("after","BobRenamed")
+                .put("members",new org.json.JSONArray()));
         String savedAlice=savedId(h,"alice");
         JSONObject pending=h.prepareSaved(savedAlice,bob);
         if(!bob.equals(h.generation()))throw new AssertionError("early quick switch");
@@ -899,12 +925,46 @@ public final class ReaderCheck extends Instrumentation {
         catch(java.io.IOException expected){}
         if(!bob.equals(h.generation()))throw new AssertionError("forget changed current");
         h.finishPair(h.prepareLogin(h.server(),"alice",secret,routeCert,h.generation()));
+        h.get("sources");
+        ReadingSections second=new ReadingSections(h);
+        if(h.prefs.getAll().toString().contains("BobAlias")||second.visible.contains(keep)||
+                second.aliases.containsValue("AliceForgotten"))throw new AssertionError("forgotten or foreign layout");
+        second.visible.clear();
+        second.visible.addAll(java.util.Arrays.asList("unread","following"));
+        second.aliases.put("unread","AliceAlias");
+        second.save(h);
         h.finishPair(h.prepareSaved(savedId(h,"bob"),h.generation()));
         if(!"bob".equals(h.account())||bob.equals(h.generation()))throw new AssertionError("quick switch generation");
+        JSONObject currentIds=h.get("sources").getJSONObject("group_ids");
+        ReadingSections restored=new ReadingSections(h);
+        if(!restored.visible.equals(java.util.Arrays.asList("all",keep,"unread"))||
+                !"BobRenamed".equals(restored.titles.get(keep))||!"BobAlias".equals(restored.aliases.get(keep))||
+                restored.aliases.containsKey(drop)||restored.aliases.containsValue("AliceAlias"))
+            throw new AssertionError("saved layout order, rename or replaced group");
+        // 仅在内存中模拟切换入口，不应用候选，也不向合成地址发请求。
+        JSONObject outgoing=new JSONObject().put("origin","https://one.example.org").put("certificate","")
+                .put("account","bob").put(ReadingSections.DRAFT,ReadingSections.draft(h.cached(ReadingSections.PREF),false));
+        JSONObject alternate=new JSONObject().put("origin","https://two.example.org").put("certificate","").put("account","bob");
+        JSONObject other=new JSONObject(alternate.toString()).put("account","alice");
+        h.saved.stage(alternate,outgoing);
+        h.saved.stage(other,outgoing);
+        JSONObject cross=alternate.getJSONObject(ReadingSections.DRAFT);
+        if(!cross.getBoolean("cross")||cross.has("aliases")||cross.has("names")||other.has(ReadingSections.DRAFT))
+            throw new AssertionError("alternate entry leaked layout");
+        JSONObject matched=ReadingSections.restored(cross,currentIds);
+        if(matched==null||!matched.getJSONArray("order").toString().equals(new org.json.JSONArray(restored.visible).toString())||
+                matched.toString().contains("BobAlias")||ReadingSections.restored(cross,new JSONObject()
+                        .put("BobGroup",currentIds.getString("ReplaceMe")))!=null)
+            throw new AssertionError("alternate entry requires matching group identity");
         // 模拟管理员撤权，切到另一账号，再核对失效记录不会注销当前用户。
         h.call("session","DELETE",null);
         h.finishPair(h.prepareSaved(savedId(h,"alice"),h.generation()));
         String alice=h.generation();
+        h.get("sources");
+        ReadingSections back=new ReadingSections(h);
+        if(!back.visible.equals(java.util.Arrays.asList("unread","following"))||
+                !"AliceAlias".equals(back.aliases.get("unread"))||back.titles.containsKey(keep))
+            throw new AssertionError("alice layout after switching back");
         if(previous.equals(alice)||Shelf.clickedItem(h,oldClick)!=null)throw new AssertionError("reactivated stale session");
         try{h.prepareSaved(savedId(h,"bob"),alice);throw new AssertionError("revoked quick switch");}
         catch(Hub.Problem denied){if(denied.status!=401)throw denied;}
@@ -914,7 +974,14 @@ public final class ReaderCheck extends Instrumentation {
         if(h.paired()||h.saved.choices().getJSONArray("rows").length()!=1)throw new AssertionError("logout scope");
         h.finishPair(h.prepareSaved(savedId(h,primary),h.generation()));
         if(!primary.equals(h.account())||h.saved.any())throw new AssertionError("resume after logout");
-        probeResult+="; login, encrypted quick switch, revocation and cache isolation";
+        probeResult+="; login, encrypted quick switch, layout isolation, revocation and cache isolation";
+    }
+    private static JSONObject editSectionGroup(Hub h,JSONObject catalog,String before,String after) throws Exception {
+        JSONObject body=new JSONObject().put("version",catalog.getString("group_version"))
+                .put("action",before.isEmpty()?"create":"delete").put("before",before).put("after",after);
+        if(before.isEmpty())body.put("members",new org.json.JSONArray());
+        h.call("source-groups/edit","POST",body);
+        return h.get("sources");
     }
     private static void checkSavedServers(Hub h) throws Exception {
         if(h.saved.any())throw new AssertionError("duplicate account after re-pair");

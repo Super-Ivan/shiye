@@ -239,7 +239,7 @@ final class Hub {
     }
 
     int preference(){return routesDisabled()?RoutePolicy.LAN:prefs.getInt("preferredRoute",AUTO);}
-    private int loginRoute(){return prefs.getInt("loginRoute",RoutePolicy.LAN);}
+    int loginRoute(){return prefs.getInt("loginRoute",RoutePolicy.LAN);}
     boolean publicLogin(){return publicOnly()||loginRoute()!=RoutePolicy.LAN;}
     int activeRoute(){
         if(publicOnly())return RoutePolicy.DIRECT;
@@ -486,6 +486,8 @@ final class Hub {
                 .put("account",account()).put("token",token()).put("deviceId",prefs.getString("deviceId",""))
                 .put("lanSite",prefs.getString("lanSite",""))
                 .put("lanOnly",routesDisabled()).put("preferredRoute",preference());
+        JSONObject layout=cached(prefs.contains(ReadingSections.DRAFT)?ReadingSections.DRAFT:ReadingSections.PREF);
+        profile.put(ReadingSections.DRAFT,ReadingSections.draft(layout,false));
         if(routesEnabled())profile.put("routes",routeConfig(server(),generation(),binding()))
                 .put("loginRoute",prefs.getInt("loginRoute",RoutePolicy.LAN));
         return profile;
@@ -717,6 +719,7 @@ final class Hub {
             // 远程目录仅在内存中使用。修改后仍要清除本机旧快照。
             if(method.equals("GET")){
                 if(!remoteResult(result))Shelf.sources(this,session,result);
+                if("sources".equals(path))ReadingSections.confirm(this,session,result);
             }
             else Shelf.changed(this,session,path,data);
         }
@@ -983,6 +986,7 @@ final class Hub {
     static String message(Exception e){
         if(e instanceof SSLException||e instanceof java.security.cert.CertificateException)
             return "证书验证失败，请核对服务器地址及证书";
+        if(e instanceof RoutePolicy.DirectDns)return "直连域名未解析为纯公网 IPv6 地址，请检查当前网络的 DNS 或代理设置。";
         if(e instanceof UnknownHostException)return "无法解析域名，请检查地址和网络";
         if(e instanceof SocketTimeoutException)return "连接超时，请检查服务器地址和网络";
         if(e instanceof ConnectException)return "无法连接服务器，请检查地址、端口和网络";
