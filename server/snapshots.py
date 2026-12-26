@@ -130,11 +130,20 @@ def _replay(c,row):
     c.execute('INSERT OR REPLACE INTO account_closure VALUES(1,?,?,?)',(requested,deadline,purged))
 
 
-def prepare(bundle,dest,*,guard=None,expected_guard_sha256=None):
+def prepare(bundle,dest,*,guard=None,expected_guard_sha256=None,expected_manifest_sha256=None):
     """恢复到全新隔离目录。只能使用本站最新独立台账，不能用快照时的历史副本替代。"""
     if dest.exists():
         raise ValueError('invalid destination')
+    if expected_manifest_sha256 is not None:
+        listing=bundle/'manifest.json'
+        if listing.is_symlink() or not listing.is_file():
+            raise ValueError('invalid manifest path')
     manifest,digest=_manifest(bundle)
+    if expected_manifest_sha256 is not None:
+        if digest!=expected_manifest_sha256:
+            raise ValueError('independent manifest digest mismatch')
+        if {p.name for p in bundle.iterdir()}!={'manifest.json',*(n+'.sqlite' for n in manifest)}:
+            raise ValueError('unexpected bundle contents')
     if guard is not None:
         # 丢失本站在线台账时，必须另有来自最新可信记录的摘要，不能自行相信同批旧副本。
         if not recovery_guard.location().is_file() and not expected_guard_sha256:
@@ -157,7 +166,7 @@ def prepare(bundle,dest,*,guard=None,expected_guard_sha256=None):
         seen=set()
         for name,expected in manifest.items():
             path=bundle/(name+'.sqlite')
-            if path.is_symlink():
+            if path.is_symlink() or not path.is_file():
                 raise ValueError('invalid snapshot path')
             target=root/'data/hub.sqlite' if name=='admin' else root/'accounts'/path.name
             shutil.copyfile(path,target)

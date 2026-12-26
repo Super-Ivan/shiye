@@ -692,6 +692,11 @@ public class Main extends ReaderActivity {
         return sections==null?FILTERS[section]:sections.visible.get(section);
     }
     boolean stateFilter(){return "starred".equals(filter())||"unread".equals(filter());}
+    // 仅 ReadingPager 已通过单线路、本地可读检查的快照。翻页不能沿用上一栏的范围。
+    void bindLocalSnapshot(){
+        feedNetwork=hub.network();feedBinding=hub.routeBinding();
+        feedRemote=false;feedComplete=true;
+    }
     private void restartList(){
         sourceStatus=null;offline=false;
         applyPage(new JSONObject(),false);
@@ -720,6 +725,8 @@ public class Main extends ReaderActivity {
         if(loading)return;
         long requestNetwork=hub.network();
         String requestBinding=hub.routeBinding();
+        boolean sameList=feedNetwork==requestNetwork&&feedBinding.equals(requestBinding);
+        boolean wasRemote=feedRemote,wasComplete=feedComplete;
         if(more&&feedNetwork!=requestNetwork){restartList();return;}
         loadingMore=more;
         loading=true;
@@ -756,17 +763,28 @@ public class Main extends ReaderActivity {
                 revealNames(false);
                 restartList();return;
             }
+            JSONObject liveSpot=null;
             if(!more){
                 if(requestNetwork!=hub.network()){
                     revealNames(false);
                     applyPage(new JSONObject(),false);
                     hint("网络已切换，点此重新读取",()->load(false));return;
                 }
+                // 刷新期间用户可能已经继续向下读。按回包时的首行定位，避免退回发请求时的旧位置。
+                if(pager!=null&&"unread".equals(filter())&&list.canScrollVertically(-1))
+                    liveSpot=pager.visibleSpot();
                 feedRemote=remote;
                 feedBinding=requestBinding;
                 feedComplete=Hub.completeRead(result);
                 if(!feedComplete)tabPages.clear();
                 verifiedNames(feedComplete);
+                // 已读到第二页或更深，首屏无法覆盖当前位置。仅同一可见范围下保留原列表和游标。
+                JSONArray incoming=result.optJSONArray("items");
+                if(liveSpot!=null&&sameList&&wasRemote==remote&&wasComplete==feedComplete&&
+                        !result.isNull("next")&&!result.optString("next").isEmpty()&&incoming!=null&&
+                        liveSpot.optInt("index")>=incoming.length()){
+                    offline=false;pageHint();checkCache(false);return;
+                }
             }
             if(group!=null&&pager!=null){
                 sections.titles.put(group,result.getString("sectionName"));
@@ -779,7 +797,11 @@ public class Main extends ReaderActivity {
                 if(pager!=null&&(!resume||topVersion==version))hub.prefs.edit().remove("columnSpot."+sections.visible.get(section)).apply();
             }
             applyPage(result,more);
-            if(resume)restoreListSpot();
+            if(liveSpot!=null&&!items.isEmpty()){
+                // 高度改变时 ListView 会优先同步旧行号，重新绑定后按文章而非旧行号定位。
+                list.setAdapter(cards);
+                list.setSelectionFromTop(ReadingPager.position(items,liveSpot),liveSpot.optInt("top"));
+            }else if(resume)restoreListSpot();
             if(more&&pager!=null&&!singleBoard)hub.save(route,result.put("items",new JSONArray(items)));
             offline=false;
             sourceStatus=result.optJSONObject("source_status");

@@ -20,6 +20,12 @@ async function check(browser,width,root,admin,filters=false){
     {label:"Telegram",failures:0,error:"",auth:"",last_success:0,avg_ms:0,next_retry:0},
     {kind:"x",label:"X",provider:root==="/"?"RSSHub":"FxEmbed",failures:0,error:"",auth:"公开访问",last_success:now,avg_ms:100,next_retry:0}
   ]};
+  if(filters)snapshot.service={
+    index:{failed_accounts:0,conflicts:0,hits:8,misses:2},samples:10,p95_ms:33,limited:0,failures:0,
+    sqlite:"3.55.0",free_percent:52,last_bundle:now-10,threads:9,rss_mib:62,uptime_seconds:3710,
+    queue:{running:2,limit:3,queued:4,accounts:3,hot_queued:1,oldest_wait_seconds:122},
+    maintenance:{cycles:100,last_finished:now-15,duration_ms:26,errors:1,consecutive_failures:3}
+  };
   let release;
   await page.route("**/*",async route=>{
     const req=route.request(),url=new URL(req.url());
@@ -57,6 +63,10 @@ async function check(browser,width,root,admin,filters=false){
     await page.click("#sourceHealth summary");
     await page.getByText("连续失败 3 次").waitFor();
     const rows=page.locator("#healthRows");
+    if(filters){
+      assert.match(await rows.textContent(),/抓取中 2\/3.*排队 4.*最长已等待 122 秒/);
+      assert.match(await rows.textContent(),/连续 3 轮维护异常/);
+    }
     assert.deepEqual(requests,[["GET",root==="/" ? undefined : "1"]]);
     for(const text of ["72 MB","256 MB","<b>上游暂不可用</b>","请检查授权","426 ms","最近抓取成功","尚未抓取",
       "获取渠道 · "+snapshot.platforms[3].provider,"公开访问"])

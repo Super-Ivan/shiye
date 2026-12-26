@@ -98,7 +98,8 @@ HOURS=(0,24,48,72,168)
 def _settings(c):
     if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_reminders'").fetchone():
         return {}
-    return {r['grant_id']:(r['hours'],r['started']) for r in c.execute('SELECT * FROM agent_reminders')}
+    return {gid:(hours,started) for gid,hours,started in
+            c.execute('SELECT grant_id,hours,started FROM agent_reminders')}
 
 
 def _remind(c,gid,hours):

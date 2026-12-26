@@ -309,6 +309,17 @@ function renderHealth({rsshub,platforms,now,service}){
     add(section,"p","定位命中 "+idx.hits+" 次 · 未命中 "+idx.misses+" 次 · 异常库 "+idx.failed_accounts+" 个 · 冲突 "+idx.conflicts+" 项");
     add(section,"p","最近 "+service.samples+" 次 HTTP 请求 · P95 "+service.p95_ms+" ms · 限流 "+service.limited+" 次 · 服务错误 "+service.failures+" 次");
     add(section,"p","SQLite "+service.sqlite+" · 数据盘可用 "+service.free_percent+"% · 最近成套快照 "+sourceTime(service.last_bundle));
+    const q=service.queue, m=service.maintenance;
+    if(q){
+      add(section,"p","抓取中 "+q.running+"/"+q.limit+" · 排队 "+q.queued+" · 涉及 "+q.accounts+" 个账号 · 热榜等待 "+q.hot_queued);
+      if(q.queued)add(section,"p","最长已等待 "+q.oldest_wait_seconds+" 秒",q.oldest_wait_seconds>=120?"warning":"");
+      add(section,"p","持续运行 "+Math.floor(service.uptime_seconds/3600)+" 小时 "+Math.floor(service.uptime_seconds/60)%60+" 分钟 · "+service.threads+" 个线程"+
+          (service.rss_mib==null?"":" · 进程内存 "+service.rss_mib+" MiB"));
+    }
+    if(m&&m.cycles){
+      add(section,"p","最近维护 "+sourceTime(m.last_finished)+" · 耗时 "+m.duration_ms+" ms · 异常 "+m.errors+" 次",m.errors?"warning":"");
+      if(m.consecutive_failures>=3)add(section,"p","连续 "+m.consecutive_failures+" 轮维护异常，请检查存储和备份。","warning");
+    }
     if(bad)add(section,"p","异常的授权定位会被拒绝，请核对账号库和恢复记录。","warning");
   }
   const hub=row("RSSHub",rsshub.healthy?"可用":"不可用",rsshub.healthy?"":"warning");

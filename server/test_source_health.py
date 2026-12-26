@@ -99,6 +99,11 @@ class Health(unittest.TestCase):
                 self.assertNotIn('alice',repr(service))
                 self.assertNotIn('Bearer',repr(service))
                 self.assertLessEqual(service['samples'],512)
+                self.assertGreaterEqual(service['uptime_seconds'],0)
+                self.assertGreaterEqual(service['threads'],1)
+                self.assertEqual(service['queue']['limit'],3)
+                self.assertIn('cycles',service['maintenance'])
+                self.assertTrue(all(type(v)==int for v in service['queue'].values()))
                 for row in result['platforms']:
                     self.assertNotIn('url',row)
                     self.assertNotIn('account',row)

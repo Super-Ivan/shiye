@@ -16,6 +16,16 @@ def make_code(*,with_id=False):
 
 if __name__ == '__main__':
     task=sys.argv[1]
+    if task in ('backup-offsite','prepare-offsite'):
+        import json,offsite
+        if task=='backup-offsite' and len(sys.argv)==2:
+            result=offsite.export()
+        elif task=='prepare-offsite' and len(sys.argv)==5:
+            result=offsite.prepare(*sys.argv[2:])
+        else:
+            raise SystemExit('backup-offsite | prepare-offsite <name> <latest-guard-sha256> <manifest-sha256>')
+        print(json.dumps(result))
+        sys.exit(0)
     if task not in ('prepare-all','inspect-legacy','backup-guard'):
         init()
     if task=='pair':

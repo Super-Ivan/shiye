@@ -1,8 +1,10 @@
 """单 worker 内协调来源抓取。预览按账号隔离，后台仅合并受控公开来源。"""
-from collections import OrderedDict
-from concurrent.futures import Future
+from collections import OrderedDict, deque
+from concurrent.futures import Future, ThreadPoolExecutor
 from threading import BoundedSemaphore, Lock
 from time import monotonic, time
+from typing import NamedTuple
+from urllib.parse import urlsplit
 
 import feeds
 import x_sources
@@ -12,7 +14,8 @@ import public_content
 import discovery_catalog
 
 _lock = Lock()
-_total = BoundedSemaphore(3)
+_LIMIT = 3
+_total = BoundedSemaphore(_LIMIT)
 _lanes = {key: BoundedSemaphore(1) for key in ('x','weibo','bili_video','telegram','youtube')}
 # 高开销路由共用一个槽，避免在小内存 NAS 同时解析大型平台页面。
 _lanes['bili_dynamic'] = _lanes['bili_video'] = _lanes['x']
@@ -23,6 +26,139 @@ _stats = {key: dict(running=0, queued=0, success=0, failed=0, reused=0, last_suc
           for key in _lanes}
 _cache = OrderedDict()
 _active = {}
+
+
+class _Group(NamedTuple):
+    kind: str
+    hot: bool
+    host: str
+
+
+class FetchPool:
+    """后台任务先按账号、平台轮转，拿到调度名额才交给线程。"""
+    account_limit = 2
+    hot_limit = 1
+
+    def __init__(self):
+        self._pool = ThreadPoolExecutor(_LIMIT, thread_name_prefix='feed')
+        self._lock = Lock()
+        self._waiting = OrderedDict()
+        self._running = []
+
+    def summary(self):
+        with self._lock:
+            queues = [(g.hot,q) for groups in self._waiting.values()
+                      for g,q in groups.items()]
+            stamp = monotonic()
+            oldest = min((q[0][0] for _,q in queues), default=stamp)
+            return dict(running=len(self._running), queued=sum(len(q) for _,q in queues),
+                        accounts=len(set(self._waiting).union(a for a,_ in self._running)),
+                        hot_running=sum(g.hot for _,g in self._running),
+                        hot_queued=sum(len(q) for h,q in queues if h),
+                        limit=_LIMIT, account_limit=self.account_limit, hot_limit=self.hot_limit,
+                        oldest_wait_seconds=int(stamp-oldest))
+
+    def submit(self, fn, account, kind, *args, hot=False, url=''):
+        host = ''
+        if kind == 'rss':
+            try:
+                host = (urlsplit(url).hostname or '').rstrip('.')
+            except ValueError:
+                pass  # 保留原下载校验和单源失败退避。
+        group = _Group(kind,hot,host)
+        future = Future()
+        future.add_done_callback(lambda done: self._cancel(account,group,done) if done.cancelled() else None)
+        with self._lock:
+            with _lock:
+                _stats[kind]['queued'] += 1
+            groups = self._waiting.setdefault(account, OrderedDict())
+            queue = groups.setdefault(group, deque())
+            queue.append((monotonic(),future,fn,args))
+            self._dispatch()
+        return future
+
+    def _cancel(self, account, group, future):
+        with self._lock:
+            groups = self._waiting.get(account)
+            if groups and group in groups:
+                queue = groups[group]
+                for entry in queue:
+                    if entry[1] is future:
+                        queue.remove(entry)
+                        if not queue:
+                            del groups[group]
+                        if not groups:
+                            del self._waiting[account]
+                        with _lock:
+                            _stats[group.kind]['queued'] -= 1
+                        # 与 Executor 一致，唤醒 concurrent.futures.wait/as_completed。
+                        future.set_running_or_notify_cancel()
+                        break
+
+    def _next(self):
+        # 同一账号的不同 RSS 主机可以并行，有其他账号可接手时优先让出第二槽。
+        # 按实际信号量分组，B 站和 X、酷安各路由不会在池内互等。
+        fallback = None
+        for account,groups in self._waiting.items():
+            if sum(a == account for a,_ in self._running) >= self.account_limit:
+                continue
+            for group in groups:
+                if group.hot and sum(g.hot for _,g in self._running) >= self.hot_limit:
+                    continue
+                lane = _lanes[group.kind]
+                busy = [(a,g.host) for a,g in self._running if _lanes[g.kind] is lane]
+                if not busy:
+                    return account,group
+                if group.kind == 'rss' and len(busy) == 1:
+                    # 相同主机即使来自不同账号也只占一个后台槽，避免上游故障挤满 RSS。
+                    if group.host and busy[0][1] == group.host:
+                        continue
+                    if busy[0][0] != account:
+                        return account,group
+                    if busy[0][1] != group.host and fallback is None:
+                        fallback = account,group
+        return fallback
+
+    def _dispatch(self):
+        while len(self._running) < _LIMIT:
+            task = self._next()
+            if task is None:
+                return
+            account,group = task
+            groups = self._waiting[account]
+            queue = groups[group]
+            _,future,fn,args = queue.popleft()
+            if queue:
+                groups.move_to_end(group)
+            else:
+                del groups[group]
+            if groups:
+                self._waiting.move_to_end(account)
+            else:
+                del self._waiting[account]
+            with _lock:
+                _stats[group.kind]['queued'] -= 1
+            if future.set_running_or_notify_cancel():
+                self._running.append(task)
+                try:
+                    self._pool.submit(self._execute,task,future,fn,args)
+                except RuntimeError as exc:
+                    self._running.remove(task)
+                    future.set_exception(exc)
+
+    def _execute(self, task, future, fn, args):
+        account,group = task
+        try:
+            try:
+                result = fn(account,group.kind,*args)
+            finally:
+                with self._lock:
+                    self._running.remove(task)
+                    self._dispatch()
+        except BaseException as exc:
+            future.set_exception(exc)
+        else:
+            future.set_result(result)
 
 
 def platform(url):

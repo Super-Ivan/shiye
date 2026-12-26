@@ -5,6 +5,7 @@ import shutil
 import sqlite3
 from threading import Lock
 from time import monotonic
+import threading
 
 from flask import g, request
 
@@ -14,6 +15,26 @@ import store
 
 _window=deque(maxlen=512)
 _lock=Lock()
+_started=monotonic()
+_maintenance=dict(cycles=0,last_finished=0,duration_ms=0,errors=0,consecutive_failures=0)
+
+
+def maintained(started,errors):
+    with _lock:
+        _maintenance.update(cycles=_maintenance['cycles']+1,last_finished=store.now(),
+                            duration_ms=int((monotonic()-started)*1000),errors=errors,
+                            consecutive_failures=_maintenance['consecutive_failures']+1 if errors else 0)
+
+
+def _process_mib():
+    # 在 Linux 读当前进程的常驻内存，其他环境没有数据时保留空值。
+    try:
+        with open('/proc/self/status',encoding='ascii',errors='replace') as stream:
+            for line in stream:
+                if line.startswith('VmRSS:'):
+                    return round(int(line.split()[1])/1024,1)
+    except (OSError,ValueError,IndexError):
+        return None
 
 
 def begin():
@@ -28,9 +49,10 @@ def finish(response):
     return response
 
 
-def summary():
+def summary(pool):
     with _lock:
         sample=list(_window)
+        maintenance=_maintenance.copy()
     times=sorted(ms for ms,_ in sample)
     last=0
     try:
@@ -40,7 +62,8 @@ def summary():
     except OSError:
         pass
     volume=shutil.disk_usage(store.DATA)
-    return dict(index=identity_index.stats(),sqlite=sqlite3.sqlite_version,
+    return dict(queue=pool.summary(),maintenance=maintenance,uptime_seconds=int(monotonic()-_started),
+                rss_mib=_process_mib(),threads=threading.active_count(),index=identity_index.stats(),sqlite=sqlite3.sqlite_version,
                 samples=len(sample),p95_ms=times[ceil(.95*len(times))-1] if times else 0,
                 failures=sum(code>=500 for _,code in sample),limited=sum(code==429 for _,code in sample),
                 free_percent=round(100*volume.free/max(1,volume.total),1),last_bundle=last)

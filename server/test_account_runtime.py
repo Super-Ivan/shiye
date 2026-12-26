@@ -61,8 +61,10 @@ class Runtime(unittest.TestCase):
             return test_hub.xml(store.space.get())
         def worker(who):
             with store.use(who):
-                hub.run(True,2)
-                self.assertGreater(hub.job_state()['finished'],0)
+                # 同主机的后台请求已改为串行。直接并发进入刷新，继续验证同地址的私有内容隔离。
+                with store.db() as c:
+                    source=dict(c.execute("SELECT * FROM sources WHERE id=2").fetchone())
+                hub.refresh(source)
         with patch('feeds.download',side_effect=pull), ThreadPoolExecutor(2) as pool:
             list(pool.map(worker,self.users))
         with store.db() as c:
@@ -72,6 +74,39 @@ class Runtime(unittest.TestCase):
             item,=self.call('items',phone).json['items']
             self.assertEqual(self.call('items/'+item['id'],phone).json['body'],who)
             self.assertEqual(store.space.get(),'admin')
+
+    def test_maintenance_sweeps_expired_only(self):
+        stamp=store.now()
+        jobs=hub.member_jobs
+        jobs.update(cold=dict(running=False,finished=0,manual=0),
+                    hot=dict(running=True,finished=0,manual=0),
+                    just=dict(running=False,finished=stamp,manual=stamp))
+        hub.attempts.update(old=[(stamp-61,'alice')],recent=[(stamp,'bobby')])
+        with patch.object(hub,'pair_attempts',dict(old=[stamp-61],recent=[stamp])), \
+                patch.object(hub,'admins',dict(old=(stamp-1,),recent=(stamp+90,))):
+            hub._expire_runtime()
+            for bucket in (hub.attempts,hub.pair_attempts,hub.admins):
+                self.assertEqual(set(bucket),{'recent'})
+            self.assertEqual(set(jobs),{'hot','just'})
+
+    def test_maintenance_continues_after_failed_backup(self):
+        calls=[]
+        def daily():
+            calls.append(store.space.get())
+            if store.space.get()=='alice':
+                raise OSError()
+        metrics=hub.service_metrics
+        with patch.object(hub,'start'),patch.object(snapshots,'daily',daily), \
+                patch.object(hub.threading,'Timer') as timer, \
+                patch.object(metrics,'_maintenance',dict(metrics._maintenance,consecutive_failures=0)):
+            with self.assertLogs(level='ERROR'):
+                hub.schedule()
+            self.assertIn('bobby',calls)
+            self.assertEqual(metrics.summary(hub.fetch_pool)['maintenance']['consecutive_failures'],1)
+            with patch.object(snapshots,'daily'):
+                hub.schedule()
+            self.assertEqual(metrics.summary(hub.fetch_pool)['maintenance']['consecutive_failures'],0)
+            self.assertEqual(timer.return_value.start.call_count,2)
 
     def test_remote_space_and_revocation(self):
         creds={}

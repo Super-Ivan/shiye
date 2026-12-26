@@ -14,7 +14,6 @@ import re
 from pathlib import Path
 from functools import lru_cache
 from contextlib import contextmanager
-from concurrent.futures import ThreadPoolExecutor
 
 from flask import Flask, abort, g, request, send_from_directory, has_request_context
 from werkzeug.exceptions import HTTPException
@@ -101,7 +100,7 @@ lock = threading.Lock()
 status = dict(running=False, finished=0)
 manual = 0
 member_jobs={}
-fetch_pool=ThreadPoolExecutor(3,thread_name_prefix='feed')
+fetch_pool=fetch_control.FetchPool()
 releases=Path('/releases')
 public_cert=Path('/tls/hub.crt')
 packages={
@@ -132,7 +131,7 @@ def source_health():
         if not valid_admin(g.admin) or store.space.get()!=accounts.OWNER:
             return {'error':'denied'},403
     import source_health as health
-    return dict(health.report(),service=service_metrics.summary())
+    return dict(health.report(),service=service_metrics.summary(fetch_pool))
 
 
 @app.get('/admin/releases')
@@ -242,6 +241,10 @@ def automatic_fetch():
     return os.getenv('HUB_SCHEDULE')=='1' and __name__!='__main__'
 
 
+def _fetch_source(name,kind,source):
+    _fetch((name,source))
+
+
 def _run_batch(force,sid,verify):
     if verify and not automatic_fetch():
         return
@@ -255,8 +258,10 @@ def _run_batch(force,sid,verify):
             sources=[s for s in sources if s['id'] in verify and s['error']=='pending' and not s['failures']]
         prefs=x_sources.preferences(c)
         sources=[dict(s,_x_flags=prefs.get(s['id'],x_sources.DEFAULT),_verify=bool(verify)) for s in sources]
-    if sources:
-        list(fetch_pool.map(_fetch,[(store.space.get(),s) for s in sources]))
+    jobs=[fetch_pool.submit(_fetch_source,store.space.get(),fetch_control.platform(s['url']),s,
+                            hot=s['category']=='hot',url=s['url']) for s in sources]
+    for job in jobs:
+        job.result()
 
 
 def run(force,sid=None,verify=None):
@@ -304,9 +309,30 @@ def start(force=False,sid=None,*,verify=None):
         return True
 
 
+def _expire_runtime():
+    # 维护历史失败窗口，避免漫游设备和长期停用账号留下空记录。保留在途任务及有效限流。
+    current=now()
+    with lock:
+        for key,entry in list(admins.items()):
+            if entry[0]<=current:
+                del admins[key]
+        for ip,entries in list(attempts.items()):
+            if not any(t>current-60 for t,_ in entries):
+                del attempts[ip]
+        for ip,entries in list(pair_attempts.items()):
+            if not any(t>current-60 for t in entries):
+                del pair_attempts[ip]
+        for name,job in list(member_jobs.items()):
+            if not job['running'] and not job.get('verify') and max(job['finished'],job.get('manual',0))<=current-3600:
+                del member_jobs[name]
+
+
 def schedule():
+    started=service_metrics.monotonic()
+    errors=0
     try:
         try:
+            _expire_runtime()
             for name in accounts.names(active_only=False):
                 try:
                     with store.use(name):
@@ -318,10 +344,13 @@ def schedule():
                             start()
                         snapshots.daily()
                 except Exception as exc:
+                    errors+=1
                     logging.error('account maintenance failed: %s',type(exc).__name__)
         except Exception as exc:
+            errors+=1
             logging.error('daily backup failed: %s',type(exc).__name__)
     finally:
+        service_metrics.maintained(started,errors)
         timer=threading.Timer(60,schedule)
         timer.daemon=True
         timer.start()
@@ -487,7 +516,10 @@ def limited(name,failed=False):
     recent=[(t,user) for t,user in attempts.get(ip,[]) if t>now()-60]
     if failed:
         recent.append((now(),key))
-    attempts[ip]=recent
+    if recent:
+        attempts[ip]=recent
+    else:
+        attempts.pop(ip,None)
     return len(recent)>=24 or sum(user==key for _,user in recent)>=8
 
 

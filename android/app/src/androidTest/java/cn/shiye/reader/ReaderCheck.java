@@ -138,6 +138,7 @@ public final class ReaderCheck extends Instrumentation {
     private boolean preview;
     private boolean telegramLayout;
     private boolean readingTap;
+    private String unreadCase;
     private boolean publicArchives;
     private String routeCert,publicOrigin,expectedLan,probeUser;
     private boolean inspectPublic;
@@ -155,6 +156,7 @@ public final class ReaderCheck extends Instrumentation {
         telegramLayout=args!=null&&"1".equals(args.getString("telegramLayout"));
         weibo=args!=null&&"1".equals(args.getString("weibo"));
         readingTap=args!=null&&"1".equals(args.getString("readingTap"));
+        unreadCase=args==null?null:args.getString("unreadCase");
         publicArchives=args!=null&&"1".equals(args.getString("publicArchives"));
         routeCert=args==null?null:args.getString("routeCert");
         routeProbe=args!=null&&"1".equals(args.getString("routeProbe"));
@@ -1393,7 +1395,100 @@ public final class ReaderCheck extends Instrumentation {
     private static View bottom(Main feed,int index){
         return ((ViewGroup)feed.screen.getChildAt(feed.screen.getChildCount()-1)).getChildAt(index);
     }
+    private void awaitUnreadRow(SampleFeed feed,int row){
+        long deadline=SystemClock.elapsedRealtime()+4000;
+        int[] state=new int[5];
+        do{
+            waitForIdleSync();
+            runOnMainSync(()->{
+                state[0]=feed.list.getFirstVisiblePosition();
+                state[1]=feed.list.getChildCount();
+                state[2]=feed.listRequests;
+                state[3]=feed.list.isLayoutRequested()?1:0;
+                state[4]=state[1]==0?0:feed.list.getChildAt(0).getTop();
+            });
+            if(state[0]==row&&state[1]>0&&state[3]==0)return;
+            SystemClock.sleep(40);
+        }while(SystemClock.elapsedRealtime()<deadline);
+        throw new AssertionError("unread expected="+row+" first="+state[0]+" top="+state[4]+" children="+state[1]+" requests="+state[2]);
+    }
+    private void checkUnreadRefresh(boolean cache){
+        SampleFeed feed=(SampleFeed)startActivitySync(new Intent(getTargetContext(),Main.class)
+            .putExtra("readingTap",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        String key="items?filter=unread",spot="columnSpot.unread";
+        android.content.SharedPreferences prefs=feed.hub.prefs;
+        String oldPage=prefs.getString(key,null),oldSpot=prefs.getString(spot,null);
+        long at=prefs.getLong(key+".at",0);
+        try{
+            waitForIdleSync();
+            if(!cache){
+                runOnMainSync(()->feed.list.setSelectionFromTop(0,0));
+                awaitUnreadRow(feed,0);
+                runOnMainSync(()->feed.pager.release(true));
+                // 刷新提示会改变列表高度，等提示完成布局后再模拟用户继续滑动。
+                SystemClock.sleep(250);awaitUnreadRow(feed,0);
+                runOnMainSync(()->feed.list.setSelectionFromTop(12,-feed.dp(9)));
+                awaitUnreadRow(feed,12);
+                runOnMainSync(()->{
+                    if(feed.listRequests!=1)throw new AssertionError("unread requests="+feed.listRequests);
+                    try{
+                        org.json.JSONArray rows=new org.json.JSONArray().put(new JSONObject().put("id","new").put("title","新增"));
+                        for(int i=0;i<29;i++)rows.put(feed.items.get(i));
+                        feed.listReply.accept(new JSONObject().put("items",rows).put("next","cursor"));
+                    }catch(Exception e){throw new AssertionError(e);}
+                });
+                SystemClock.sleep(250);awaitUnreadRow(feed,13);
+                runOnMainSync(()->{
+                    if(!"sample-12".equals(feed.items.get(13).optString("id"))
+                            ||feed.list.getChildAt(0).getTop()!=-feed.dp(9))
+                        throw new AssertionError("late unread refresh top="+feed.list.getChildAt(0).getTop());
+                });
+                return;
+            }
+            // 冷启动直接恢复内网快照，首次触底必须追加，不能由于没有上一页网络记录而清空列表。
+            runOnMainSync(()->{
+                try{
+                    feed.hub.save(key,new JSONObject().put("items",new org.json.JSONArray(feed.items)).put("next","p2"));
+                    prefs.edit().putString(spot,new JSONObject().put("id","sample-34").put("top",-feed.dp(12)).toString()).apply();
+                    feed.showFeed(false);
+                }catch(Exception e){throw new AssertionError(e);}
+            });
+            SystemClock.sleep(200);awaitUnreadRow(feed,34);
+            runOnMainSync(()->{
+                if(feed.list.getFirstVisiblePosition()!=34||feed.listRequests!=0)
+                    throw new AssertionError("cached unread setup");
+                feed.load(true);
+                if(feed.items.size()!=65)throw new AssertionError("pagination cleared cached unread");
+                try{
+                    feed.listReply.accept(new JSONObject().put("items",new org.json.JSONArray()
+                        .put(new JSONObject().put("id","sample-65").put("title","测试文章 65"))).put("next","p3"));
+                }catch(Exception e){throw new AssertionError(e);}
+            });
+            SystemClock.sleep(200);waitForIdleSync();
+            runOnMainSync(()->{
+                if(feed.list.getFirstVisiblePosition()!=34||feed.items.size()!=66)
+                    throw new AssertionError("cached unread append");
+                feed.load(false);
+                try{
+                    feed.listReply.accept(new JSONObject().put("items",new org.json.JSONArray(feed.items.subList(0,30)))
+                        .put("next","p2"));
+                }catch(Exception e){throw new AssertionError(e);}
+            });
+            SystemClock.sleep(200);waitForIdleSync();
+            runOnMainSync(()->{
+                if(feed.list.getFirstVisiblePosition()!=34||feed.items.size()!=66||!"p3".equals(feed.cursor))
+                    throw new AssertionError("lost deeper unread page");
+            });
+        }finally{
+            runOnMainSync(feed::finish);waitForIdleSync();
+            android.content.SharedPreferences.Editor restore=prefs.edit().putString(key,oldPage).putString(spot,oldSpot);
+            if(at==0)restore.remove(key+".at");else restore.putLong(key+".at",at);
+            restore.apply();
+        }
+    }
     private void checkReadingTap(){
+        checkUnreadRefresh(true);
+        checkUnreadRefresh(false);
         SampleFeed feed=(SampleFeed)startActivitySync(new Intent(getTargetContext(),Main.class)
             .putExtra("readingTap",true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         int wait=android.view.ViewConfiguration.getDoubleTapTimeout()+120;
@@ -1611,6 +1706,11 @@ public final class ReaderCheck extends Instrumentation {
                 result.putString("result","PASS Weibo article and video");
                 finish(Activity.RESULT_OK,result);return;
             }
+            if("cache".equals(unreadCase)||"refresh".equals(unreadCase)){
+                checkUnreadRefresh("cache".equals(unreadCase));
+                result.putString("result","PASS unread "+unreadCase);
+                finish(Activity.RESULT_OK,result);return;
+            }
             if(readingTap){
                 checkReadingTap();
                 result.putString("result","PASS reading taps");
@@ -1709,6 +1809,7 @@ public final class ReaderCheck extends Instrumentation {
             finish(Activity.RESULT_OK,result);
         }catch(Throwable error){
             StringBuilder trace=new StringBuilder(error.getClass().getSimpleName());
+            if(unreadCase!=null&&error instanceof AssertionError)trace.append(" ").append(error.getMessage());
             for(StackTraceElement frame:error.getStackTrace())if(frame.getClassName().startsWith("cn.shiye.reader"))
                 trace.append(" ").append(frame.getMethodName()).append(":").append(frame.getLineNumber());
             result.putString("failure",trace.toString());

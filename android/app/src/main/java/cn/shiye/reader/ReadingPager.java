@@ -63,6 +63,7 @@ final class ReadingPager {
         void attach(){
             m.list=list;m.note=note;m.cards=adapter;m.items=rows;m.unreadAction=organize;
             m.cacheKey=ReadingSections.route(key);
+            if(cached)m.bindLocalSnapshot();
         }
         void restore(){
             // 只有内网单线路可直接显示旧快照。自动选择与远程都先按当前权限查询。
@@ -255,25 +256,35 @@ final class ReadingPager {
             for(int i=0;i<rows.size();i++)if(spot.optString(field).equals(rows.get(i).optString("id")))return i;
         return Math.max(0,Math.min(rows.size()-1,spot.optInt("index")));
     }
-    void remember(){
-        Pane page=accepted&&neighbor!=null&&m.list==neighbor.list?neighbor:current;
-        if(page==null||!m.hub.paired()||page.list.getChildCount()==0||page.rows.isEmpty())return;
-        if(page.adapter.hot!=null&&page.adapter.hot.board!=0)return;
+    private Pane activePane(){
+        return accepted&&neighbor!=null&&m.list==neighbor.list?neighbor:current;
+    }
+    JSONObject visibleSpot(){
+        Pane page=activePane();
+        if(page==null||page.list.getChildCount()==0||page.rows.isEmpty())return null;
+        if(page.adapter.hot!=null&&page.adapter.hot.board!=0)return null;
         int i=Math.max(0,Math.min(page.list.getFirstVisiblePosition(),page.rows.size()-1));
         try{
             JSONObject spot=new JSONObject().put("index",i).put("top",page.list.getChildAt(0).getTop())
                 .put("id",page.rows.get(i).optString("id"));
             if(i+1<page.rows.size())spot.put("next",page.rows.get(i+1).optString("id"));
-            synchronized(Hub.class){
-                if(session.equals(m.hub.generation()))
-                    m.hub.prefs.edit().putString("columnSpot."+page.key,spot.toString()).apply();
-            }
+            return spot;
         }catch(JSONException impossible){throw new IllegalStateException(impossible);}
+    }
+    void remember(){
+        if(!m.hub.paired())return;
+        JSONObject spot=visibleSpot();
+        if(spot==null)return;
+        synchronized(Hub.class){
+            if(session.equals(m.hub.generation()))
+                m.hub.prefs.edit().putString("columnSpot."+activePane().key,spot.toString()).apply();
+        }
     }
     boolean resumeColumn(){
         if(!m.hub.prefs.contains("columnSpot."+current.key))return false;
         current.restore();
         if(!current.cached){restoreSpot=true;return false;}
+        m.bindLocalSnapshot();
         m.cursor=current.next;m.pageHint();m.checkCache(false);return true;
     }
     void pull(float distance){
